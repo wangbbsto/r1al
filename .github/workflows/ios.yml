@@ -1,0 +1,41 @@
+name: Build iOS IPA
+
+# 触发：推送到 main 或手动触发
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build iOS IPA (unsigned, for TrollStore)
+        # --no-codesign：不签名直接出 ipa，TrollStore 可侧载
+        # 如需正式签名（上架/TestFlight），去掉 --no-codesign 并配置签名环境
+        run: flutter build ipa --release --no-codesign
+
+      - name: Verify artifact
+        run: ls -la build/ios/ipa/
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: R1al-ios-ipa
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
