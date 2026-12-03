@@ -24,9 +24,6 @@ final ble = BleController();
 /// 根 tab 索引（供页面间跳转，如首页未连接引导 → 蓝牙页）
 final ValueNotifier<int> rootTab = ValueNotifier(0);
 
-/// 控制页 D933 展开请求（首页/我的页「高级功能」跳转用）
-final ValueNotifier<bool> ctrlD933Expand = ValueNotifier(false);
-
 class RealApp extends StatelessWidget {
   const RealApp({super.key});
 

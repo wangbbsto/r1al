@@ -11,8 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:real_tsl/app.dart';
 import 'package:real_tsl/core/theme.dart';
+import 'package:real_tsl/core/license.dart';
 import 'package:real_tsl/pages/debug_page.dart';
-import 'package:real_tsl/pages/d933_page.dart';
 import 'package:real_tsl/pages/ble_page.dart';
 import 'package:real_tsl/pages/battery_page.dart';
 import 'package:real_tsl/pages/shortcut_page.dart';
@@ -143,17 +143,6 @@ void main() {
     await _settle(tester);
   });
 
-  testWidgets('D933 面板（保留代码，暂不挂入口）', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(420, 900));
-    await tester.pumpWidget(_wrap(const D933Page()));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(D933Page),
-        matchesGoldenFile('goldens/03_d933.png'));
-    await _settle(tester);
-  });
-
   testWidgets('蓝牙页（未连接扫描）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
     await tester.pumpWidget(_wrap(const BlePage()));
@@ -210,6 +199,9 @@ void main() {
   });
 
   testWidgets('根页面 · 蓝牙 tab', (tester) async {
+    // 精简构建首启会先落到解锁页：这里跳过密码门，直接验证底部导航
+    License.unlocked = true;
+    addTearDown(() => License.unlocked = false);
     await tester.binding.setSurfaceSize(const Size(420, 900));
     await tester.pumpWidget(_wrap(const RootPage()));
     await tester.pump(const Duration(milliseconds: 300));
@@ -223,6 +215,9 @@ void main() {
   });
 
   testWidgets('根页面 · 我的 tab', (tester) async {
+    // 精简构建首启会先落到解锁页：这里跳过密码门，直接验证底部导航
+    License.unlocked = true;
+    addTearDown(() => License.unlocked = false);
     await tester.binding.setSurfaceSize(const Size(420, 900));
     await tester.pumpWidget(_wrap(const RootPage()));
     await tester.pump(const Duration(milliseconds: 300));

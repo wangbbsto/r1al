@@ -537,21 +537,6 @@ class OtaPage extends StatefulWidget {
   State<OtaPage> createState() => _OtaPageState();
 }
 
-/// 内置固件（官方 packageFirmware/Bin 目录结构）
-class _BuiltinModule {
-  final String name;
-  final List<String> fw; // 运行固件（.br）
-  final List<String> bt; // BOOT 引导（.bin）
-  const _BuiltinModule(this.name, this.fw, this.bt);
-}
-
-const List<_BuiltinModule> _builtinModules = [
-  _BuiltinModule('TSL6-7',
-      ['4.1.0.br', '4.1.0(修复).br', '4.1.6.br', '4.1.7.br'], ['1.2.bin']),
-  _BuiltinModule('TSL8',
-      ['4.1.0.br', '4.1.4.br', '4.1.4(修复).br', '4.1.6.br'], ['1.2.bin']),
-  _BuiltinModule('TSL9', ['4.1.60.br'], []),
-];
 
 class _OtaPageState extends State<OtaPage> {
   static const int _kPageSize = OtaBuilder.fixedPageSize; // 1026（官方固定）
@@ -561,7 +546,6 @@ class _OtaPageState extends State<OtaPage> {
   static const List<int> _dndHw = [3, 5, 6, 7, 8, 19]; // 免打扰硬件组
   static const List<int> _simHw = [4, 10]; // SIM 硬件组
   static const double _btHoldSec = 5; // 官方长按 5 秒解锁
-  static const MethodChannel _native = MethodChannel('real_tsl/peripheral');
 
   // 刷写源（本地升级选的文件名，用于版本记录）
   String _fileName = '';
@@ -574,10 +558,6 @@ class _OtaPageState extends State<OtaPage> {
   OtaController? _ctrl;
 
   // 双板块选择
-  int _mainModuleIdx = 0;
-  int _mainFwIdx = 0;
-  int _btModuleIdx = 0;
-  int _btFwIdx = 0;
 
   // BOOT 长按解锁
   bool _btUnlocked = false;
@@ -626,7 +606,6 @@ class _OtaPageState extends State<OtaPage> {
     });
     ble.ble.connected.addListener(_onConn);
     _loadVersions();
-    _autoSelectModule();
     _promptResumeIfAny();
     _refreshServerInfo();
   }
@@ -651,32 +630,6 @@ class _OtaPageState extends State<OtaPage> {
   void _onConn() {
     if (!mounted) return;
     _loadVersions();
-    _autoSelectModule();
-  }
-
-  /// 官方 autoSelectModule：hw 19→9、7→6；按模块名 TSL\d 匹配自动选中
-  void _autoSelectModule() {
-    final cfg = ble.ble.configBytes;
-    if (cfg == null || cfg.isEmpty) return;
-    final target = switch (cfg[0]) {
-      19 => 9,
-      7 => 6,
-      final v => v,
-    };
-    if (target <= 0) return;
-    for (var i = 0; i < _builtinModules.length; i++) {
-      if (_builtinModules[i].name.contains('$target')) {
-        if (i != _mainModuleIdx || i != _btModuleIdx) {
-          setState(() {
-            _mainModuleIdx = i;
-            _btModuleIdx = i;
-            _mainFwIdx = 0;
-            _btFwIdx = 0;
-          });
-        }
-        return;
-      }
-    }
   }
 
   /// 当前版本：帧 byte1=BOOT / byte2=主控（BCD；0x10=官方未知值 → 查 tsl_fwvers）
@@ -889,29 +842,6 @@ class _OtaPageState extends State<OtaPage> {
     );
   }
 
-  /// 刷入内置固件（isMain=true 运行固件 / false BOOT 引导）
-  Future<void> _flashBuiltin(bool isMain) async {
-    if (!await _guardUpgrade()) return;
-    if (!mounted) return;
-    final mod = _builtinModules[isMain ? _mainModuleIdx : _btModuleIdx];
-    final file = isMain
-        ? mod.fw[_mainFwIdx]
-        : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
-    if (file == null) {
-      _toast('该模块文件夹内没有可刷入的固件');
-      return;
-    }
-    Uint8List bin;
-    try {
-      bin = await _readBuiltin(mod, file);
-    } catch (e) {
-      _toast('内置固件读取失败：$e');
-      return;
-    }
-    setState(() => _fileName = file);
-    await _otaWith(bin, isBoot: !isMain);
-  }
-
   /// 本地升级：选择 .bin/.br/.zip（.br/.zip 自动解压取 .bin），按固件标识自动分板块
   Future<void> _localUpgrade() async {
     if (!await _guardUpgrade()) return;
@@ -1046,86 +976,6 @@ class _OtaPageState extends State<OtaPage> {
         setState(() => _downloading = false);
         _toast('官方 OTA 失败：$e');
       }
-    }
-  }
-
-  /// 导出内置固件（下载BIN）：.br 解压为 .bin，经系统文件对话框保存。
-  /// 官方 onDownloadTap：运行固件优先选 4.1.6 开头的固件；文件名空则用时间戳兜底。
-  Future<void> _exportFirmware(bool isMain) async {
-    if (_running || _downloading) {
-      _toast('固件升级中，请勿操作');
-      return;
-    }
-    final mod = _builtinModules[isMain ? _mainModuleIdx : _btModuleIdx];
-    var fwIdx = isMain ? _mainFwIdx : _btFwIdx;
-    if (isMain) {
-      // 官方：下载BIN 运行固件默认 4.1.6 优先（不跟随下拉）
-      final m416 = mod.fw.indexWhere((f) => f.startsWith('4.1.6'));
-      if (m416 >= 0) fwIdx = m416;
-    }
-    final file = isMain
-        ? mod.fw[fwIdx]
-        : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
-    if (file == null) {
-      _toast('该模块文件夹内没有可导出的固件');
-      return;
-    }
-    Uint8List bin;
-    try {
-      bin = await _readBuiltin(mod, file);
-    } catch (e) {
-      _toast('固件读取失败：$e');
-      return;
-    }
-    if (!mounted) return;
-    var base = file.replaceAll(RegExp(r'\.[bB][iI][nN]$'), '');
-    if (base.isEmpty) base = _stamp(); // 官方 p(m)||stamp()
-    final path = await FilePicker.platform.saveFile(
-      dialogTitle: '导出固件',
-      fileName: 'TSL-${isMain ? 'MAIN' : 'BOOT'}-$base.bin',
-      type: FileType.custom,
-      allowedExtensions: ['bin'],
-      bytes: bin,
-    );
-    if (path == null || !mounted) return;
-    try {
-      await File(path).writeAsBytes(bin);
-      _toast('已导出：$path');
-    } catch (e) {
-      _toast('导出失败：$e');
-    }
-  }
-
-  /// 发送固件（官方微信 shareFile 替代：Android 系统分享）
-  Future<void> _shareFirmware(bool isMain) async {
-    if (_running || _downloading) {
-      _toast('固件升级中，请勿操作');
-      return;
-    }
-    final mod = _builtinModules[isMain ? _mainModuleIdx : _btModuleIdx];
-    final file = isMain
-        ? mod.fw[_mainFwIdx]
-        : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
-    if (file == null) {
-      _toast('该模块文件夹内没有可发送的固件');
-      return;
-    }
-    Uint8List bin;
-    try {
-      bin = await _readBuiltin(mod, file);
-    } catch (e) {
-      _toast('固件读取失败：$e');
-      return;
-    }
-    if (!mounted) return;
-    try {
-      final ok = await _native.invokeMethod<bool>('share', {
-        'name': 'TSL-${isMain ? 'MAIN' : 'BOOT'}-$file',
-        'bytes': bin,
-      });
-      if (ok != true) _toast('发送失败');
-    } on PlatformException catch (e) {
-      _toast('发送失败：${e.message}');
     }
   }
 
@@ -1393,15 +1243,6 @@ class _OtaPageState extends State<OtaPage> {
     } catch (_) {
       // 上报失败不影响本地结果
     }
-  }
-
-  /// 内置固件读取：assets/firmware/<模块>/<文件>（.br=zip 内包同名 .bin）
-  Future<Uint8List> _readBuiltin(_BuiltinModule mod, String file) async {
-    final data = await rootBundle.load('assets/firmware/${mod.name}/$file');
-    final bytes = data.buffer.asUint8List();
-    final lower = file.toLowerCase();
-    if (lower.endsWith('.bin')) return bytes;
-    return _unpackBin(bytes, file);
   }
 
   /// 读取固件：.bin 直接读；.br/.zip 解压取 .bin（官方 unpackZipToCache + oe 选 .bin）
@@ -2261,43 +2102,4 @@ class _OtaPageState extends State<OtaPage> {
     );
   }
 
-  Widget _comboRow({
-    required int moduleIdx,
-    required int fwIdx,
-    required void Function(int) onModule,
-    required void Function(int) onFw,
-    required List<String> fwList,
-  }) {
-    return Row(
-      children: [
-        Expanded(
-          child: DropdownButtonFormField<int>(
-            initialValue: moduleIdx,
-            decoration: const InputDecoration(
-                labelText: '模块', isDense: true, border: OutlineInputBorder()),
-            items: [
-              for (var i = 0; i < _builtinModules.length; i++)
-                DropdownMenuItem(value: i, child: Text(_builtinModules[i].name)),
-            ],
-            onChanged: (_running || _downloading) ? null : (v) => onModule(v ?? 0),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: DropdownButtonFormField<int>(
-            initialValue: fwIdx,
-            decoration: const InputDecoration(
-                labelText: '固件', isDense: true, border: OutlineInputBorder()),
-            items: [
-              for (var i = 0; i < fwList.length; i++)
-                DropdownMenuItem(value: i, child: Text(fwList[i])),
-            ],
-            onChanged: (_running || _downloading || fwList.isEmpty)
-                ? null
-                : (v) => onFw(v ?? 0),
-          ),
-        ),
-      ],
-    );
-  }
 }

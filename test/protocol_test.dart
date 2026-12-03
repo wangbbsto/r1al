@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:real_tsl/core/proto/activation.dart';
-import 'package:real_tsl/core/proto/d933.dart';
+import 'package:real_tsl/core/proto/debug_input.dart';
 import 'package:real_tsl/core/proto/frame.dart';
 import 'package:real_tsl/core/proto/gauge_state.dart';
 import 'package:real_tsl/core/proto/opcodes.dart';
@@ -33,7 +33,24 @@ void main() {
       expect(r.consumed, f.length);
     });
 
-    test('脏字节重同步：前面混入 D933 裸回帧后仍能解析', () {
+  group('调试输入解析（通用）', () {
+    test('ID + 空格数据 → 完整帧', () {
+      expect(parseDebugInput('07FE,11 22 33'),
+          [0x07, 0xFE, 0x11, 0x22, 0x33]);
+    });
+
+    test('无逗号：整体按空格解析', () {
+      expect(parseDebugInput('01 02 03'), [0x01, 0x02, 0x03]);
+    });
+
+    test('0x 前缀与非法输入', () {
+      expect(parseDebugInput('0x07FE，11 22'),
+          [0x07, 0xFE, 0x11, 0x22]);
+      expect(parseDebugInput('07F,11'), isNull);
+    });
+  });
+
+    test('脏字节重同步：前面混入裸数据帧后仍能解析', () {
       final acc = FrameAccumulator();
       final dirty = Uint8List.fromList(const [0x07, 0xFE, 0xD9, 0x01, 0x20, 0xFF]);
       expect(acc.push(dirty), isEmpty);
@@ -189,38 +206,6 @@ void main() {
       b[12] = 0xFF;
       b[13] = 0xFE;
       expect(uidToKey(a), uidToKey(b));
-    });
-  });
-
-  group('D933（0xC0 数据调试通道）', () {
-    test('eap 开 = D9 33 01 01 01 01 00 EA', () {
-      final f = D933Frame.encode(D933Frame.subBitOp, 0x01, 0x01);
-      expect(f.length, 8);
-      expect(f.sublist(0, 7), [0xD9, 0x33, 0x01, 0x01, 0x01, 0x01, 0x00]);
-      expect(f[7], 0xEA);
-    });
-
-    test('全部打开 = …0F 00 E6 / 全部关闭 = …00 00 E9', () {
-      expect(D933Frame.encode(D933Frame.subAll, 0x0F, 0x00)[7], 0xE6);
-      expect(D933Frame.encode(D933Frame.subAll, 0x00, 0x00)[7], 0xE9);
-    });
-
-    test('CAN ID + 数据拆分', () {
-      final f = D933Frame.encode(D933Frame.subBitOp, 0x02, 0x01);
-      expect((f[0] << 8) | f[1], 0xD933);
-      expect(f.sublist(2).length, 6);
-    });
-
-    test('调试输入串与解析回环', () {
-      final f0 = D933Frame.encode(D933Frame.subBitOp, 0x02, 0x01);
-      final txt = 'D933,' +
-          f0.sublist(2).map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase()).join(' ');
-      expect(txt.startsWith('D933,'), isTrue);
-      final bytes = parseDebugInput(txt);
-      expect(bytes, isNotNull);
-      expect(bytes!.length, 8);
-      expect(bytes[0], 0xD9);
-      expect(bytes[1], 0x33);
     });
   });
 

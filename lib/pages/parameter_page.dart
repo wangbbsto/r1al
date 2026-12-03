@@ -13,7 +13,7 @@ import '../core/theme.dart';
 
 /// 控制页（官方 4.0.2 set 页布局，用户验收稿）：
 /// 3 个子 tab（快捷功能 / AP辅助 / 基础参数）+ 公共区
-/// （扩展功能 D933、EAP 设置、FSD 设置、座椅调节/记忆、车门、模拟滚轮）。
+/// （EAP 设置、FSD 设置、座椅调节/记忆、车门、模拟滚轮）。
 /// 参数读写对齐 A3Settings 76B 配置帧；FSD 为官方 uiOnly 纯本地设置。
 class ParameterPage extends StatefulWidget {
   const ParameterPage({super.key});

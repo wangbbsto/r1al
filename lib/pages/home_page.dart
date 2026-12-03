@@ -2,18 +2,14 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/ui.dart';
 
 import '../app.dart';
-import '../core/ble/ble_service.dart';
 import '../core/flavor.dart';
-import '../core/proto/d933.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
 import 'ap_settings_page.dart';
-import 'd933_page.dart';
 import 'parameter_page.dart';
 import 'vehicle_state_page.dart';
 import 'gauge_page.dart';
@@ -22,7 +18,7 @@ import 'tpms_page.dart';
 import 'vehicle_control_page.dart';
 
 /// 首页（对齐官方 `pages/index`）：
-/// 快捷 5 项（前爆闪/后爆闪/脉冲喇叭/领航模式/Tlssc）+
+/// 快捷 4 项（前爆闪/后爆闪/脉冲喇叭/领航模式）+
 /// 常用功能宫格（车辆控制/辅助驾驶/模块设置 → 快捷指令/高级功能 → 仪表盘/电池预热/TPMS）。
 ///
 /// 快捷项状态不再只靠本地记忆：优先读 0xA0 设备信息帧的 on/fxp 位
@@ -43,27 +39,20 @@ class _HomePageState extends State<HomePage> {
   /// 防连点：上一条快捷指令未发完时忽略新点击（官方 quickBusyId）
   bool _busy = false;
 
-  /// 官方 index 页快捷项：id → 标签、toggle 功能码
+  /// 首页快捷项：id → 标签、toggle 功能码（4 项）
   static const _quick = <(String, String, int)>[
     ('frontStrobe', '前爆闪', FunCmd.highBeamStrobeToggle),
     ('rearStrobe', '后爆闪', FunCmd.rearFogStrobeToggle),
     ('pulseHorn', '脉冲喇叭', FunCmd.pulseHornToggle),
     ('rearFog', '领航模式', FunCmd.rearFogLeadToggle),
-    ('tlssc', 'Tlssc', 0), // D933 tlssc 开关（subBitOp 0x02），不走 0xBB
   ];
-
-  /// 实际展示的快捷项：精简版剔除 Tlssc（其余顺序不变，索引不错位）
-  List<(String, String, int)> get _quicks =>
-      kLite ? _quick.where((q) => q.$1 != 'tlssc').toList() : _quick;
+  List<(String, String, int)> get _quicks => _quick;
 
   @override
   void initState() {
     super.initState();
     ble.ble.connected.addListener(_onConn);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
-    // tlssc 与高级功能页共用全局状态：启动时从持久化恢复
-    BleService.tlsscSwitch.addListener(_onTlsscSync);
-    _loadTlssc();
     // 首页常驻订阅 0xB0：供顶部电量公里数模块实时显示
     unawaited(ble.ble.acquireGauge());
   }
@@ -71,25 +60,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     ble.ble.connected.removeListener(_onConn);
-    BleService.tlsscSwitch.removeListener(_onTlsscSync);
     _rxSub?.cancel();
     unawaited(ble.ble.releaseGauge());
     super.dispose();
-  }
-
-  void _onTlsscSync() {
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _loadTlssc() async {
-    final prefs = await SharedPreferences.getInstance();
-    final v = prefs.getBool('adv_sw_2') ?? false;
-    if (BleService.tlsscSwitch.value != v) BleService.tlsscSwitch.value = v;
-  }
-
-  Future<void> _saveTlssc(bool v) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('adv_sw_2', v);
   }
 
   void _onConn() {
@@ -140,7 +113,7 @@ class _HomePageState extends State<HomePage> {
 
   bool get _harnessUnplugged => (_onBits & 0x80) != 0;
 
-  /// 设备帧位状态（仅前 4 项，tlssc 走全局开关）
+  /// 设备帧位状态（前 4 项）
   bool _devState(String id) {
     final on = _onBits, fxp = _fxpBits;
     switch (id) {
@@ -157,10 +130,6 @@ class _HomePageState extends State<HomePage> {
   }
 
   bool _quickState(String id) {
-    if (id == 'tlssc') {
-      // 与「高级功能」页共用同一份全局状态（持久化 key adv_sw_2）
-      return BleService.tlsscSwitch.value;
-    }
     // 乐观优先：点击后立即点亮（模块可能不回传 0xA0 帧）；
     // 设备帧到位时由 _onFrame 用设备位校准
     if (_optimistic.containsKey(id)) return _optimistic[id]!;
@@ -197,30 +166,10 @@ class _HomePageState extends State<HomePage> {
     final (id, label, code) = _quicks[i];
     final next = !_quickState(id);
     setState(() => _optimistic[id] = next);
-    if (id == 'tlssc') {
-      // D933 高级功能开关：tlssc = subBitOp 0x02（开 01 / 关 00）；
-      // 同步全局状态（高级功能页同一份）并持久化
-      BleService.tlsscSwitch.value = next;
-      unawaited(_saveTlssc(next));
-      await _sendD933(next);
-    } else {
-      await _sendFun(code); // 官方用 toggle 码，不区分开/关
-    }
+    await _sendFun(code); // 官方用 toggle 码，不区分开/关
     _busy = false;
     if (!mounted) return;
     _toast('$label ${next ? '开启' : '关闭'} 已发送');
-  }
-
-  Future<void> _sendD933(bool on) async {
-    if (!ble.ble.isConnected) {
-      _toast('先连接蓝牙');
-      return;
-    }
-    try {
-      await ble.ble.sendD933(D933Frame.subBitOp, 0x02, on ? 0x01 : 0x00);
-    } catch (e) {
-      _toast('发送失败：$e');
-    }
   }
 
   // ---------- 布局 ----------
@@ -581,21 +530,6 @@ class _HomePageState extends State<HomePage> {
       case '快捷指令':
         Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const ShortcutPage()));
-      case '高级功能':
-        // 高级功能 → D933 开关（6 拨动 + 全部打开/全部关闭）；精简版不提供
-        if (kLite) return;
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => Scaffold(
-            backgroundColor: const Color(0xFFF2F2F7),
-            appBar: AppBar(
-              backgroundColor: const Color(0xFFF2F2F7),
-              foregroundColor: const Color(0xFF111114),
-              elevation: 0,
-              title: const Text(''),
-            ),
-            body: const D933Page(),
-          ),
-        ));
       case '仪表盘':
         // 仪表盘 → 官方 gauge 仪表盘显示页（横屏实时数据）
         Navigator.of(context).push(

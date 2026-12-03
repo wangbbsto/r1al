@@ -11,14 +11,14 @@ import '../core/flavor.dart';
 import '../core/ui.dart';
 
 import '../app.dart';
-import '../core/proto/d933.dart';
+import '../core/proto/debug_input.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/param_table.dart';
 import '../core/theme.dart';
 
 /// 数据调试模式（对齐官方「数据调试模式」窗口）
 ///
-/// 数据ID + 接收/暂停/清空 + 记录 + 发送框（支持 "D933,01 01 01 01 00 EA"）。
+/// 数据ID + 接收/暂停/清空 + 记录 + 发送框（支持 "ID,数据"，如 "07FE,11 22 33"）。
 class DebugPage extends StatefulWidget {
   const DebugPage({super.key});
 
@@ -135,7 +135,7 @@ class _DebugPageState extends State<DebugPage>
     final input = '${_idCtrl.text.trim()},${_sendCtrl.text.trim()}';
     final bytes = parseDebugInput(input);
     if (bytes == null || bytes.isEmpty) {
-      _toast('格式：数据ID,数据（hex） 如 D933,01 01 01 01 00 EA');
+      _toast('格式：数据ID,数据（hex） 如 07FE,11 22 33');
       return;
     }
     try {

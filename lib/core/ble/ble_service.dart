@@ -9,7 +9,6 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../proto/d933.dart';
 import '../proto/frame.dart';
 import '../proto/gauge_state.dart';
 import '../proto/opcodes.dart';
@@ -63,9 +62,6 @@ class BleService {
   /// 认证未通过前模块不响应业务命令；UI 应显示「验证中」而非「已连接」。
   final ValueNotifier<bool> authenticated = ValueNotifier(false);
 
-  /// D933 tlssc 开关全局状态：首页快捷项与「高级功能」页共用同一份
-  /// （持久化 key `adv_sw_2`，任一侧切换两端同时刷新）
-  static final ValueNotifier<bool> tlsscSwitch = ValueNotifier(false);
   final ValueNotifier<List<BleDeviceInfo>> scanResults =
       ValueNotifier(const []);
   final StreamController<({int type, Uint8List data})> _rxFrames =
@@ -715,16 +711,6 @@ class BleService {
 
   /// 关闭调试通道（0xC0 [0]，官方 canHub.release）
   Future<void> closeDebugChannel() => send(Op.custom, const [0]);
-
-  /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
-  /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。
-  Future<void> sendD933(int sub, int a, int b) async {
-    final f = D933Frame.encode(sub, a, b);
-    await sendDebugCan((f[0] << 8) | f[1], f.sublist(2));
-    // 给模块留出执行时间，再关闭调试通道，避免影响后续正常收发
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    await closeDebugChannel();
-  }
 
   /// 裸帧直写（仅限固件明确要求的场景；正常业务请用 [send]）
   Future<void> sendRaw(Uint8List frame) async {

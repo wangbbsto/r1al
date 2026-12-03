@@ -1,5 +1,5 @@
 name: real_tsl
-description: R1al - TSL9 模块离线控制（纯 BLE，无网络）
+description: Tsl控制 - TSL9 模块离线控制（纯 BLE，无网络）
 publish_to: 'none'
 version: 1.0.0+1
 

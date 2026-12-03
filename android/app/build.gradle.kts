@@ -33,10 +33,10 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         // 安装后显示的应用名（flutter build 时按 flavor 覆盖）
-        resValue("string", "app_name", "R1al")
+        resValue("string", "app_name", "Tsl控制")
     }
 
-    // 两套界面名：满血版 R1al / 精简版 TSL模块
+    // 界面名：Tsl控制
     flavorDimensions += "mode"
     productFlavors {
         create("full") {
@@ -47,7 +47,7 @@ android {
             dimension = "mode"
             applicationId = "com.tslmodule"
             versionName = "2.0.0"
-            resValue("string", "app_name", "Tsl模块")
+            resValue("string", "app_name", "Tsl控制")
         }
         create("control") {
             dimension = "mode"
