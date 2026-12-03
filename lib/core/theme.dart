@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Tsl控制 主题（浅色 = 官方 `.theme-light` 变量；深色 = 官方默认变量）。
+/// Tsl模块 主题（浅色 = 官方 `.theme-light` 变量；深色 = 官方默认变量）。
 ///
 /// 官方 4.0.2 默认就是深色（`pages/set` 里 `settings.dark` 默认 true，
 /// `app-wxss` 的 `body{--page-bg:#05070b;…}`），浅色是 `.theme-light` 变体。

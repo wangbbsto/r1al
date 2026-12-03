@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tsl_control/core/license.dart';
+import 'package:tsl_module/core/license.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 测试用固定 UID：11 22 33 44 55 66 77 88 99 AA BB CC DD EE

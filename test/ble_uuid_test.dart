@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tsl_control/core/ble/ble_service.dart';
+import 'package:tsl_module/core/ble/ble_service.dart';
 
 void main() {
   group('BleService.uuidEq', () {

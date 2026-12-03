@@ -3,9 +3,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:tsl_control/core/data/module_catalog.dart';
-import 'package:tsl_control/core/proto/battery.dart';
-import 'package:tsl_control/core/proto/shortcut.dart';
+import 'package:tsl_module/core/data/module_catalog.dart';
+import 'package:tsl_module/core/proto/battery.dart';
+import 'package:tsl_module/core/proto/shortcut.dart';
 
 void main() {
   test('256B 编解码：槽结构 127×2B 末 2 字节保留', () {

@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.tslcontrol"
+    namespace = "com.tslmodule"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -20,8 +20,8 @@ android {
     }
 
     defaultConfig {
-        // 包名统一 com.tslcontrol（Tsl控制 唯一发行身份）
-        applicationId = "com.tslcontrol"
+        // 包名统一 com.tslmodule（Tsl模块 唯一发行身份）
+        applicationId = "com.tslmodule"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -33,7 +33,7 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         // 安装后显示的应用名（flutter build 时按 flavor 覆盖）
-        resValue("string", "app_name", "Tsl控制")
+        resValue("string", "app_name", "Tsl模块")
     }
 
     buildTypes {
