@@ -1,0 +1,27 @@
+name: real_tsl
+description: R1al - TSL9 模块离线控制（纯 BLE，无网络）
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_blue_plus: ^1.35.0
+  file_picker: ^8.1.0
+  shared_preferences: ^2.3.0
+  permission_handler: ^11.3.1
+  archive: ^4.0.2
+  path_provider: ^2.1.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/help/

@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>R1al 首页 1:1 复刻</title>
+<style>
+/* ===== 官方主题变量（取自 app-wxss.js） ===== */
+:root{
+  --page-bg:#05070b; --card-bg:rgba(10,16,28,.62); --card-bg-soft:rgba(8,12,22,.6);
+  --card-border:rgba(148,163,184,.1); --card-line:hsla(0,0%,100%,.04);
+  --text-strong:#fff; --text-mid:#e2e8f0; --text-sub:#94a3b8; --text-dim:#64748b;
+  --icon-bg:hsla(0,0%,100%,.05); --icon-border:hsla(0,0%,100%,.08);
+  --active-bg:rgba(34,211,238,.16); --ring-inner:#0a101c;
+}
+.theme-light{
+  --page-bg:#e8eef6; --card-bg:hsla(0,0%,100%,.82); --card-bg-soft:hsla(0,0%,100%,.72);
+  --card-border:rgba(15,23,42,.12); --card-line:rgba(15,23,42,.05);
+  --text-strong:#0f172a; --text-mid:#334155; --text-sub:#475569;
+  --icon-bg:rgba(15,23,42,.06); --icon-border:rgba(15,23,42,.12);
+  --active-bg:rgba(20,36,56,.8); --ring-inner:#fff;
+}
+html{font-size:30px}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--page-bg);font-family:-apple-system,"PingFang SC",system-ui,sans-serif;
+  min-height:100vh;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.shell{width:100%;background:var(--page-bg);position:relative}
+
+/* ===== 首页官方样式（index.wxss 原样） ===== */
+.page{padding:calc(11px + env(safe-area-inset-top)) 12px calc(130px + env(safe-area-inset-bottom));
+  min-height:100vh;position:relative}
+.dashboard{gap:10px;height:189.5px;margin-bottom:14px;z-index:2}
+.dashboard,.ring-card{-webkit-align-items:center;align-items:center;display:flex;position:relative}
+.ring-card{aspect-ratio:1;background:var(--card-bg-soft);border-radius:20px;flex:1.25;justify-content:center}
+.ring-outer{background:conic-gradient(from 0deg,rgba(34,211,238,.1) 0,rgba(168,85,247,.08) 25%,rgba(34,211,238,.02) 50%,rgba(168,85,247,.08) 75%,rgba(34,211,238,.1) 100%);height:100%;opacity:.45;width:100%}
+.ring-outer,.ring-outer-glow{border-radius:50%;position:absolute}
+.ring-outer-glow{border:1px solid rgba(34,211,238,.15);box-shadow:0 0 10px rgba(34,211,238,.1),inset 0 0 8px rgba(168,85,247,.04);height:96%;width:96%}
+.ring-track{border:1px solid rgba(148,163,184,.14);border-radius:50%;height:82%;width:82%;position:absolute}
+.ring-progress{border-radius:50%;height:82%;width:82%;position:absolute;
+  background:conic-gradient(#22d3ee 0 78%,transparent 78% 100%);
+  -webkit-mask:radial-gradient(circle,transparent 62%,#000 63%);mask:radial-gradient(circle,transparent 62%,#000 63%);
+  filter:drop-shadow(0 0 6px rgba(34,211,238,.55))}
+.ring-inner{align-items:center;background:radial-gradient(circle at 30% 30%,rgba(34,211,238,.08),transparent 50%);
+  border-radius:50%;display:flex;height:60%;width:60%;justify-content:center;position:relative;z-index:2}
+.ring-value{color:var(--text-strong);font-size:.9rem;font-weight:800;text-shadow:0 0 14px rgba(34,211,238,.5)}
+.ring-unit{color:var(--text-sub);font-size:.35rem;font-weight:600;margin-left:2px}
+.range-card{align-self:center;background:var(--card-bg-soft);border:.5px solid rgba(168,85,247,.2);
+  border-radius:17px;box-shadow:0 0 11px rgba(168,85,247,.08),inset 0 .5px 0 var(--card-line);
+  display:flex;flex:1;flex-direction:column;height:100%;justify-content:center;overflow:hidden;padding:14px;position:relative}
+.range-glow{background:radial-gradient(circle at 80% 20%,rgba(168,85,247,.12),transparent 55%),radial-gradient(circle at 10% 80%,rgba(34,211,238,.04),transparent 45%);inset:0;pointer-events:none;position:absolute}
+.range-label{color:var(--text-sub);font-size:.5rem;letter-spacing:1px}
+.range-value{color:var(--text-strong);font-size:1.9rem;font-weight:900;text-shadow:0 0 10px rgba(168,85,247,.35);line-height:1.15}
+.range-unit{color:var(--text-sub);font-size:.7rem;font-weight:600;margin-left:4px}
+.range-odo{align-items:center;background:var(--card-line);border:.5px solid var(--card-border);border-radius:499.5px;
+  display:flex;gap:5px;margin-top:4px;padding:3px 9px;align-self:flex-start}
+.range-odo-label{color:var(--text-sub);font-size:.475rem;white-space:nowrap}
+.range-odo-value{color:var(--text-mid);font-family:"SF Mono",Consolas,monospace;font-size:.525rem;font-weight:700;white-space:nowrap}
+
+.status-bar{align-items:center;display:flex;justify-content:space-between;margin-bottom:10px;
+  position:relative;z-index:2;min-height:18px}
+.status-left{align-items:center;display:flex;gap:5px;flex-wrap:nowrap;overflow:hidden}
+.status-dot{border-radius:50%;flex:0 0 6px;height:6px;width:6px;background:#64748b}
+.status-dot.is-online{background:#22d3ee;box-shadow:0 0 7px rgba(34,211,238,.85)}
+.status-item{color:var(--text-sub);font-size:.44rem;white-space:nowrap}
+.status-sep{color:var(--text-dim);font-size:.44rem}
+.status-rhombus{background:linear-gradient(135deg,rgba(34,211,238,.35),rgba(168,85,247,.35));
+  clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);height:9px;width:9px}
+
+.section-title{color:var(--text-strong);font-size:.55rem;font-weight:700;letter-spacing:1px;
+  margin:2px 0 8px;position:relative;z-index:2;display:flex;align-items:center;gap:6px}
+.section-title::before{content:"";width:3px;height:11px;border-radius:2px;
+  background:linear-gradient(180deg,#22d3ee,#a855f7)}
+
+.quick-grid{display:grid;gap:6px;grid-template-columns:repeat(5,1fr);margin-bottom:15px;position:relative;z-index:2}
+.quick-action{align-items:center;background:var(--card-bg);border:.5px solid var(--card-border);border-radius:13px;
+  box-shadow:inset 0 .5px 0 var(--card-line);display:flex;flex-direction:column;overflow:hidden;padding:11px 4px}
+.quick-icon{background:var(--icon-bg);border:.5px solid var(--icon-border);border-radius:50%;height:28px;
+  margin-bottom:6px;position:relative;width:28px}
+.quick-label{color:var(--text-mid);font-size:.4rem;line-height:1.2;text-align:center;white-space:nowrap}
+.quick-action.is-active{background:var(--active-bg);border-color:rgba(34,211,238,.35)}
+.quick-action.is-active .quick-icon{background:linear-gradient(135deg,rgba(34,211,238,.25),rgba(168,85,247,.25));border-color:rgba(34,211,238,.5)}
+.quick-icon--frontStrobe::before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:9px;height:15px;background:linear-gradient(180deg,#a5b4fc,#6366f1);
+  clip-path:polygon(55% 0,20% 55%,45% 55%,35% 100%,85% 40%,55% 40%)}
+.quick-icon--rearStrobe::before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:9px;height:15px;background:linear-gradient(180deg,#f9a8d4,#ec4899);
+  clip-path:polygon(45% 0,80% 55%,55% 55%,65% 100%,15% 40%,45% 40%)}
+.quick-icon--pulseHorn::before{content:"";position:absolute;left:34%;top:50%;transform:translate(-50%,-50%);
+  width:14px;height:8px;background:#fbbf24;clip-path:polygon(0 30%,35% 30%,70% 0,70% 100%,35% 70%,0 70%)}
+.quick-icon--pulseHorn::after{content:"";position:absolute;right:8%;top:50%;transform:translateY(-50%);
+  border:1.5px solid #fbbf24;border-radius:50%;height:8px;width:8px}
+.quick-icon--rearFog::before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:18px;height:11px;border-radius:3px;
+  background:linear-gradient(135deg,rgba(217,70,239,.15),rgba(217,70,239,.55),rgba(217,70,239,.15))}
+.quick-icon--batteryHeat::before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:13px;height:17px;background:linear-gradient(180deg,#fb923c,#f97316);
+  border-radius:50% 50% 48% 48%/62% 62% 38% 38%;filter:drop-shadow(0 0 5px rgba(249,115,22,.5))}
+
+.feature-list{display:flex;flex-direction:column;gap:9px;position:relative;z-index:2}
+.feature-row--heat{display:grid;gap:8px;grid-template-columns:repeat(3,1fr)}
+.feature-row--heat .feature--large{grid-column:span 2;min-width:0}
+.feature{position:relative;background:var(--card-bg);border:.5px solid var(--card-border);border-radius:13px;
+  box-shadow:inset 0 .5px 0 var(--card-line)}
+.feature::before{background:linear-gradient(90deg,transparent,rgba(34,211,238,.3),transparent);
+  content:"";height:.5px;left:0;position:absolute;right:0;top:0}
+.feature--large{padding:12px 15px;align-items:center;display:flex}
+.feature--heat{flex:1;flex-direction:column;justify-content:center;min-width:0;padding:12px 8px;align-items:center;display:flex}
+.feature--large .feature-icon{background:linear-gradient(135deg,rgba(168,85,247,.2),rgba(56,189,248,.2));
+  border:.5px solid rgba(168,85,247,.25);border-radius:50%;box-shadow:0 0 12px rgba(168,85,247,.12);
+  height:40px;margin-right:11px;width:40px;position:relative;flex:0 0 40px}
+.feature--large .feature-title{color:var(--text-strong);font-size:.75rem;font-weight:700}
+.feature--large .feature-time{color:var(--text-sub);display:block;font-size:.55rem;margin-top:4px}
+.feature--heat .feature-icon{background:linear-gradient(135deg,rgba(251,146,60,.2),rgba(249,115,22,.2));
+  border:.5px solid rgba(251,146,60,.3);border-radius:50%;box-shadow:0 0 10px rgba(251,146,60,.12);
+  height:34px;margin-bottom:7px;width:34px;position:relative}
+.feature--heat .feature-title{color:var(--text-strong);font-size:.62rem;font-weight:700}
+.feature--heat .feature-desc{color:var(--text-sub);display:block;font-size:.45rem;margin-top:3px;white-space:nowrap}
+.feature-icon--gauge::before{border:2.5px solid #22d3ee;border-bottom:none;border-radius:10.5px 10.5px 0 0;
+  content:"";height:10.5px;left:50%;position:absolute;top:30%;transform:translateX(-50%);width:21px}
+.feature-icon--gauge::after{background:#a855f7;border-radius:1.5px;bottom:26%;content:"";height:11px;left:50%;
+  position:absolute;transform:translateX(-50%) rotate(35deg);transform-origin:bottom center;width:3px}
+.feature-icon--shortcut::before{content:"";position:absolute;left:50%;top:43%;transform:translate(-50%,-50%);
+  width:13px;height:15px;background:linear-gradient(180deg,#fcd34d,#f59e0b);
+  clip-path:polygon(55% 0,20% 55%,45% 55%,35% 100%,85% 40%,55% 40%)}
+.gauge-auto{margin-left:auto;display:flex;flex-direction:column;align-items:center;gap:3px}
+.gauge-auto-label{color:var(--text-sub);font-size:.42rem;white-space:nowrap}
+.neo-switch{width:30px;height:17px;border-radius:99px;background:rgba(148,163,184,.25);position:relative}
+.neo-switch.is-on{background:rgba(34,211,238,.32);box-shadow:0 0 8px rgba(34,211,238,.35)}
+.neo-switch__thumb{width:13px;height:13px;border-radius:50%;background:#fff;position:absolute;top:2px;left:2px}
+.neo-switch.is-on .neo-switch__thumb{left:15px;background:#22d3ee}
+
+.feature-row--3{display:grid;gap:8px;grid-template-columns:repeat(3,1fr)}
+.feature--tile{padding:11px 12px;min-width:0;display:flex;flex-direction:column;align-items:flex-start}
+.feature--tile .feature-icon{position:relative;flex:0 0 30px;height:30px;width:30px;margin-bottom:7px;
+  background:var(--icon-bg);border:.5px solid var(--icon-border);border-radius:50%}
+.feature--tile .feature-title{color:var(--text-strong);font-size:.62rem;font-weight:700}
+.feature--tile .feature-desc{color:var(--text-sub);font-size:.45rem;margin-top:3px}
+.feature-info{flex:1;min-width:0}
+.feature-icon--vehicleControl::before{content:"";position:absolute;left:50%;top:54%;transform:translate(-50%,-50%);
+  width:18px;height:12px;background:linear-gradient(160deg,#22d3ee,#0ea5e9);border-radius:5px 5px 8px 8px}
+.feature-icon--advanced::before{content:"";position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);
+  width:14px;height:14px;background:linear-gradient(180deg,#d8b4fe,#a855f7);
+  clip-path:polygon(50% 0,100% 55%,80% 55%,80% 100%,20% 100%,20% 55%,0 55%)}
+.feature-icon--apAssist::before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(45deg);
+  width:14px;height:14px;background:linear-gradient(135deg,#22d3ee,#a855f7);border-radius:3px}
+
+.version-note{color:var(--text-dim);font-size:.4rem;text-align:center;margin-top:14px;position:relative;z-index:2}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="page theme-dark">
+    <div class="status-bar">
+      <div class="status-left">
+        <div class="status-dot is-online"></div>
+        <span class="status-item" data-k="voltage">总压 --V</span>
+        <span class="status-sep">·</span>
+        <span class="status-item" data-k="current">电流 --A</span>
+        <span class="status-sep">·</span>
+        <span class="status-item" data-k="temp">温度 --℃</span>
+        <span class="status-sep">·</span>
+        <span class="status-item" data-k="soc">SOC --%</span>
+      </div>
+      <div class="status-rhombus"></div>
+    </div>
+
+    <div class="dashboard">
+      <div class="ring-card">
+        <div class="ring-outer"></div>
+        <div class="ring-outer-glow"></div>
+        <div class="ring-track"></div>
+        <div class="ring-progress"></div>
+        <div class="ring-inner">
+          <span class="ring-value">--<span class="ring-unit">%</span></span>
+        </div>
+      </div>
+      <div class="range-card">
+        <div class="range-glow"></div>
+        <span class="range-label">剩余里程</span>
+        <span class="range-value">--<span class="range-unit">km</span></span>
+        <div class="range-odo" style="flex-wrap:nowrap">
+          <span class="range-odo-label">总里程</span>
+          <span class="range-odo-value">-- km</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="quick-grid">
+      <div class="quick-action quick-action--indigo is-active">
+        <div class="quick-icon quick-icon--frontStrobe"></div><span class="quick-label">前闪</span>
+      </div>
+      <div class="quick-action quick-action--rose">
+        <div class="quick-icon quick-icon--rearStrobe"></div><span class="quick-label">后闪</span>
+      </div>
+      <div class="quick-action quick-action--amber">
+        <div class="quick-icon quick-icon--pulseHorn"></div><span class="quick-label">鸣笛</span>
+      </div>
+      <div class="quick-action quick-action--fuchsia">
+        <div class="quick-icon quick-icon--rearFog"></div><span class="quick-label">后雾灯</span>
+      </div>
+      <div class="quick-action quick-action--orange">
+        <div class="quick-icon quick-icon--batteryHeat"></div><span class="quick-label">电池预热</span>
+      </div>
+    </div>
+
+    <div class="section-title">常用功能</div>
+    <div class="feature-list">
+      <div class="feature-row feature-row--heat">
+        <div class="feature feature--large">
+          <div class="feature-icon feature-icon--gauge"></div>
+          <div class="feature-info">
+            <span class="feature-title">仪表盘</span>
+            <span class="feature-time">实时数据监控</span>
+          </div>
+          <div class="gauge-auto">
+            <span class="gauge-auto-label">自动启动</span>
+            <div class="neo-switch is-on"><div class="neo-switch__thumb"></div></div>
+          </div>
+        </div>
+        <div class="feature feature--heat">
+          <div class="feature-icon feature-icon--shortcut"></div>
+          <span class="feature-title">快捷指令</span>
+          <span class="feature-desc">绑定按键和功能</span>
+        </div>
+      </div>
+
+      <div class="feature-row feature-row--3">
+        <div class="feature feature--tile">
+          <div class="feature-icon feature-icon--vehicleControl"></div>
+          <span class="feature-title">车辆控制</span>
+          <span class="feature-desc">门锁 · 车窗</span>
+        </div>
+        <div class="feature feature--tile">
+          <div class="feature-icon feature-icon--advanced"></div>
+          <span class="feature-title">高级功能</span>
+          <span class="feature-desc">V14 · 智能辅助</span>
+        </div>
+        <div class="feature feature--tile">
+          <div class="feature-icon feature-icon--apAssist"></div>
+          <span class="feature-title">AP 辅助</span>
+          <span class="feature-desc">参数与设置</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="version-note">R1al · v1.67</div>
+  </div>
+</div>
+
+<script>
+// ==== Flutter BLE 桥：数据下发 ====
+window.r1alApply = function (s) {
+  s = s || {};
+  var st = s.status || {}, h = s.health || {};
+  var set = function (sel, txt) { var e = document.querySelector(sel); if (e && txt != null) e.textContent = txt; };
+  set('.status-item[data-k="voltage"]', '总压 ' + (st.voltage || '--') + 'V');
+  set('.status-item[data-k="current"]', '电流 ' + (st.current || '--') + 'A');
+  set('.status-item[data-k="temp"]', '温度 ' + (st.temp || '--') + '℃');
+  set('.status-item[data-k="soc"]', 'SOC ' + (st.soc || '--') + '%');
+  var dot = document.querySelector('.status-dot');
+  if (dot) dot.classList.toggle('is-online', !!s.online);
+  var ringVal = document.querySelector('.ring-value');
+  if (ringVal) ringVal.innerHTML = (h.batteryText || '--') + '<span class="ring-unit">%</span>';
+  var prog = document.querySelector('.ring-progress');
+  if (prog && h.battery != null) prog.style.background = 'conic-gradient(#22d3ee 0 ' + h.battery + '%,transparent ' + h.battery + '% 100%)';
+  set('.range-value', null);
+  var rv = document.querySelector('.range-value');
+  if (rv) rv.innerHTML = (h.rangeText || '--') + '<span class="range-unit">km</span>';
+  var odo = document.querySelector('.range-odo-value');
+  if (odo) odo.textContent = (h.odo || '--') + ' km';
+  var ga = document.querySelector('.neo-switch');
+  if (ga) ga.classList.toggle('is-on', !!s.gaugeAuto);
+  window.__r1alState = s;
+};
+// ==== 点击回传 ====
+function bindTap(sel, act, arg) {
+  var e = document.querySelector(sel);
+  if (!e) return;
+  e.addEventListener('click', function () {
+    if (window.r1al) window.r1al.postMessage(JSON.stringify({ act: act, arg: arg || '' }));
+  });
+}
+document.addEventListener('DOMContentLoaded', function () {
+  ['frontStrobe','rearStrobe','pulseHorn','rearFog','batteryHeat'].forEach(function (k, i) {
+    var el = document.querySelectorAll('.quick-action')[i];
+    if (el) el.addEventListener('click', function () {
+      if (window.r1al) window.r1al.postMessage(JSON.stringify({ act: 'quick', arg: k }));
+    });
+  });
+});
+</script>
+</body>
+</html>

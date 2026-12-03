@@ -1,0 +1,409 @@
+/// OTA 本地刷写：bin → 页序列 → 状态机（官方 2026-09 版小程序 OTA 逆向对齐）
+///
+/// 官方协议（走 0x55 0x7F 业务帧通道）：
+///   0x55 准备 [is_app, UID×14] → 固件恒回 [1]；
+///        刷运行固件(is_app=1)时 0x55 回 [1] → 固件自行复位进入 Boot（BLE 断开），
+///        须等待模块主动上报 0xA0(160) 包（或同设备重连）后再发 0x53；
+///        回 [0] → 直接 0x53（无需等待）。
+///        模块已在 Boot 模式时跳过 0x55，直接从 0x53 开始（Boot 恢复）。
+///   0x53 开始 [is_app, UID×14] → 响应 e[0]==is_app，e[1]==1 表示需 0x52 读回校验
+///   0x57 数据页 [seqHi, seqLo, data...] → 响应 [0] 或回显整页（ACK=整页）
+///   0x52 校验读 [indexHi, indexLo, UID×14] → 回显页逐字节比对（按需）
+///   0x45 完成 [is_app, UID×14] → 必须收到结束 ACK 才算升级成功
+/// 每页：1024B 内容 + 2B 序号（大端），末页不足补 0xFF → 页大小固定 1026
+///
+/// 官方参数（app-service.js 对齐）：超时 3000ms；重试 prepare=3 / 写页=10 / 校验=5；
+/// 等待 0xA0 上报 90s；进度断点每 5 页（tsl_ota_session，24h 有效）。
+library;
+
+import 'dart:async';
+
+import 'dart:typed_data';
+
+import 'opcodes.dart';
+
+/// 官方常量（与 2026-09 版小程序 OTA 模块一致）
+const int kOtaTimeoutMs = 3000; // f=3e3 / p=3e3：等待响应超时
+const int kOtaPrepareRetryMax = 3; // 官方 0x55 重试 3 次
+const int kOtaWriteRetryMax = 10; // 官方 0x57 重试 10 次
+const int kOtaVerifyRetryMax = 5; // 官方 0x52 重试 5 次
+const int kOtaCheckpointEvery = 5; // 官方 m=5：每 5 页存断点进度
+const int kOtaAwaitA0TimeoutMs = 90000; // 官方 d=9e4：等待 160(0xA0) 包超时
+const int kOtaA0Opcode = 0xA0; // 模块进入 Boot 后主动上报的帧（160）
+
+class OtaPage {
+  final int index;
+  final Uint8List raw; // 含 2B 序号
+  final int check16;
+
+  OtaPage(this.index, this.raw) : check16 = _sum16(raw);
+
+  static int _sum16(List<int> bytes) {
+    var s = 0;
+    for (final b in bytes) {
+      s = (s + b) & 0xFFFF;
+    }
+    return s;
+  }
+}
+
+/// 断点进度（官方 tsl_ota_session 内容）
+class OtaCheckpoint {
+  final int isApp;
+  final int totalPages;
+  final int donePages;
+  final int ts;
+
+  OtaCheckpoint({
+    required this.isApp,
+    required this.totalPages,
+    required this.donePages,
+    required this.ts,
+  });
+}
+
+class OtaBuilder {
+  /// 页大小（含 2B 序号）。固件端硬校验 0x402=1026（1024B 内容 + 2B 页号），
+  /// 实测/模拟均证实 128/256/512 会被固件静默丢弃 → 固定 1026。
+  static const int fixedPageSize = 1026;
+  final int pageSize;
+  final int isApp; // 1=运行固件 0=BOOT
+  final Uint8List uid; // 14B
+
+  OtaBuilder({required this.pageSize, required this.uid, this.isApp = 1});
+
+  /// 把固件 bin 切分为页序列。
+  /// 官方 te()：若文件已是分页格式（长度%1026==0 且每页前 2B 序号==页索引）
+  /// 则直接切片；否则按 1024B 数据重切，末页补 0xFF，数据从偏移 2 开始。
+  List<OtaPage> buildPages(Uint8List bin) {
+    final pages = <OtaPage>[];
+    // 分支一：文件已是分页格式（1026 对齐 + 序号自检通过）
+    if (bin.length % pageSize == 0) {
+      final count = bin.length ~/ pageSize;
+      var alreadyPaged = true;
+      for (var u = 0; u < count; u++) {
+        final c = u * pageSize;
+        if (((bin[c] << 8) | bin[c + 1]) != u) {
+          alreadyPaged = false;
+          break;
+        }
+      }
+      if (alreadyPaged) {
+        for (var l = 0; l < count; l++) {
+          pages.add(OtaPage(
+              l, Uint8List.sublistView(bin, l * pageSize, (l + 1) * pageSize)));
+        }
+        return pages;
+      }
+    }
+    // 分支二：裸固件，按 1024B 数据重切（页大小 1026，前 2B 大端序号，补 0xFF）
+    final dataSize = pageSize - 2;
+    var index = 0;
+    for (var off = 0; off < bin.length; off += dataSize) {
+      final chunk = <int>[
+        (index >> 8) & 0xFF,
+        index & 0xFF,
+        ...bin.sublist(off, off + dataSize < bin.length ? off + dataSize : bin.length),
+      ];
+      // 页长度不足时补 0xFF 到 pageSize
+      while (chunk.length < pageSize) {
+        chunk.add(0xFF);
+      }
+      pages.add(OtaPage(index, Uint8List.fromList(chunk)));
+      index++;
+    }
+    return pages;
+  }
+
+  Uint8List buildPrepare() =>
+      Uint8List.fromList([isApp, ...uid]);
+  Uint8List buildStart() =>
+      Uint8List.fromList([isApp, ...uid]);
+  Uint8List buildPage(OtaPage p) => p.raw;
+  Uint8List buildVerify(int index) =>
+      Uint8List.fromList([(index >> 8) & 0xFF, index & 0xFF, ...uid]);
+  Uint8List buildDone() =>
+      Uint8List.fromList([isApp, ...uid]);
+}
+
+/// OTA 状态机（发送侧）。回调 [onSend] 发送业务帧（0x55 0x7F 封装由上层完成）。
+class OtaController {
+  final OtaBuilder builder;
+  final void Function(int type, Uint8List data) onSend;
+  final void Function(String message) onLog;
+  final void Function(double progress) onProgress;
+  final void Function(bool ok, String msg) onFinished;
+  /// 刷运行固件收到 0x55 回 [1] 时触发：固件将自行复位进 Boot，须等待
+  /// 同设备重连（或收到 0xA0 上报）后调用 [resumeAfterReconnect] 继续。
+  final void Function() onAwaitReconnect;
+  /// 每 5 页（官方 m=5）上报断点进度，由上层持久化（tsl_ota_session 语义）。
+  final void Function(OtaCheckpoint cp)? onCheckpoint;
+
+  List<OtaPage>? _pages;
+  int _index = -1;
+  int _retry = 0;
+  int _prepareRetry = 0;
+  bool _verifying = false;
+  bool _ing = false;
+  bool _awaitingReconnect = false;
+  final bool _skipPrepare; // Boot 恢复：直接 0x53
+  Timer? _retryTimer; // 帧等待响应超时重发（官方 3000ms）
+  int _pendingType = 0;
+
+  OtaController({
+    required this.builder,
+    required this.onSend,
+    required this.onLog,
+    required this.onProgress,
+    required this.onFinished,
+    required this.onAwaitReconnect,
+    this.onCheckpoint,
+    bool skipPrepare = false,
+  }) : _skipPrepare = skipPrepare;
+
+  void start(Uint8List bin) {
+    _pages = builder.buildPages(bin);
+    _index = -1;
+    _retry = 0;
+    _prepareRetry = 0;
+    _verifying = false;
+    _ing = true;
+    _awaitingReconnect = false;
+    onLog('OTA 开始：${_pages!.length} 页 × ${builder.pageSize}B，'
+        '固件 ${bin.length}B，校验页序列…');
+    if (_skipPrepare) {
+      // Boot 恢复：模块已在 Boot 模式，直接从 0x53 开始
+      onLog('Boot 模式：跳过 0x55 准备，直接 0x53 开始');
+      _send(OpOta.start, builder.buildStart());
+      return;
+    }
+    _send(OpOta.prepare, builder.buildPrepare());
+  }
+
+  /// 发送帧并启动超时重发定时器（官方 3000ms，Promise+waiter 语义）
+  void _send(int type, Uint8List data) {
+    onSend(type, data);
+    _pendingType = type;
+    _retryTimer?.cancel();
+    _retryTimer = Timer(const Duration(milliseconds: kOtaTimeoutMs), _onTimeout);
+  }
+
+  void _onTimeout() {
+    if (!_ing) return;
+    onLog('等待响应超时，重发 0x${_pendingType.toRadixString(16)}…');
+    switch (_pendingType) {
+      case OpOta.prepare:
+        if (++_prepareRetry >= kOtaPrepareRetryMax) {
+          _fail('0x55 准备重试 $kOtaPrepareRetryMax 次无响应');
+          return;
+        }
+        _send(OpOta.prepare, builder.buildPrepare());
+      case OpOta.start:
+        // 官方 G()：U(u,...,f,g) 重试 g=10 次
+        if (++_retry >= kOtaWriteRetryMax) {
+          _fail('0x53 开始重试 $kOtaWriteRetryMax 次无响应');
+          return;
+        }
+        _send(OpOta.start, builder.buildStart());
+      case OpOta.page:
+        if (++_retry >= kOtaWriteRetryMax) {
+          _fail('多次写入失败 @页 $_index');
+          return;
+        }
+        _send(OpOta.page, _pages![_index].raw);
+      case OpOta.verify:
+        if (++_retry >= kOtaVerifyRetryMax) {
+          _fail('多次校验失败 @页 $_index');
+          return;
+        }
+        _send(OpOta.verify, builder.buildVerify(_index));
+      case OpOta.done:
+        _send(OpOta.done, builder.buildDone());
+    }
+  }
+
+  /// 等待同设备重连成功后由上层调用，继续发 0x53。
+  void resumeAfterReconnect() {
+    if (!_ing || !_awaitingReconnect) return;
+    _awaitingReconnect = false;
+    onLog('已重连，继续 0x53 开始…');
+    _send(OpOta.start, builder.buildStart());
+  }
+
+  /// 处理固件响应（type 0x55/0x53/0x57/0x52/0x45，及 0xA0 进 Boot 上报）
+  void onRx(int type, Uint8List data) {
+    _retryTimer?.cancel();
+    // 官方 se()：0xA0(160) 在等待重连时触发 G() 发 0x53；0x55 在未升级时也可能收到
+    if (type == kOtaA0Opcode) {
+      if (_awaitingReconnect) {
+        onLog('收到 0xA0（模块已进入 Boot），立即继续 0x53…');
+        _awaitingReconnect = false;
+        _send(OpOta.start, builder.buildStart());
+      }
+      return;
+    }
+    if (!_ing && type != OpOta.prepare) return;
+    switch (type) {
+      case OpOta.prepare:
+        // 官方 K() 响应表（t=payload[0]）：
+        //  isApp=1（运行）：t==0 → 直接 G()（无需重启）；t==1 → 等 160 进 Boot；其他 → 错误
+        //  isApp=0（BOOT）：t==1 → 直接 G()；其他 → 错误
+        if (data.isNotEmpty) {
+          final t = data[0];
+          if (builder.isApp == 1) {
+            if (t == 0) {
+              onLog('0x55 允许（模块无需重启），直接 0x53');
+              _send(OpOta.start, builder.buildStart());
+              return;
+            }
+            if (t == 1) {
+              _awaitingReconnect = true;
+              onLog('固件已确认准备：模块将重启进入 Boot，等待重连或 0xA0…');
+              onAwaitReconnect();
+              return;
+            }
+            _fail('开始升级错误，错误代码S-0x55');
+            return;
+          }
+          if (t == 1) {
+            onLog('0x55 允许（BOOT 直接写页）');
+            _send(OpOta.start, builder.buildStart());
+            return;
+          }
+          // 官方 K()：模块处于升级模式时只能升级<运行固件>
+          _fail('模块处于升级模式\n只能升级<运行固件>\n不能升级<BOOT启动固件>');
+          return;
+        }
+        _fail('固件拒绝升级（0x55 空响应）');
+      case OpOta.start:
+        if (data.isEmpty || data[0] != builder.isApp) {
+          _fail('开始升级被拒绝 0x53');
+          return;
+        }
+        // 官方 isRead：响应 2B 且 e[1]==1 → 需 0x52 读回校验（按需）
+        _verifying = data.length == 2 && data[1] == 1;
+        _index = 0; // 官方 JS：0x53 响应后 index=0 进入写页
+        _retry = 0;
+        _checkpoint(); // 官方 z(e)：激活即存断点（donePages=0）
+        _writeNext();
+      case OpOta.page:
+        // 官方传输层：0x57 空帧（length=0）等价 ACK（87&&0===length → payload=[0]）
+        // 合法 ACK：空帧 / [0] / 回显整页且逐字节一致
+        final ok =
+            data.isEmpty || (data.length == 1 && data[0] == 0) || _verifyPage(data);
+        if (ok) {
+          _index++;
+          _retry = 0;
+          if (_index % kOtaCheckpointEvery == 0) _checkpoint(); // 官方每 5 页 z(e)
+        }
+        _writeNext();
+      case OpOta.verify:
+        _readNext(data);
+      case OpOta.done:
+        // 必须收到结束 ACK 才算成功
+        _ing = false;
+        onLog('OTA 完成（已收到结束确认）');
+        onProgress(1.0);
+        onFinished(true, '升级完成，模块将重启');
+    }
+  }
+
+  /// 官方 z(e)：上报当前断点进度（每 5 页 + 0x53 激活后）
+  void _checkpoint() {
+    final pages = _pages;
+    if (pages == null) return;
+    onCheckpoint?.call(OtaCheckpoint(
+      isApp: builder.isApp,
+      totalPages: pages.length,
+      donePages: _index < 0 ? 0 : _index,
+      ts: DateTime.now().millisecondsSinceEpoch,
+    ));
+  }
+
+  bool _verifyPage(Uint8List data) {
+    final pages = _pages;
+    if (pages == null || _index < 0 || _index >= pages.length) return false;
+    final expect = pages[_index].raw;
+    if (data.length != expect.length) return false;
+    for (var i = 0; i < data.length; i++) {
+      if (data[i] != expect[i]) return false;
+    }
+    return true;
+  }
+
+  void _writeNext() {
+    final pages = _pages;
+    if (pages == null || !_ing) return;
+    if (_index == -1) {
+      onLog('发送开始升级 0x53');
+      _send(OpOta.start, builder.buildStart());
+      return;
+    }
+    if (_index < pages.length) {
+      final p = pages[_index];
+      onLog('写页 $_index/${pages.length} '
+          '(校验 0x${p.check16.toRadixString(16).toUpperCase()})');
+      onProgress(_index / pages.length);
+      _send(OpOta.page, p.raw);
+      return;
+    }
+    // 全部写完 → 按需 0x52 校验（isRead）或直接 0x45 完成
+    onLog('全部页已写，等待结束确认…');
+    if (_verifying) {
+      onLog('按需读回校验 0x52…');
+      _index = -1;
+      _readNext(Uint8List(0));
+    } else {
+      _send(OpOta.done, builder.buildDone());
+    }
+  }
+
+  void _readNext(Uint8List response) {
+    final pages = _pages;
+    if (pages == null || !_ing) return;
+    if (!_verifying) return;
+    if (_index == -1) {
+      _index = 0;
+      _retry = 0;
+      _send(OpOta.verify, builder.buildVerify(_index));
+      return;
+    }
+    if (_index < pages.length) {
+      // 官方 J()：必须 length==pageSize 且逐字节一致才算通过（短响应/异常帧不判成功）
+      final expect = pages[_index].raw;
+      final matched = response.length == expect.length && _verifyPage(response);
+      if (matched) {
+        _index++;
+        _retry = 0;
+      } else {
+        if (++_retry >= kOtaVerifyRetryMax) {
+          _fail('多次校验失败 @页 $_index');
+          return;
+        }
+      }
+      onProgress(_index / pages.length);
+      // 官方 J() 成功后递归，递归首部先判 index>=len → 直接 Q()（0x45），
+      // 不能多发一次 verify(n)。
+      if (_index >= pages.length) {
+        _send(OpOta.done, builder.buildDone());
+        return;
+      }
+      _send(OpOta.verify, builder.buildVerify(_index));
+      return;
+    }
+    _send(OpOta.done, builder.buildDone());
+  }
+
+  void _fail(String msg) {
+    _ing = false;
+    onLog('OTA 失败：$msg');
+    onFinished(false, msg);
+  }
+
+  /// 中止（如等待重连超时），保持调用方状态一致。
+  void abort() {
+    if (!_ing) return;
+    _retryTimer?.cancel();
+    _fail('升级中止');
+  }
+}
