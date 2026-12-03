@@ -19,6 +19,18 @@ class ForceBoot {
   static final List<VoidCallback> _modeListeners = [];
 
   static bool isActive() => _active;
+
+  /// 原生通道自检：true=已注册；null=通道不存在（MissingPluginException）。
+  /// 用于「固件刷写」页把能力状态直接显示出来，避免盲点按钮看不到原因。
+  static Future<bool?> probe() async {
+    try {
+      return await _ch.invokeMethod<bool>('ping') ?? true;
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
   static bool isModeActive() => _modeActive;
 
   static void setModeCallback(VoidCallback cb) => _modeListeners.add(cb);

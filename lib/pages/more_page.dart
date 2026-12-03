@@ -566,6 +566,8 @@ class _OtaPageState extends State<OtaPage> {
   bool _running = false;
   bool _downloading = false; // 官方 downloading：服务器下载中
   bool _forceBootActive = false;
+  /// 原生外设广播通道自检：null=未探测/不可用，true=已注册可用
+  bool? _peripheralReady;
   double _progress = 0;
   String _status = '';
   StreamSubscription? _otaSub;
@@ -627,6 +629,13 @@ class _OtaPageState extends State<OtaPage> {
     _autoSelectModule();
     _promptResumeIfAny();
     _refreshServerInfo();
+    _probePeripheral();
+  }
+
+  Future<void> _probePeripheral() async {
+    final ok = await ForceBoot.probe();
+    if (!mounted) return;
+    setState(() => _peripheralReady = ok == true);
   }
 
   @override
@@ -2101,6 +2110,38 @@ class _OtaPageState extends State<OtaPage> {
                       color: isForceBoot ? Colors.redAccent : Colors.orange),
                 ),
               ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(
+                    _peripheralReady == true
+                        ? Icons.check_circle_outline
+                        : (_peripheralReady == false
+                            ? Icons.error_outline
+                            : Icons.help_outline),
+                    size: 14,
+                    color: _peripheralReady == true
+                        ? Colors.green
+                        : (_peripheralReady == false
+                            ? Colors.redAccent
+                            : Colors.grey)),
+                const SizedBox(width: 5),
+                Text(
+                  _peripheralReady == true
+                      ? '原生广播通道：可用'
+                      : (_peripheralReady == false
+                          ? '原生广播通道：不可用（当前安装包未注册，请装最新版）'
+                          : '原生广播通道：检测中…'),
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: _peripheralReady == true
+                          ? Colors.green
+                          : (_peripheralReady == false
+                              ? Colors.redAccent
+                              : Colors.grey)),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             const Text('硬件准备：CH340/CH343 串口模块 + WCH32V208 目标板\r\n'
