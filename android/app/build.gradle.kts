@@ -41,7 +41,7 @@ android {
     productFlavors {
         create("full") {
             dimension = "mode"
-            versionName = "1.77"
+            versionName = "1.78"
         }
         create("lite") {
             dimension = "mode"

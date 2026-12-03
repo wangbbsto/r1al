@@ -128,8 +128,9 @@ class _RootPageState extends State<RootPage> {
   }
 
   Future<void> _autoConnectOnStart() async {
-    // 等权限/首帧渲染完成，避免与页面构建、手动操作抢适配器
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    // 等首帧渲染完成即可开工（旧值 900ms 纯等待，v1.78 缩到 450ms）；
+    // ensureReady 自带 15s 缓存，重复调用不会再次花时间查适配器状态。
+    await Future<void>.delayed(const Duration(milliseconds: 450));
     if (!mounted || ble.ble.isConnected) return;
     try {
       await ble.ble.ensureReady();

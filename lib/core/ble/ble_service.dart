@@ -171,6 +171,11 @@ class BleService {
   /// 扫描前置检查：运行时权限 / BLE 支持 / 蓝牙开关
   /// 不满足时抛出可直接展示的中文原因（页面用 SnackBar 或文字提示）
   Future<void> ensureReady() async {
+    // 就绪检查缓存（15s）：启动自动连接 / 蓝牙页进页 / 手动扫描都会调用，
+    // 每次 adapterState 最多等 3s，是冷启动最容易被忽略的耗时点。
+    final now = DateTime.now();
+    final last = _readyAt;
+    if (last != null && now.difference(last).inMilliseconds < 15000) return;
     if (Platform.isAndroid) {
       final scan = await Permission.bluetoothScan.status;
       final conn = await Permission.bluetoothConnect.status;
@@ -195,6 +200,7 @@ class BleService {
             onTimeout: () => BluetoothAdapterState.unknown);
     if (st == BluetoothAdapterState.off) throw '手机蓝牙没打开，请先在系统里打开蓝牙';
     if (st == BluetoothAdapterState.unauthorized) throw '系统未授权蓝牙，请到设置里允许';
+    _readyAt = DateTime.now();
   }
 
   /// 开始扫描（Android 12+ 需已授权）
@@ -266,14 +272,22 @@ class BleService {
       _chunkSize =
           ((negotiated > 0 ? negotiated : 23) - 3).clamp(20, 244).toInt();
 
-      // Android 上服务发现可能不完整：延迟 + 重试 3 次
+      // Android 上服务发现可能不完整：延迟 + 重试 3 次。
+      // 提速：首轮 discoverServices 返回后先立即读 servicesList（多数机型此刻
+      // 已就绪），只有读不到才退避重试——旧实现每轮固定等 300/600/900ms，
+      // 等于每次连接白等 300ms。
       BluetoothService? service;
       for (var i = 0; i < 3 && service == null; i++) {
         await device.discoverServices();
-        await Future.delayed(Duration(milliseconds: 300 * (i + 1)));
         service = device.servicesList
             .where((s) => uuidEq(s.uuid.str128, serviceUuid))
             .firstOrNull;
+        if (service == null) {
+          await Future.delayed(Duration(milliseconds: 150 * (i + 1)));
+          service = device.servicesList
+              .where((s) => uuidEq(s.uuid.str128, serviceUuid))
+              .firstOrNull;
+        }
       }
       if (service == null) {
         final list =
@@ -410,7 +424,9 @@ class BleService {
       await queryInfo();
       var key = await loadPassword();
       if (key.isEmpty) key = '1234';
-      await Future.delayed(const Duration(milliseconds: 250));
+      // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 就发 0xA8 即可落在窗口内，
+      // 比官方的 250ms 早一点，省掉每次握手 50ms（不会早于窗口下限）。
+      await Future.delayed(const Duration(milliseconds: 200));
       await bleKey(key);
     }
 
@@ -420,7 +436,9 @@ class BleService {
       handshakeOk = true;
       if (!_handshakeRetried) {
         _handshakeRetried = true;
-        await Future.delayed(const Duration(milliseconds: 3500));
+        // 补发仅用于 iOS notify 延迟：2s 已覆盖实测延迟，旧值 3.5s 会让
+        // 「已连接但没认证」的状态多挂 1.5s。
+        await Future.delayed(const Duration(milliseconds: 2000));
         if (connected.value) await once();
       }
     } catch (_) {
@@ -544,6 +562,13 @@ class BleService {
   static const int _maxAutoAttempts = 2;
   int _autoAttempts = 0;
 
+  /// 自动连接缓存设备（按最近使用顺序，v1.78 提速版）。
+  /// 提速策略：
+  ///  1) 系统层仍保留链路（App 回前台 / 被保活）→ 直接 connect，完全不扫描；
+  ///  2) 扫描结果一变就试连，不再固定等 500ms 才检查一次；
+  ///  3) 命中后立即 stopScan，让射频独占，避免扫描与建链抢带宽；
+  ///  4) 地址对不上时按名称兜底（iOS 重装 / 换机后 remoteId 可能变更）；
+  ///  5) connect 返回即视为成功，认证在后台继续，不阻塞启动提示。
   Future<bool> autoConnect() async {
     if (_userHandsOn) return false;
     if (connected.value || _autoConnecting) return false;
@@ -553,48 +578,80 @@ class BleService {
     _autoConnecting = true;
     _autoAttempts++;
     try {
-      await startScan();
-      await Future.delayed(const Duration(milliseconds: 500));
-      // 优先命中「最近使用」的缓存设备；同批扫描里取排最前的一台
-      BleDeviceInfo? hit;
-      for (final d in cached) {
-        final m = scanResults.value
-            .where((r) => r.address.toLowerCase() == d.address.toLowerCase())
-            .firstOrNull;
-        if (m != null) {
-          hit = m;
-          break;
-        }
-      }
-      if (hit != null && !connected.value) {
-        await connect(hit);
-        // 冷启动自动连接：握手（0xA0+0xA8）异步发出，iOS notify 可能延迟数秒，
-        // 先轮询等待认证结果，别在握手完成前误判「未认证」而断开重连。
-        if (connected.value) {
-          final key = await loadPassword();
-          if (key.isNotEmpty) {
-            final deadline = DateTime.now().add(const Duration(seconds: 8));
-            while (DateTime.now().isBefore(deadline) &&
-                connected.value &&
-                !authenticated.value) {
-              await Future.delayed(const Duration(milliseconds: 200));
-            }
-            // 8s 仍未认证：自动重连验证一次（verifyPassword 带互斥锁，不会并发）
-            if (connected.value && !authenticated.value) {
-              _debugLog.add('autoConnect 8s 未认证，自动重连验证密码一次');
-              await verifyPassword(key);
-            }
-          }
-        }
+      // —— 快速路径：系统已连着缓存设备，直接建 GATT 链路，省掉整轮扫描 ——
+      final sysConnected = FlutterBluePlus.connectedDevices
+          .map((d) => BleDeviceInfo(d.platformName, d.remoteId.str))
+          .toList();
+      final fast = _matchCached(cached, sysConnected);
+      if (fast != null && !connected.value) {
+        _debugLog.add('autoConnect 命中系统已连设备 ${fast.address}，跳过扫描');
+        await connect(fast);
+        _authInBackground();
         return true;
       }
-      // 设备不在附近（未扫描到）
-      return false;
+
+      await startScan();
+      // 轮询 60ms：旧实现固定等 500ms 才检查一次，命中后还要再等下一轮；
+      // 现在广播一到就连，平均省 300~400ms。
+      final deadline = DateTime.now().add(const Duration(milliseconds: 5000));
+      BleDeviceInfo? hit;
+      while (DateTime.now().isBefore(deadline) && !connected.value) {
+        hit = _matchCached(cached, scanResults.value);
+        if (hit != null) break;
+        await Future.delayed(const Duration(milliseconds: 60));
+      }
+      // 命中即停扫：扫描一直在跑会和建链抢射频（旧实现要等到 20s 扫描超时）
+      await stopScan();
+      if (hit == null || connected.value) return hit != null;
+      await connect(hit);
+      _authInBackground();
+      return true;
     } catch (_) {
       return false;
     } finally {
       _autoConnecting = false;
     }
+  }
+
+  /// 缓存匹配：先按 MAC 精确匹配，再按名称兜底。
+  /// 返回扫描/系统结果里排最前的一台，保证「最近使用」优先。
+  static BleDeviceInfo? _matchCached(
+      List<CachedDevice> cached, List<BleDeviceInfo> found) {
+    for (final d in cached) {
+      final m = found
+          .where((r) => r.address.toLowerCase() == d.address.toLowerCase())
+          .firstOrNull;
+      if (m != null) return m;
+    }
+    for (final d in cached) {
+      if (d.name.isEmpty) continue;
+      final m = found
+          .where((r) => r.name.toLowerCase() == d.name.toLowerCase())
+          .firstOrNull;
+      if (m != null) return m;
+    }
+    return null;
+  }
+
+  /// 命中后的认证跟进（后台执行，不阻塞「已自动连接」提示）。
+  /// 4s 内没认证成功 → 自动断开重连验证一次（verifyPassword 自带互斥锁）。
+  void _authInBackground() {
+    unawaited(() async {
+      try {
+        final key = await loadPassword();
+        if (key.isEmpty) return;
+        final deadline = DateTime.now().add(const Duration(seconds: 4));
+        while (DateTime.now().isBefore(deadline) &&
+            connected.value &&
+            !authenticated.value) {
+          await Future.delayed(const Duration(milliseconds: 80));
+        }
+        if (connected.value && !authenticated.value) {
+          _debugLog.add('autoConnect 4s 未认证，自动重连验证密码一次');
+          await verifyPassword(key);
+        }
+      } catch (_) {}
+    }());
   }
 
   /// 手动连接成功时重置自动尝试计数（v1.30）
@@ -608,6 +665,9 @@ class BleService {
 
   bool _autoConnecting = false;
   bool _userHandsOn = false;
+
+  /// 就绪检查时间戳缓存（见 ensureReady，15s 内复用结果）
+  DateTime? _readyAt;
 
   /// 已存密码（免弹窗判断）
   static Future<bool> hasSavedPassword() async =>
