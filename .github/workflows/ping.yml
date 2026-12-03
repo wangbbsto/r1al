@@ -1,6 +1,7 @@
 name: ping
 on:
-  workflow_dispatch:
+  push:
+    branches: [ tsl-module ]
 jobs:
   p:
     runs-on: ubuntu-latest
