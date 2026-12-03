@@ -1,14 +1,14 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:real_tsl/core/proto/activation.dart';
-import 'package:real_tsl/core/proto/debug_input.dart';
-import 'package:real_tsl/core/proto/frame.dart';
-import 'package:real_tsl/core/proto/gauge_state.dart';
-import 'package:real_tsl/core/proto/opcodes.dart';
-import 'package:real_tsl/core/proto/ota.dart';
-import 'package:real_tsl/core/proto/settings.dart';
-import 'package:real_tsl/core/proto/shortcut.dart';
+import 'package:tsl_control/core/proto/activation.dart';
+import 'package:tsl_control/core/proto/debug_input.dart';
+import 'package:tsl_control/core/proto/frame.dart';
+import 'package:tsl_control/core/proto/gauge_state.dart';
+import 'package:tsl_control/core/proto/opcodes.dart';
+import 'package:tsl_control/core/proto/ota.dart';
+import 'package:tsl_control/core/proto/settings.dart';
+import 'package:tsl_control/core/proto/shortcut.dart';
 
 void main() {
   group('0x55 0x7F 帧', () {

@@ -12,7 +12,7 @@ import 'package:flutter/services.dart';
 /// "FFKJ-BOOT" 设备名）；关键触发条件为 serviceUuid 62B5（官方错误映射同样
 /// 以 62b5 为识别依据）。
 class ForceBoot {
-  static const MethodChannel _ch = MethodChannel('real_tsl/peripheral');
+  static const MethodChannel _ch = MethodChannel('tsl_control/peripheral');
 
   static bool _active = false; // 广播中
   static bool _modeActive = false; // 强制升级模式激活

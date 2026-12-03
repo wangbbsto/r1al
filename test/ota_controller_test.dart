@@ -2,8 +2,8 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:real_tsl/core/proto/ota.dart';
-import 'package:real_tsl/core/proto/opcodes.dart';
+import 'package:tsl_control/core/proto/ota.dart';
+import 'package:tsl_control/core/proto/opcodes.dart';
 
 class _Harness {
   final Uint8List uid = Uint8List.fromList(List<int>.generate(14, (i) => i + 1));

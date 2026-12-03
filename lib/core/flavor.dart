@@ -1,11 +1,10 @@
-/// Tsl控制（Lite 功能集）专用分支 — flavor 已固定，无需任何 --dart-define
+/// Tsl控制 唯一构建分支 — 无需任何 --dart-define
 ///
-/// 本工程只编译 Tsl控制：包名 com.tslmodule，显示名「Tsl控制」，版本 2.0.0。
-/// 差异：不提供「高级功能」入口/页面，首页快捷功能不含 Tlssc 开关。
+/// 身份：包名 com.tslcontrol，显示名「Tsl控制」，版本 2.0.0，20 页功能集。
+/// 已删除：完整版(full flavor)、内置固件、D93x 高级功能、3 开关控制壳。
 library;
 
 const bool kLite = true;
-const bool kControl = false;
 
 /// 测试版跳过启动密码（仅供测试，正式包切勿开启）
 const bool kNoPwd = bool.fromEnvironment('R1AL_NOPWD', defaultValue: false);

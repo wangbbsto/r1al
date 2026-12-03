@@ -1,7 +1,7 @@
 // 激活码算法验证：与 Python 独立实现交叉对比（官方 uidToKey 直译，poly=0x1021）
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:real_tsl/core/proto/activation.dart';
+import 'package:tsl_control/core/proto/activation.dart';
 
 void main() {
   test('uidToKey 与独立实现一致', () {

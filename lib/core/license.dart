@@ -2,8 +2,6 @@ import 'dart:typed_data';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'flavor.dart';
-
 /// 启动验证（Lite 版专用）
 ///
 /// 流程：连接设备 → 0xA0 配置帧取 VIN + 帧内 UID → 生成 8 位识别码
@@ -31,15 +29,15 @@ class License {
   /// 锁定时长（秒）
   static const lockSeconds = 600;
 
-  // Tsl控制 用独立存储键与独立盐，与 Tsl模块 的密码互不通用
-  static const _kOk = kControl ? 'ctl_license_ok_v1' : 'r1al_license_ok_v1';
-  static const _kId = kControl ? 'ctl_license_id_v1' : 'r1al_license_id_v1';
-  static const _kFail = kControl ? 'ctl_license_fail_v1' : 'r1al_license_fail_v1';
-  static const _kLock = kControl ? 'ctl_license_lock_v1' : 'r1al_license_lock_v1';
+  // 存储键
+  static const _kOk = 'r1al_license_ok_v1';
+  static const _kId = 'r1al_license_id_v1';
+  static const _kFail = 'r1al_license_fail_v1';
+  static const _kLock = 'r1al_license_lock_v1';
 
   /// 识别码 / 密码盐（两套算法不同，密码不可互换）
-  static const _saltId2 = kControl ? '#TSLCTL' : '#R1AL';
-  static const _saltPwd = kControl ? 'TSLCTL-PWD' : 'R1AL-PWD';
+  static const _saltId2 = '#R1AL';
+  static const _saltPwd = 'R1AL-PWD';
 
   static const _chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 

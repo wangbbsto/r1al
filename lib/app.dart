@@ -16,7 +16,6 @@ import 'pages/ble_page.dart';
 import 'pages/lock_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/more_page.dart';
-import 'pages/tsl_control_page.dart';
 
 /// 全局 BLE 控制器单例
 final ble = BleController();
@@ -101,8 +100,8 @@ class _RootPageState extends State<RootPage> {
     super.initState();
     rootTab.addListener(_onTabChange);
     _requestBlePermissions();
-    // Lite / Tsl控制：解锁后盯着设备识别码，换设备就退回验证页
-    if (kLite || kControl) {
+    // 解锁后盯着设备识别码，换设备就退回验证页
+    if (kLite) {
       _vinGuard = Timer.periodic(
           const Duration(milliseconds: 800), (_) => _guardVin());
     }
@@ -196,20 +195,14 @@ class _RootPageState extends State<RootPage> {
               : '未收到模块确认，请到「蓝牙」页重试',
       ok: r == 1,
     );
-    // Tsl控制：密码错误 → 重新弹出输入
-    if (r != 1 && kControl) {
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      if (mounted) _maybePromptPassword();
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    // Lite / Tsl控制：未通过启动验证前只能看到蓝牙选择 + 识别码 + 密码页
-    if ((kLite || kControl) && !kNoPwd && !License.unlocked) {
+    // 未通过启动验证前只能看到蓝牙选择 + 识别码 + 密码页
+    if (kLite && !kNoPwd && !License.unlocked) {
       return LockPage(onUnlocked: () => setState(() {}));
     }
-    if (kControl) return const TslControlPage();
     const pages = [
       HomePage(),
       BlePage(),

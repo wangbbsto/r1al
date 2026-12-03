@@ -1,4 +1,4 @@
-name: Build Tsl控制 IPA (Lite)
+name: Build Tsl控制 IPA
 on:
   push:
     branches: [ main ]
@@ -24,7 +24,7 @@ jobs:
           APP_DIR="build/ios/archive/Runner.xcarchive/Products/Applications"
           mkdir -p Payload
           cp -R "$APP_DIR/Runner.app" Payload/
-          plutil -replace CFBundleIdentifier -string com.tslmodule Payload/Runner.app/Info.plist
+          plutil -replace CFBundleIdentifier -string com.tslcontrol Payload/Runner.app/Info.plist
           plutil -replace CFBundleDisplayName -string Tsl控制 Payload/Runner.app/Info.plist
           plutil -replace CFBundleShortVersionString -string 2.0.0 Payload/Runner.app/Info.plist
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/Runner.app/Info.plist

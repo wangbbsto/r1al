@@ -1,7 +1,7 @@
-name: real_tsl
+name: tsl_control
 description: Tsl控制 - TSL9 模块离线控制（纯 BLE，无网络）
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

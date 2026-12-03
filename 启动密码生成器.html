@@ -3,88 +3,115 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>R1al 启动密码生成器</title>
+<title>Tsl控制 · 启动密码生成器</title>
 <style>
   :root{
-    --bg:#0f1115; --card:#181b22; --line:#272b35;
-    --text:#e8eaf0; --sub:#8b93a7; --accent:#3cbe7e; --accent2:#4a9eff;
+    --bg:#0d1014; --card:#161a21; --line:#252b36; --text:#e9ecf3; --sub:#8b93a7;
+    --pri:#2f7cf6; --ok:#2ecc8f; --warn:#ffb020;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   body{
-    background:radial-gradient(1200px 600px at 50% -10%, #1b2537 0%, var(--bg) 60%);
+    background:radial-gradient(1000px 520px at 50% -10%, #172234 0%, var(--bg) 62%);
     color:var(--text);
     font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
-    min-height:100vh; display:flex; align-items:center; justify-content:center;
-    padding:32px 16px;
+    min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px 16px;
   }
-  .wrap{width:100%;max-width:520px}
-  h1{font-size:22px;font-weight:700;letter-spacing:.5px}
-  .sub{color:var(--sub);font-size:13px;margin-top:8px;line-height:1.6}
-  .card{
-    margin-top:22px;background:var(--card);border:1px solid var(--line);
-    border-radius:16px;padding:22px;
-  }
-  label{display:block;font-size:12px;color:var(--sub);margin-bottom:8px;letter-spacing:1px}
+  .wrap{width:100%;max-width:560px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#2f7cf6,#1b4fa8);
+    display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px}
+  h1{font-size:20px;font-weight:700;letter-spacing:.3px}
+  .sub{color:var(--sub);font-size:12.5px;margin-top:8px;line-height:1.7}
+  .card{margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+  .tabs{display:flex;gap:8px;margin-bottom:6px}
+  .tab{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:#10141a;
+    color:var(--sub);font-size:13px;cursor:pointer;text-align:center}
+  .tab.on{border-color:var(--pri);color:#fff;background:#12233c}
+  label{display:block;font-size:11.5px;color:var(--sub);margin:12px 0 6px;letter-spacing:.8px}
   input{
-    width:100%;background:#101319;border:1px solid var(--line);border-radius:10px;
-    color:var(--text);font-size:20px;letter-spacing:3px;padding:14px 16px;
-    text-transform:uppercase;outline:none;font-family:ui-monospace,Menlo,monospace;
+    width:100%;background:#0f1319;border:1px solid var(--line);border-radius:10px;color:var(--text);
+    font-size:17px;padding:12px 14px;outline:none;font-family:ui-monospace,Menlo,Consolas,monospace;
+    text-transform:uppercase;letter-spacing:1px;
   }
-  input:focus{border-color:var(--accent2)}
-  button{
-    width:100%;margin-top:14px;padding:14px;border:0;border-radius:10px;
-    background:var(--accent);color:#04160c;font-size:16px;font-weight:700;cursor:pointer;
+  input:focus{border-color:var(--pri)}
+  input::placeholder{color:#4d5668;letter-spacing:0}
+  button.main{
+    width:100%;margin-top:16px;padding:14px;border:0;border-radius:10px;background:var(--pri);
+    color:#fff;font-size:15.5px;font-weight:700;cursor:pointer
   }
-  button:active{transform:translateY(1px)}
-  .result{
-    margin-top:18px;border:1px solid var(--line);border-radius:12px;
-    padding:18px;text-align:center;background:#101319;
-  }
-  .pwd{
-    font-family:ui-monospace,Menlo,monospace;font-size:40px;letter-spacing:8px;
-    color:var(--accent);font-weight:700;
-  }
-  .hint{color:var(--sub);font-size:12px;margin-top:8px}
-  .step{margin-top:18px;border-top:1px dashed var(--line);padding-top:16px}
-  .step div{display:flex;gap:10px;margin-top:10px;font-size:13px;color:var(--sub);line-height:1.5}
-  .num{
-    flex:0 0 20px;height:20px;border-radius:50%;background:#232838;color:var(--text);
-    font-size:12px;display:flex;align-items:center;justify-content:center;
-  }
-  .err{color:#ff6b6b;font-size:13px;margin-top:10px;min-height:18px}
-  .copy{
-    margin-top:12px;background:transparent;border:1px solid var(--line);color:var(--sub);
-    font-size:13px;font-weight:500;padding:10px;
-  }
+  button.main:active{transform:translateY(1px)}
+  .err{color:#ff7b7b;font-size:12.5px;margin-top:10px;min-height:16px;line-height:1.5}
+  .result{margin-top:10px;border:1px solid var(--line);border-radius:12px;padding:16px;
+    background:#0f1319;text-align:center;display:none}
+  .idline{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--sub);letter-spacing:2px}
+  .pwd{font-family:ui-monospace,Menlo,monospace;font-size:40px;letter-spacing:7px;color:var(--ok);
+    font-weight:800;margin-top:6px;user-select:all}
+  .hint{color:var(--sub);font-size:11.5px;margin-top:8px}
+  .copy{margin-top:12px;background:transparent;border:1px solid var(--line);color:var(--sub);
+    font-size:12.5px;padding:9px 16px;border-radius:9px;cursor:pointer}
+  .copy:active{color:var(--ok);border-color:var(--ok)}
+  .steps{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px}
+  .steps div{display:flex;gap:9px;margin-top:9px;font-size:12px;color:var(--sub);line-height:1.55}
+  .num{flex:0 0 18px;height:18px;border-radius:50%;background:#222838;color:#cfd6e6;font-size:11px;
+    display:flex;align-items:center;justify-content:center}
+  .foot{margin-top:14px;color:#5d6578;font-size:11px;line-height:1.7;text-align:center}
+  .foot b{color:#8b93a7;font-weight:600}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>R1al 启动密码生成器</h1>
-  <div class="sub">把 App 上显示的 8 位识别码填进来，下方会出现 8 位启动密码。</div>
+  <div class="brand">
+    <div class="logo">TSL</div>
+    <div>
+      <h1>Tsl控制 · 启动密码生成器</h1>
+      <div class="sub">包名 com.tslcontrol · 显示名「Tsl控制」· 版本 2.0.0</div>
+    </div>
+  </div>
 
   <div class="card">
-    <label>设备识别码</label>
-    <input id="id" maxlength="12" placeholder="例如 7K2M9QAZ" autocomplete="off" spellcheck="false">
-    <button id="gen">生成启动密码</button>
+    <div class="tabs">
+      <div class="tab on" data-mode="id">① 已知识别码</div>
+      <div class="tab" data-mode="dev">② 车架号 + UID</div>
+    </div>
+
+    <div id="paneId">
+      <label>8 位识别码（App 启动页显示）</label>
+      <input id="id" maxlength="8" placeholder="例如 KARGIQY3" autocomplete="off" spellcheck="false">
+    </div>
+
+    <div id="paneDev" style="display:none">
+      <label>车架号 VIN（17 位，不含 I / O / Q）</label>
+      <input id="vin" maxlength="17" placeholder="例如 LFV2A21K7P3000001" autocomplete="off" spellcheck="false">
+      <label>设备 UID（14 字节，28 位十六进制）</label>
+      <input id="uid" maxlength="28" placeholder="112233445566778899AABBCCDDEE" autocomplete="off" spellcheck="false">
+      <div class="hint" style="margin-top:6px">UID 在 App「蓝牙」页的模块信息里可读到。</div>
+    </div>
+
+    <button class="main" id="gen">生成启动密码</button>
     <div class="err" id="err"></div>
 
-    <div class="result" id="result" style="display:none">
-      <div class="pwd" id="pwd">------</div>
-      <div class="hint">输入到 App 的「启动密码」框即可解锁</div>
+    <div class="result" id="result">
+      <div class="idline" id="idOut">识别码 ------</div>
+      <div class="pwd" id="pwd">--------</div>
+      <div class="hint">把 8 位数字填进 App 的「启动密码」框即可解锁</div>
       <button class="copy" id="copy">复制密码</button>
     </div>
 
-    <div class="step">
-      <div><span class="num">1</span><span>打开 App（Lite 版），在启动页扫描并连接设备</span></div>
-      <div><span class="num">2</span><span>连上后 App 会显示 8 位识别码</span></div>
-      <div><span class="num">3</span><span>识别码粘到上面，点生成，把 8 位密码填回 App</span></div>
+    <div class="steps">
+      <div><span class="num">1</span><span>App 启动页扫描并连接模块，随后显示 8 位识别码与输入框</span></div>
+      <div><span class="num">2</span><span>把识别码填到上面（或填 VIN + UID 自动算识别码），点生成</span></div>
+      <div><span class="num">3</span><span>把 8 位密码填回 App 解锁；输错 4 次后延迟递增，第 5 次锁 10 分钟</span></div>
     </div>
+  </div>
+
+  <div class="foot">
+    算法与 App <b>License</b> 完全一致（32 位 FNV-1a + 36 进制）· 识别码随「车架号 + UID」变化，<br>
+    同一模块换车或同一台车换模块，识别码与密码都会变，密码不可跨设备复用。
   </div>
 </div>
 
 <script>
-// ===== 与 App 端 License 完全一致的 32 位 FNV-1a =====
+// ===== 与 App 端 License 完全一致 =====
 function fnv(str, seed){
   let h = seed >>> 0;
   for (let i = 0; i < str.length; i++){
@@ -93,41 +120,63 @@ function fnv(str, seed){
   }
   return h >>> 0;
 }
+const CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+// 取低 len 位 36 进制，高位在前（对应 Dart 的 _b36）
 function b36(v, len){
-  // 取低 len 位 36 进制，高位在前
-  let s = '';
-  let n = v >>> 0;
-  for (let i = 0; i < len; i++){ s = (36 ** 0, (n % 36).toString(36)) + s; n = Math.floor(n / 36); }
-  return s.toUpperCase();
+  let s = '', n = v >>> 0;
+  for (let i = 0; i < len; i++){ s = CHARS[n % 36] + s; n = Math.floor(n / 36); }
+  return s;
 }
-function passwordFor(idCode){
-  const h = fnv(idCode.toUpperCase() + 'R1AL-PWD', 0x9E3779B9);
+function idCode(vin, uidHex){
+  const u = vin.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const k = uidHex.toUpperCase();
+  if (u.length < 6 || k.length !== 28) return '';
+  const a = fnv(u + '#' + k, 0x811C9DC5);
+  const b = fnv(u + '#' + k + '#R1AL', 0x01000193);
+  return b36(a, 4) + b36(b, 4);
+}
+function passwordFor(id){
+  const h = fnv(id.toUpperCase() + 'R1AL-PWD', 0x9E3779B9);
   return String((h % 90000000) + 10000000);
 }
 
-const idEl = document.getElementById('id');
-const errEl = document.getElementById('err');
-const resultEl = document.getElementById('result');
-const pwdEl = document.getElementById('pwd');
+const $ = id => document.getElementById(id);
+let mode = 'id';
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
+  mode = t.dataset.mode;
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  $('paneId').style.display = mode === 'id' ? 'block' : 'none';
+  $('paneDev').style.display = mode === 'dev' ? 'block' : 'none';
+  $('err').textContent = '';
+}));
 
 function gen(){
-  const raw = idEl.value.trim().toUpperCase();
-  errEl.textContent = '';
-  if (raw.length !== 8 || !/^[0-9A-Z]+$/.test(raw)){
-    resultEl.style.display = 'none';
-    errEl.textContent = '识别码应为 8 位字母/数字';
-    return;
+  const err = $('err'), res = $('result');
+  err.textContent = '';
+  let id = '';
+  if (mode === 'id'){
+    id = $('id').value.trim().toUpperCase();
+    if (!/^[0-9A-Z]{8}$/.test(id)){ res.style.display = 'none'; err.textContent = '识别码应为 8 位字母/数字'; return; }
+  } else {
+    const vin = $('vin').value.trim().toUpperCase();
+    const uid = $('uid').value.trim().toUpperCase().replace(/[^0-9A-F]/g, '');
+    if (vin.length !== 17){ res.style.display = 'none'; err.textContent = '车架号应为 17 位'; return; }
+    if (uid.length !== 28){ res.style.display = 'none'; err.textContent = 'UID 应为 28 位十六进制'; return; }
+    id = idCode(vin, uid);
+    if (!id){ res.style.display = 'none'; err.textContent = '车架号或 UID 不合法'; return; }
   }
-  pwdEl.textContent = passwordFor(raw);
-  resultEl.style.display = 'block';
+  $('idOut').textContent = '识别码 ' + id;
+  $('pwd').textContent = passwordFor(id);
+  res.style.display = 'block';
 }
 
-document.getElementById('gen').addEventListener('click', gen);
-idEl.addEventListener('keydown', e => { if (e.key === 'Enter') gen(); });
-idEl.addEventListener('input', () => { idEl.value = idEl.value.toUpperCase(); });
-document.getElementById('copy').addEventListener('click', async () => {
-  try{ await navigator.clipboard.writeText(pwdEl.textContent); document.getElementById('copy').textContent = '已复制'; }
-  catch(_){ document.getElementById('copy').textContent = '长按上方数字手动复制'; }
+$('gen').addEventListener('click', gen);
+['id','vin','uid'].forEach(k => $(k).addEventListener('keydown', e => { if (e.key === 'Enter') gen(); }));
+$('copy').addEventListener('click', async () => {
+  const btn = $('copy');
+  try { await navigator.clipboard.writeText($('pwd').textContent); btn.textContent = '已复制'; }
+  catch(_){ btn.textContent = '长按上方数字手动复制'; }
+  setTimeout(() => btn.textContent = '复制密码', 1600);
 });
 </script>
 </body>

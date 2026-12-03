@@ -1,4 +1,4 @@
-package com.real.tsl
+package com.tslcontrol
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
@@ -31,7 +31,7 @@ import java.util.UUID
  */
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val CHANNEL = "real_tsl/peripheral"
+        private const val CHANNEL = "tsl_control/peripheral"
         private const val TAG = "TslControlPeripheral"
         private val SERVICE_62B5 = UUID.fromString("000062b5-0000-1000-8000-00805f9b34fb")
     }
