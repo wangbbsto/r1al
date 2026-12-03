@@ -1,0 +1,40 @@
+name: Build tsl模块 IPA (m13)
+on:
+  push:
+    branches: [ tsl-module ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Flutter pub get
+        run: flutter pub get
+      - name: Rename app (tsl模块)
+        run: /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName tsl模块" ios/Runner/Info.plist
+      - name: Build archive (no codesign)
+        run: flutter build ipa --release --no-codesign --dart-define=R1AL_LITE=true --dart-define=APP_VER=2.0.0
+      - name: Package unsigned IPA
+        run: |
+          APP_DIR="build/ios/archive/Runner.xcarchive/Products/Applications"
+          mkdir -p Payload
+          cp -R "$APP_DIR/Runner.app" Payload/
+          plutil -replace CFBundleIdentifier -string com.tslmodule Payload/Runner.app/Info.plist
+          plutil -replace CFBundleDisplayName -string tsl模块 Payload/Runner.app/Info.plist
+          plutil -replace CFBundleShortVersionString -string 2.0.0 Payload/Runner.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/Runner.app/Info.plist
+          zip -qr tsl模块_v2.0.0_unsigned.ipa Payload
+          ls -la tsl模块_v2.0.0_unsigned.ipa
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsl模块-v2.0.0
+          path: |
+            tsl模块_v2.0.0_unsigned.ipa
+            build/ios/archive/
+          if-no-files-found: error
