@@ -573,6 +573,8 @@ class _OtaPageState extends State<OtaPage> {
   // 强制升级模式（官方 forceBootMode）
   bool _forceBootBusy = false;
   Timer? _forceBootTimer;
+  /// 原生广播通道自检：null=检测中，true=可用，false=不可用
+  bool? _peripheralReady;
 
   // 固件读取 dump（官方 dump 状态机）
   bool _dumpVisible = true; // 固件提取默认展开（本次起不隐藏）
@@ -595,9 +597,18 @@ class _OtaPageState extends State<OtaPage> {
   int _dumpEpoch = 0;
   Completer<Uint8List>? _dumpWait;
 
+  /// 原生广播通道探针（v1.80）：通道没注册时按钮点下去只会报
+  /// MissingPluginException，这里先把能力状态显示出来。
+  Future<void> _probePeripheral() async {
+    final r = await ForceBoot.probe();
+    if (!mounted) return;
+    setState(() => _peripheralReady = r == true);
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_probePeripheral());
     // 官方 le()：订阅 [85,83,87,82,69] + 160(0xA0)。这里把 BLE 帧全部转发给状态机，
     // 0xA0 由 OtaController.onRx 处理（等待重连时触发 0x53）。
     _otaSub = ble.ble.rxFrames.listen((f) {
@@ -1940,6 +1951,34 @@ class _OtaPageState extends State<OtaPage> {
                       color: isForceBoot ? Colors.redAccent : Colors.orange),
                 ),
               ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  _peripheralReady == null
+                      ? Icons.help_outline
+                      : (_peripheralReady! ? Icons.check_circle : Icons.cancel),
+                  size: 14,
+                  color: _peripheralReady == null
+                      ? Colors.grey
+                      : (_peripheralReady! ? Colors.green : Colors.redAccent),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _peripheralReady == null
+                      ? '原生广播通道：检测中…'
+                      : (_peripheralReady!
+                          ? '原生广播通道：可用'
+                          : '原生广播通道：不可用（当前安装包未注册，请装最新版）'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _peripheralReady == null
+                        ? Colors.grey
+                        : (_peripheralReady! ? Colors.green : Colors.redAccent),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             const Text('硬件准备：CH340/CH343 串口模块 + WCH32V208 目标板\r\n'

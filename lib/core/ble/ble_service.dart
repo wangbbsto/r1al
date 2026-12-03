@@ -177,12 +177,12 @@ class BleService {
 
   /// 扫描前置检查：运行时权限 / BLE 支持 / 蓝牙开关
   /// 不满足时抛出可直接展示的中文原因（页面用 SnackBar 或文字提示）
-  static DateTime? _lastReadyCheck;
+  static DateTime? _readyAt;
 
   Future<void> ensureReady() async {
     // 15s 内重复调用直接返回：避免每次进页都等 adapterState（最多 3s）
     final now = DateTime.now();
-    final last = _lastReadyCheck;
+    final last = _readyAt;
     if (last != null && now.difference(last).inMilliseconds < 15000) return;
     if (Platform.isAndroid) {
       final scan = await Permission.bluetoothScan.status;
@@ -210,7 +210,7 @@ class BleService {
             onTimeout: () => BluetoothAdapterState.unknown);
     if (st == BluetoothAdapterState.off) throw '手机蓝牙没打开，请先在系统里打开蓝牙';
     if (st == BluetoothAdapterState.unauthorized) throw '系统未授权蓝牙，请到设置里允许';
-    _lastReadyCheck = now;
+    _readyAt = now;
   }
 
   /// 开始扫描（Android 12+ 需已授权）
@@ -557,7 +557,6 @@ class BleService {
   int _autoAttempts = 0;
 
   Future<bool> autoConnect() async {
-    if (!autoConnectEnabled) return false; // 用户在蓝牙页关掉了自动连接
     if (_userHandsOn) return false; // 用户手动接管后不抢
     if (connected.value || _autoConnecting) return false; // 并发/已连保护
     if (_autoAttempts >= _maxAutoAttempts) return false; // 2 次上限，防死循环
@@ -580,25 +579,25 @@ class BleService {
       if (fast != null && !connected.value) {
         _debugLog.add('autoConnect 命中系统已连设备 ${fast.address}，跳过扫描');
         await connect(fast);
-        unawaited(_authInBackground());
+        _authInBackground();
         return true;
       }
 
-      // ② 扫描 + 60ms 轮询；命中即停扫再建链（避免扫描与建链抢射频）
+      // ② 扫描 + 60ms 轮询，5s 截止
       await startScan();
       final deadline = DateTime.now().add(const Duration(milliseconds: 5000));
+      BleDeviceInfo? hit;
       while (DateTime.now().isBefore(deadline)) {
-        final hit = _matchCached(cached, scanResults.value);
-        if (hit != null) {
-          await stopScan();
-          await connect(hit);
-          if (connected.value) {
-            unawaited(_authInBackground());
-            return true;
-          }
-        }
-        if (connected.value) break;
+        hit = _matchCached(cached, scanResults.value);
+        if (hit != null || connected.value) break;
         await Future.delayed(const Duration(milliseconds: 60));
+      }
+      // 无论是否命中都先停扫：扫描与建链抢射频，命中后再扫会拖慢连接
+      await stopScan();
+      if (hit != null) {
+        await connect(hit);
+        _authInBackground();
+        return connected.value;
       }
       return false;
     } catch (_) {
@@ -629,19 +628,21 @@ class BleService {
   }
 
   /// 连接后台认证：不阻塞返回；4s 内未认证则重连验证一次
-  Future<void> _authInBackground() async {
-    final key = await loadPassword();
-    if (key.isEmpty) return;
-    final deadline = DateTime.now().add(const Duration(seconds: 4));
-    while (DateTime.now().isBefore(deadline) &&
-        connected.value &&
-        !authenticated.value) {
-      await Future.delayed(const Duration(milliseconds: 80));
-    }
-    if (connected.value && !authenticated.value) {
-      _debugLog.add('autoConnect 4s 未认证，自动重连验证密码一次');
-      await verifyPassword(key);
-    }
+  void _authInBackground() {
+    unawaited(() async {
+      final key = await loadPassword();
+      if (key.isEmpty) return;
+      final deadline = DateTime.now().add(const Duration(seconds: 4));
+      while (DateTime.now().isBefore(deadline) &&
+          connected.value &&
+          !authenticated.value) {
+        await Future.delayed(const Duration(milliseconds: 80));
+      }
+      if (connected.value && !authenticated.value) {
+        _debugLog.add('autoConnect 4s 未认证，自动重连验证密码一次');
+        await verifyPassword(key);
+      }
+    }());
   }
 
   /// 手动连接成功时重置自动尝试计数（v1.30）

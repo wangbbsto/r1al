@@ -19,19 +19,17 @@ class BlePage extends StatefulWidget {
 
 enum _BlePhase { list, connecting, connected, error }
 
-class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
+class _BlePageState extends State<BlePage> {
   final _nameFilter = TextEditingController();
   List<BleDeviceInfo> _results = [];
   Timer? _autoAuthTimer;
   StreamSubscription<int>? _authSub;
   bool _prompting = false;
   bool _scanning = false;
+  List<CachedDevice> _cached = [];
   _BlePhase _phase = _BlePhase.list;
   String _connectingName = '';
   String _errorMsg = '';
-  /// 「最近连接」缓存（最多 5 条，最新在前）
-  List<CachedDevice> _cached = const [];
-  bool _autoOn = true;
 
   @override
   void initState() {
@@ -43,36 +41,10 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
     if (ble.ble.isConnected) {
       _phase = _BlePhase.connected;
     }
-    // md「缓存设备自动连接」：进页先走快速路径，未命中再 60ms 轮询扫描（5s 上限，
-    // 命中即停扫再建链），连接成功后台跟进认证，失败静默。
-    WidgetsBinding.instance.addObserver(this);
-    unawaited(_loadCached());
-    unawaited(_loadAutoPref());
-    unawaited(_autoConnectOnEnter());
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 切后台再回前台：链路仍在则走 connectedDevices 快速路径，无扫描
-    if (state == AppLifecycleState.resumed && !ble.ble.isConnected) {
-      unawaited(_autoConnectOnEnter());
-    }
-  }
-
-  Future<void> _autoConnectOnEnter() async {
-    if (!mounted || ble.ble.isConnected) return;
-    if (!BleService.autoConnectEnabled) return;
-    try {
-      await ble.ble.ensureReady();
-    } catch (_) {
-      return; // 权限/适配器异常：交给用户手动扫描
-    }
-    if (!mounted || ble.ble.isConnected) return;
-    final ok = await ble.ble.autoConnect();
-    if (!mounted) return;
-    if (ok) {
-      setState(() => _phase = _BlePhase.connected);
-      await _loadCached();
+    _loadCached();
+    // 进页即尝试缓存设备（按最近使用顺序，先命中先连）；已连接则跳过
+    if (!ble.ble.isConnected) {
+      unawaited(_autoConnectCached());
     }
   }
 
@@ -82,10 +54,22 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
     setState(() => _cached = list);
   }
 
-  Future<void> _loadAutoPref() async {
-    await BleService.loadAutoConnectPref();
-    if (!mounted) return;
-    setState(() => _autoOn = BleService.autoConnectEnabled);
+  /// 自动扫描 + 优先连接缓存设备（失败静默，留在列表等手动）
+  Future<void> _autoConnectCached() async {
+    if (_cached.isEmpty) {
+      final list = await BleService.loadCachedDevices();
+      if (list.isEmpty) return;
+      if (mounted) setState(() => _cached = list);
+    }
+    try {
+      await ble.ble.ensureReady();
+      await ble.ble.autoConnect();
+    } catch (_) {
+      // 权限/适配器异常：静默，用户可手动扫描
+    }
+    if (mounted && ble.ble.isConnected) {
+      setState(() => _phase = _BlePhase.connected);
+    }
   }
 
   void _onScan() {
@@ -152,10 +136,10 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
     try {
       await ble.ble.connect(d);
       ble.ble.resetAutoAttempts();
-      unawaited(_loadCached());
       if (!mounted) return;
       setState(() => _phase = _BlePhase.connected);
       _toast('已连接，正在验证蓝牙密码…');
+      unawaited(_loadCached());
       await ble.ble.queryInfo();
       _authSub?.cancel();
       _authSub = ble.ble.authEvents.listen(_onAuth);
@@ -163,9 +147,7 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
       // v1.30 方案B 兜底：5s 未认证不重连循环；有配置帧=成功，无则弹框介入
       _autoAuthTimer?.cancel();
       _autoAuthTimer = Timer(const Duration(seconds: 5), () async {
-        if (!mounted ||
-            !ble.ble.connected.value ||
-            ble.ble.authenticated.value) {
+        if (!mounted || !ble.ble.connected.value || ble.ble.authenticated.value) {
           return;
         }
         if (ble.ble.configBytes != null) {
@@ -247,8 +229,7 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
     if (!mounted) return;
     if (key.isNotEmpty) {
       controller.text = key;
-      controller.selection =
-          TextSelection(baseOffset: 0, extentOffset: key.length);
+      controller.selection = TextSelection(baseOffset: 0, extentOffset: key.length);
     }
     final input = await showDialog<String>(
       context: context,
@@ -309,7 +290,6 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
   }
 
   void _toast(String msg) {
-    if (!mounted) return;
     R1Toast.show(context, msg);
   }
 
@@ -320,7 +300,6 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
     ble.ble.authenticated.removeListener(_onAuthOk);
     ble.ble.scanResults.removeListener(_onScan);
     ble.ble.connected.removeListener(_onConn);
-    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -463,19 +442,16 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
                         ),
                       ),
                       Text(authed ? '已连接 · 设备信息验证通过' : '验证中…',
-                          style:
-                              TextStyle(fontSize: 12, color: R1Theme.textSub)),
+                          style: TextStyle(fontSize: 12, color: R1Theme.textSub)),
                     ],
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
                     color: R1Theme.green.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(999),
-                    border:
-                        Border.all(color: R1Theme.green.withValues(alpha: 0.4)),
+                    border: Border.all(color: R1Theme.green.withValues(alpha: 0.4)),
                   ),
                   child: Text('TSL9',
                       style: TextStyle(color: R1Theme.green, fontSize: 12)),
@@ -490,14 +466,13 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
                 onPressed: () => ble.ble.disconnect(),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: R1Theme.danger,
-                  side:
-                      BorderSide(color: R1Theme.danger.withValues(alpha: 0.55)),
+                  side: BorderSide(color: R1Theme.danger.withValues(alpha: 0.55)),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(R1Theme.radius),
                   ),
-                  textStyle: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w700),
+                  textStyle:
+                      const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                 ),
                 icon: const Icon(Icons.link_off, size: 18),
                 label: const Text('断开连接'),
@@ -509,15 +484,96 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _scanCard(List<BleDeviceInfo> list) {
-    final sorted = [...list]..sort((a, b) => b.rssi.compareTo(a.rssi));
+  /// 已缓存设备：握手成功过的模块，优先自动连接
+  Widget _cachedCard() {
+    if (_cached.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_cached.isNotEmpty) ...[
-          _recentCard(),
-          const SizedBox(height: 12),
-        ],
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 6),
+          child: Row(
+            children: [
+              Text('已缓存设备',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: R1Theme.textSub)),
+              const Spacer(),
+              Text('优先自动握手',
+                  style: TextStyle(fontSize: 12, color: R1Theme.textSub)),
+            ],
+          ),
+        ),
+        Card(
+          child: Column(
+            children: [
+              for (var i = 0; i < _cached.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: Icon(
+                      i == 0 ? Icons.bluetooth_connected : Icons.bluetooth,
+                      color: i == 0 ? R1Theme.green : R1Theme.pri),
+                  title: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          _cached[i].name.isEmpty ? '未命名设备' : _cached[i].name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (i == 0) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: R1Theme.green.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text('上次使用',
+                              style: TextStyle(fontSize: 10, color: R1Theme.green)),
+                        ),
+                      ],
+                    ],
+                  ),
+                  subtitle: Text(_cached[i].address),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        onPressed: () => _connect(BleDeviceInfo(
+                            _cached[i].name, _cached[i].address)),
+                        child: const Text('连接'),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close, size: 16),
+                        tooltip: '移出缓存',
+                        onPressed: () async {
+                          await BleService.removeCachedDevice(_cached[i].address);
+                          await _loadCached();
+                          _toast('已移出缓存');
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+      ],
+    );
+  }
+
+  Widget _scanCard(List<BleDeviceInfo> list) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _cachedCard(),
         TextField(
           controller: _nameFilter,
           onChanged: (_) => setState(() {}),
@@ -533,14 +589,12 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
           label: Text(_scanning ? '正在搜索附近的蓝牙模块…' : '开始扫描'),
         ),
         const SizedBox(height: 16),
-        if (sorted.isEmpty)
+        if (list.isEmpty)
           Container(
-            padding: const EdgeInsets.symmetric(vertical: 40),
+            padding: const EdgeInsets.symmetric(vertical: 48),
             alignment: Alignment.center,
             child: Text(
-              _scanning
-                  ? '正在搜索附近模块…'
-                  : '点击「开始扫描」搜索附近模块\n（默认名称形如 TSL…）',
+              '点击「开始扫描」搜索附近模块\n（默认名称形如 TSL…）',
               textAlign: TextAlign.center,
               style: TextStyle(color: R1Theme.textSub, height: 1.7),
             ),
@@ -549,133 +603,20 @@ class _BlePageState extends State<BlePage> with WidgetsBindingObserver {
           Card(
             child: Column(
               children: [
-                for (var i = 0; i < sorted.length; i++) ...[
-                  if (i > 0)
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                  _deviceTile(sorted[i]),
+                for (var i = 0; i < list.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
+                  ListTile(
+                    leading: const Icon(Icons.bluetooth),
+                    title: Text(list[i].name.isEmpty ? '未命名设备' : list[i].name),
+                    subtitle: Text(list[i].address),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _connect(list[i]),
+                  ),
                 ],
               ],
             ),
           ),
       ],
-    );
-  }
-
-  /// 设备行：名称 + 地址 + 信号条
-  Widget _deviceTile(BleDeviceInfo d) {
-    return ListTile(
-      leading: Icon(Icons.bluetooth, color: R1Theme.pri),
-      title: Text(d.name.isEmpty ? '未命名设备' : d.name),
-      subtitle: Text(d.address),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _signalBar(d.rssi),
-          const SizedBox(width: 6),
-          const Icon(Icons.chevron_right),
-        ],
-      ),
-      onTap: () => _connect(d),
-    );
-  }
-
-  /// 三格信号条：>-60 满格 / -60~-80 两格 / <-80 一格
-  Widget _signalBar(int rssi) {
-    final level = rssi >= -60
-        ? 3
-        : rssi >= -80
-            ? 2
-            : 1;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        for (var i = 1; i <= 3; i++)
-          Container(
-            width: 3,
-            height: 4.0 + i * 3,
-            margin: const EdgeInsets.only(left: 2),
-            decoration: BoxDecoration(
-              color: i <= level
-                  ? R1Theme.pri
-                  : R1Theme.line,
-              borderRadius: BorderRadius.circular(1.5),
-            ),
-          ),
-      ],
-    );
-  }
-
-  /// 「最近连接」：缓存设备一键连 + 自动连接开关
-  Widget _recentCard() {
-    return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 8, 2),
-            child: Row(
-              children: [
-                Icon(Icons.history, size: 16, color: R1Theme.pri),
-                const SizedBox(width: 6),
-                Text('最近连接',
-                    style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: R1Theme.main)),
-                const Spacer(),
-                Text('${_cached.length}/5',
-                    style: TextStyle(fontSize: 11.5, color: R1Theme.sub)),
-              ],
-            ),
-          ),
-          for (final c in _cached)
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.bluetooth_connected, size: 18),
-              title: Text(c.name.isEmpty ? '未命名设备' : c.name,
-                  style: const TextStyle(
-                      fontSize: 14, fontWeight: FontWeight.w600)),
-              subtitle: Text(c.address,
-                  style: TextStyle(fontSize: 11.5, color: R1Theme.sub)),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextButton(
-                    onPressed: _phase == _BlePhase.connecting
-                        ? null
-                        : () => _connect(
-                              BleDeviceInfo(c.name, c.address),
-                            ),
-                    child: const Text('连接'),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 16),
-                    color: R1Theme.sub,
-                    tooltip: '从最近连接里移除',
-                    onPressed: () async {
-                      await BleService.removeCachedDevice(c.address);
-                      await _loadCached();
-                    },
-                  ),
-                ],
-              ),
-            ),
-          Divider(height: 1, indent: 14, endIndent: 14, color: R1Theme.line),
-          SwitchListTile(
-            dense: true,
-            value: _autoOn,
-            title: const Text('自动连接',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-            subtitle: Text('启动 App 时自动连最近用过的模块',
-                style: TextStyle(fontSize: 11.5, color: R1Theme.sub)),
-            onChanged: (v) async {
-              setState(() => _autoOn = v);
-              await BleService.setAutoConnectEnabled(v);
-            },
-          ),
-        ],
-      ),
     );
   }
 }

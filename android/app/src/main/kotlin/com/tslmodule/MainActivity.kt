@@ -42,8 +42,25 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        bindChannel(flutterEngine)
+    }
+
+    // 双路径注册：部分机型/构建形态下 configureFlutterEngine 未回调（R8 内联或
+    // engine 复用），onCreate 里再兜一次。bindChannel 幂等，重复调用直接返回。
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        flutterEngine?.let { bindChannel(it) }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        flutterEngine?.let { bindChannel(it) }
+    }
+
+    private fun bindChannel(engine: FlutterEngine) {
+        if (channel != null) return
         channel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
+            engine.dartExecutor.binaryMessenger,
             CHANNEL
         ).also { ch ->
             ch.setMethodCallHandler { call, result ->
@@ -51,6 +68,7 @@ class MainActivity : FlutterActivity() {
                     "start" -> startAdvertising(result)
                     "stop" -> stopAdvertising(result)
                     "isActive" -> result.success(advertising)
+                    "ping" -> result.success(true)
                     "share" -> shareFirmware(call.argument("name"), call.argument("bytes"), result)
                     else -> result.notImplemented()
                 }
