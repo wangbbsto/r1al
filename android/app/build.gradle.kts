@@ -9,6 +9,11 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    // 用 resValue 生成 app_name（AGP 8 默认关闭该特性）
+    buildFeatures {
+        resValues = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -27,6 +32,29 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // 安装后显示的应用名（flutter build 时按 flavor 覆盖）
+        resValue("string", "app_name", "R1al")
+    }
+
+    // 两套界面名：满血版 R1al / 精简版 TSL模块
+    flavorDimensions += "mode"
+    productFlavors {
+        create("full") {
+            dimension = "mode"
+            versionName = "1.76"
+        }
+        create("lite") {
+            dimension = "mode"
+            applicationId = "com.tslmodule"
+            versionName = "2.0.0"
+            resValue("string", "app_name", "Tsl模块")
+        }
+        create("control") {
+            dimension = "mode"
+            applicationId = "com.tslcontrol"
+            versionName = "2.0.0"
+            resValue("string", "app_name", "Tsl控制")
+        }
     }
 
     buildTypes {

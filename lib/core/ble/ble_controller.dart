@@ -3,55 +3,43 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:shared_preferences/shared_preferences.dart';
-
 import 'ble_service.dart';
 
 class BleController {
   final BleService ble = BleService();
 
-  Uint8List? _uid;
-  List<int>? _paramTable;
+  /// 模块 UID（0xA0 设备信息帧 byte4..17，14B）。
+  /// 由 [BleService] 在收到设备信息帧时自动回填，0xA4/0xA5/0xAD/0xAF/0xF0 依赖它。
+  Uint8List? get uid => ble.uid;
 
-  Uint8List? get uid => _uid;
-
-  /// 从 0xA0 设备信息响应提取 UID（字节 4..18）
+  /// 兼容旧接口：外部显式注入 UID
   void setDeviceInfo(Uint8List data) {
     if (data.length >= 18) {
-      _uid = Uint8List.sublistView(data, 4, 18);
+      ble.uid = Uint8List.fromList(data.sublist(4, 18));
     }
   }
 
-  Future<void> saveKey(String code) async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('ble_key', code);
-  }
+  /// 蓝牙密码（**唯一**存储点，键名 `ble_password`；不再维护第二份 `ble_key`）
+  Future<void> saveKey(String code) => BleService.savePassword(code);
 
   Future<String?> getSavedKey() async {
-    final p = await SharedPreferences.getInstance();
-    return p.getString('ble_key');
+    final v = await BleService.loadPassword();
+    return v.isEmpty ? null : v;
   }
 
   Future<void> sendBleKey(String code) => ble.bleKey(code);
 
-  /// 模拟滚轮
-  Future<void> wheel(int key) => ble.keyEvent(key);
+  /// 模拟滚轮：官方走 0xBB 功能码（不是 0xA2 按键事件）
+  Future<void> wheel(int code) => ble.execFun(code);
 
   /// 车门等车辆控制
   Future<void> vehicle(int cmd) => ble.vehicleCtrl(cmd);
 
-  /// 写参数表
-  Future<void> writeParams(List<int> table) async {
-    await ble.writeParams(table);
-    _paramTable = List.of(table);
-  }
-
-  List<int>? get paramTable => _paramTable;
-
-  /// 重启模块
-  Future<void> reboot() async {
-    final u = _uid;
-    if (u == null) return;
+  /// 重启模块（需要 UID）
+  Future<bool> reboot() async {
+    final u = uid;
+    if (u == null) return false;
     await ble.reboot(u);
+    return true;
   }
 }

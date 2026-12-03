@@ -1,36 +1,63 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'core/app_theme.dart';
 import 'core/ble/ble_controller.dart';
+import 'core/ble/ble_service.dart';
+import 'core/flavor.dart';
+import 'core/license.dart';
+import 'core/theme.dart';
+import 'core/ui.dart';
 import 'pages/home_page.dart';
-import 'pages/d933_page.dart';
+import 'pages/ble_page.dart';
+import 'pages/lock_page.dart';
 import 'pages/settings_page.dart';
-import 'pages/debug_page.dart';
 import 'pages/more_page.dart';
+import 'pages/tsl_control_page.dart';
 
 /// 全局 BLE 控制器单例
 final ble = BleController();
+
+/// 根 tab 索引（供页面间跳转，如首页未连接引导 → 蓝牙页）
+final ValueNotifier<int> rootTab = ValueNotifier(0);
+
+/// 控制页 D933 展开请求（首页/我的页「高级功能」跳转用）
+final ValueNotifier<bool> ctrlD933Expand = ValueNotifier(false);
 
 class RealApp extends StatelessWidget {
   const RealApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'R1al',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2563EB),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFF0F1117),
-      ),
-      home: const RootPage(),
+    // 深色状态变化 → 切换全局调色板 + ThemeMode
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppTheme.isDark,
+      builder: (_, dark, __) {
+        R1Theme.applyDark(dark);
+        // 字体缩放变化 → 整体 textScaler
+        return ValueListenableBuilder<double>(
+          valueListenable: AppTheme.fontScale,
+          builder: (_, scale, __) => MaterialApp(
+            title: kAppName,
+            debugShowCheckedModeBanner: false,
+            theme: R1Theme.light(),
+            darkTheme: R1Theme.dark(),
+            themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+            builder: (ctx, child) {
+              final mq = MediaQuery.of(ctx);
+              return MediaQuery(
+                data: mq.copyWith(textScaler: TextScaler.linear(scale)),
+                child: child ?? const SizedBox.shrink(),
+              );
+            },
+            // 切换主题时强制重建整棵页面树，让页面里读取的 R1Theme 颜色立即生效
+            home: RootPage(key: ValueKey(dark ? 'dark' : 'light')),
+          ),
+        );
+      },
     );
   }
 }
@@ -43,62 +70,123 @@ class RootPage extends StatefulWidget {
 }
 
 class _RootPageState extends State<RootPage> {
-  int _tab = 0;
-
   static const _tabs = [
     (label: '首页', icon: Icons.home_outlined, active: Icons.home),
-    (label: 'D933', icon: Icons.toggle_on_outlined, active: Icons.toggle_on),
-    (label: '设置', icon: Icons.settings_outlined, active: Icons.settings),
-    (label: '调试', icon: Icons.bug_report_outlined, active: Icons.bug_report),
-    (label: '更多', icon: Icons.more_horiz, active: Icons.more_horiz),
+    (label: '蓝牙', icon: Icons.bluetooth_outlined, active: Icons.bluetooth),
+    (label: '控制', icon: Icons.tune_outlined, active: Icons.tune),
+    (label: '我的', icon: Icons.person_outline, active: Icons.person),
   ];
+
+  StreamSubscription<int>? _authSub;
+  Timer? _vinGuard;
+  String _lastGuardVin = '';
+
+  /// 已解锁状态下比对当前设备识别码，变了就重新上锁
+  Future<void> _guardVin() async {
+    if (kNoPwd) return;
+    if (!License.unlocked) return;
+    final vin = License.vinFromConfig(ble.ble.configBytes);
+    if (vin.isEmpty || vin == _lastGuardVin) return;
+    _lastGuardVin = vin;
+    final id = License.idCode(vin, ble.ble.uid);
+    if (id.isEmpty) return;
+    if (!await License.isForeign(id)) return;
+    await License.relock();
+    License.unlocked = false;
+    if (!mounted) return;
+    setState(() {});
+    R1Toast.show(context, '检测到设备变更，请重新解锁', ok: false);
+  }
+  bool _prompting = false;
 
   @override
   void initState() {
     super.initState();
+    rootTab.addListener(_onTabChange);
     _requestBlePermissions();
-    // 全局监听：固件发 0xFE/0xFF 请求蓝牙密码
-    ble.ble.rxFrames.listen(_onFrame);
+    // 启动即自动扫描并连接已缓存模块（按最近使用顺序，优先自动握手）
+    unawaited(_autoConnectOnStart());
+    // Lite / Tsl控制：解锁后盯着设备识别码，换设备就退回验证页
+    if (kLite || kControl) {
+      _vinGuard = Timer.periodic(
+          const Duration(milliseconds: 800), (_) => _guardVin());
+    }
+    // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
+    _authSub = ble.ble.authEvents.listen(_onAuthEvent);
+  }
+
+  @override
+  void dispose() {
+    _vinGuard?.cancel();
+    _authSub?.cancel();
+    rootTab.removeListener(_onTabChange);
+    super.dispose();
+  }
+
+  void _onTabChange() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _autoConnectOnStart() async {
+    // 等权限/首帧渲染完成，避免与页面构建、手动操作抢适配器
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    if (!mounted || ble.ble.isConnected) return;
+    try {
+      await ble.ble.ensureReady();
+      final ok = await ble.ble.autoConnect();
+      if (ok && mounted) {
+        R1Toast.show(context, '已自动连接缓存设备');
+      }
+    } catch (_) {
+      // 无权限 / 蓝牙关闭：静默，用户可到蓝牙页手动扫描
+    }
   }
 
   /// 请求 BLE 运行时权限（仅 Android 12+；iOS 由 CoreBluetooth 系统弹窗处理）
   Future<void> _requestBlePermissions() async {
     if (!Platform.isAndroid) return;
-    if (await Permission.bluetoothScan.isGranted &&
-        await Permission.bluetoothConnect.isGranted) {
+    try {
+      if (await Permission.bluetoothScan.isGranted &&
+          await Permission.bluetoothConnect.isGranted) {
+        return;
+      }
+      await [
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+        if (await Permission.location.status.isDenied) Permission.location,
+      ].request();
+    } catch (_) {
+      // 权限请求异常不阻塞启动
+    }
+  }
+
+  void _onAuthEvent(int status) {
+    if (!mounted) return;
+    if (status == 1) {
+      _prompting = false;
       return;
     }
-    await [
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      if (await Permission.location.status.isDenied) Permission.location,
-    ].request();
+    if (status == 0) return; // 密码错误：由蓝牙页决定是否重试
+    // status == 254 / 255 → 模块要求密码
+    if (rootTab.value == 1) return; // 蓝牙页有自己的密码流程，避免双弹窗
+    _maybePromptPassword();
   }
 
-  void _onFrame(({int type, Uint8List data}) f) {
-    if (f.type == 0xFE || f.type == 0xFF) {
-      _promptBleKey();
-    }
-  }
-
-  Future<void> _promptBleKey() async {
+  Future<void> _maybePromptPassword() async {
+    if (_prompting || !mounted) return;
+    if (await BleService.hasSavedPassword()) return;
     if (!mounted) return;
+    _prompting = true;
     final controller = TextEditingController();
-    final saved = await ble.getSavedKey();
-    if (saved != null && saved.isNotEmpty) {
-      await ble.sendBleKey(saved);
-      return;
-    }
-    if (!mounted) return;
-    showDialog(
+    final code = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('蓝牙密码'),
         content: TextField(
           controller: controller,
-          keyboardType: TextInputType.number,
+          keyboardType: TextInputType.text,
           maxLength: 4,
-          decoration: const InputDecoration(hintText: '默认 1234，4 位'),
+          decoration: const InputDecoration(hintText: '4 位模块密码（字母或数字）'),
         ),
         actions: [
           TextButton(
@@ -106,34 +194,54 @@ class _RootPageState extends State<RootPage> {
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () async {
-              final code = controller.text.trim();
-              if (code.length != 4) return;
-              await ble.sendBleKey(code);
-              await ble.saveKey(code);
-              if (ctx.mounted) Navigator.pop(ctx);
+            onPressed: () {
+              final v = controller.text.trim();
+              if (v.length == 4) Navigator.pop(ctx, v);
             },
-            child: const Text('确定'),
+            child: const Text('验证'),
           ),
         ],
       ),
     );
+    _prompting = false;
+    if (code == null) return;
+    final r = await ble.ble.verifyPassword(code);
+    if (!mounted) return;
+    R1Toast.show(
+      context,
+      r == 1
+          ? '蓝牙密码正确'
+          : r == 0
+              ? '蓝牙密码错误'
+              : '未收到模块确认，请到「蓝牙」页重试',
+      ok: r == 1,
+    );
+    // Tsl控制：密码错误 → 重新弹出输入
+    if (r != 1 && kControl) {
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      if (mounted) _maybePromptPassword();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final pages = const [
+    // Lite / Tsl控制：未通过启动验证前只能看到蓝牙选择 + 识别码 + 密码页
+    if ((kLite || kControl) && !kNoPwd && !License.unlocked) {
+      return LockPage(onUnlocked: () => setState(() {}));
+    }
+    if (kControl) return const TslControlPage();
+    const pages = [
       HomePage(),
-      D933Page(),
+      BlePage(),
       SettingsPage(),
-      DebugPage(),
       MorePage(),
     ];
     return Scaffold(
-      body: IndexedStack(index: _tab, children: pages),
+      backgroundColor: R1Theme.bg,
+      body: IndexedStack(index: rootTab.value, children: pages),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
+        selectedIndex: rootTab.value,
+        onDestinationSelected: (i) => rootTab.value = i,
         destinations: [
           for (final t in _tabs)
             NavigationDestination(

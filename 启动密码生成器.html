@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>R1al 启动密码生成器</title>
+<style>
+  :root{
+    --bg:#0f1115; --card:#181b22; --line:#272b35;
+    --text:#e8eaf0; --sub:#8b93a7; --accent:#3cbe7e; --accent2:#4a9eff;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 50% -10%, #1b2537 0%, var(--bg) 60%);
+    color:var(--text);
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    min-height:100vh; display:flex; align-items:center; justify-content:center;
+    padding:32px 16px;
+  }
+  .wrap{width:100%;max-width:520px}
+  h1{font-size:22px;font-weight:700;letter-spacing:.5px}
+  .sub{color:var(--sub);font-size:13px;margin-top:8px;line-height:1.6}
+  .card{
+    margin-top:22px;background:var(--card);border:1px solid var(--line);
+    border-radius:16px;padding:22px;
+  }
+  label{display:block;font-size:12px;color:var(--sub);margin-bottom:8px;letter-spacing:1px}
+  input{
+    width:100%;background:#101319;border:1px solid var(--line);border-radius:10px;
+    color:var(--text);font-size:20px;letter-spacing:3px;padding:14px 16px;
+    text-transform:uppercase;outline:none;font-family:ui-monospace,Menlo,monospace;
+  }
+  input:focus{border-color:var(--accent2)}
+  button{
+    width:100%;margin-top:14px;padding:14px;border:0;border-radius:10px;
+    background:var(--accent);color:#04160c;font-size:16px;font-weight:700;cursor:pointer;
+  }
+  button:active{transform:translateY(1px)}
+  .result{
+    margin-top:18px;border:1px solid var(--line);border-radius:12px;
+    padding:18px;text-align:center;background:#101319;
+  }
+  .pwd{
+    font-family:ui-monospace,Menlo,monospace;font-size:40px;letter-spacing:8px;
+    color:var(--accent);font-weight:700;
+  }
+  .hint{color:var(--sub);font-size:12px;margin-top:8px}
+  .step{margin-top:18px;border-top:1px dashed var(--line);padding-top:16px}
+  .step div{display:flex;gap:10px;margin-top:10px;font-size:13px;color:var(--sub);line-height:1.5}
+  .num{
+    flex:0 0 20px;height:20px;border-radius:50%;background:#232838;color:var(--text);
+    font-size:12px;display:flex;align-items:center;justify-content:center;
+  }
+  .err{color:#ff6b6b;font-size:13px;margin-top:10px;min-height:18px}
+  .copy{
+    margin-top:12px;background:transparent;border:1px solid var(--line);color:var(--sub);
+    font-size:13px;font-weight:500;padding:10px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>R1al 启动密码生成器</h1>
+  <div class="sub">把 App 上显示的 8 位识别码填进来，下方会出现 8 位启动密码。</div>
+
+  <div class="card">
+    <label>设备识别码</label>
+    <input id="id" maxlength="12" placeholder="例如 7K2M9QAZ" autocomplete="off" spellcheck="false">
+    <button id="gen">生成启动密码</button>
+    <div class="err" id="err"></div>
+
+    <div class="result" id="result" style="display:none">
+      <div class="pwd" id="pwd">------</div>
+      <div class="hint">输入到 App 的「启动密码」框即可解锁</div>
+      <button class="copy" id="copy">复制密码</button>
+    </div>
+
+    <div class="step">
+      <div><span class="num">1</span><span>打开 App（Lite 版），在启动页扫描并连接设备</span></div>
+      <div><span class="num">2</span><span>连上后 App 会显示 8 位识别码</span></div>
+      <div><span class="num">3</span><span>识别码粘到上面，点生成，把 8 位密码填回 App</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===== 与 App 端 License 完全一致的 32 位 FNV-1a =====
+function fnv(str, seed){
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++){
+    h = (h ^ str.charCodeAt(i)) >>> 0;
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+function b36(v, len){
+  // 取低 len 位 36 进制，高位在前
+  let s = '';
+  let n = v >>> 0;
+  for (let i = 0; i < len; i++){ s = (36 ** 0, (n % 36).toString(36)) + s; n = Math.floor(n / 36); }
+  return s.toUpperCase();
+}
+function passwordFor(idCode){
+  const h = fnv(idCode.toUpperCase() + 'R1AL-PWD', 0x9E3779B9);
+  return String((h % 90000000) + 10000000);
+}
+
+const idEl = document.getElementById('id');
+const errEl = document.getElementById('err');
+const resultEl = document.getElementById('result');
+const pwdEl = document.getElementById('pwd');
+
+function gen(){
+  const raw = idEl.value.trim().toUpperCase();
+  errEl.textContent = '';
+  if (raw.length !== 8 || !/^[0-9A-Z]+$/.test(raw)){
+    resultEl.style.display = 'none';
+    errEl.textContent = '识别码应为 8 位字母/数字';
+    return;
+  }
+  pwdEl.textContent = passwordFor(raw);
+  resultEl.style.display = 'block';
+}
+
+document.getElementById('gen').addEventListener('click', gen);
+idEl.addEventListener('keydown', e => { if (e.key === 'Enter') gen(); });
+idEl.addEventListener('input', () => { idEl.value = idEl.value.toUpperCase(); });
+document.getElementById('copy').addEventListener('click', async () => {
+  try{ await navigator.clipboard.writeText(pwdEl.textContent); document.getElementById('copy').textContent = '已复制'; }
+  catch(_){ document.getElementById('copy').textContent = '长按上方数字手动复制'; }
+});
+</script>
+</body>
+</html>

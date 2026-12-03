@@ -1,0 +1,32 @@
+name: Build R1al APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Flutter pub get
+        run: flutter pub get
+      - name: Build full APK
+        run: flutter build apk --release --flavor full --target-platform android-arm64 --dart-define=APP_VER=1.77 --android-skip-build-dependency-validation
+      - name: Rename
+        run: cp build/app/outputs/flutter-apk/app-full-release.apk R1al_v1.77.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: R1al-apk-v1.77
+          path: R1al_v1.77.apk
+          if-no-files-found: error
