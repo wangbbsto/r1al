@@ -1,5 +1,5 @@
 name: tsl_module
-description: Tsl模块 - TSL9 模块离线控制（纯 BLE，无网络）
+description: tsl模块 - TSL9 模块离线控制（纯 BLE，无网络）
 publish_to: 'none'
 version: 2.0.0+2
 

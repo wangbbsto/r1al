@@ -7,11 +7,11 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Tsl模块</string>
+	<string>tsl模块</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Tsl模块 需要通过蓝牙连接并控制 TSL9 模块（扫描/连接/读写特征值）。</string>
+	<string>tsl模块 需要通过蓝牙连接并控制 TSL9 模块（扫描/连接/读写特征值）。</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Tsl模块 需要通过蓝牙连接并控制 TSL9 模块（扫描/连接/读写特征值）。</string>
+	<string>tsl模块 需要通过蓝牙连接并控制 TSL9 模块（扫描/连接/读写特征值）。</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

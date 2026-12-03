@@ -24,7 +24,7 @@ class BackupPage extends StatefulWidget {
 
 /// 一条历史备份记录
 class _BackupRec {
-  String name; // 备注（空 → Tsl模块）
+  String name; // 备注（空 → tsl模块）
   String version; // V1
   String time;
   final Map<int, String> blocks = {}; // dataId → hex
@@ -68,7 +68,7 @@ class _BackupPageState extends State<BackupPage> {
       final list = (jsonDecode(s) as List).cast<Map<String, dynamic>>();
       if (!mounted) return;
       setState(() {
-        // 旧格式（数组元素=单块，含 id/backupData）→ 合成一条 Tsl模块 记录
+        // 旧格式（数组元素=单块，含 id/backupData）→ 合成一条 tsl模块 记录
         if (list.isNotEmpty && list.first.containsKey('backupData')) {
           final rec = _BackupRec(
             name: kAppName,
