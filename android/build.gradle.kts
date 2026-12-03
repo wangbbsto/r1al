@@ -21,6 +21,16 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+
+// 统一第三方插件 compileSdk（file_picker 默认 34，Flutter 插件要求 >=35）
+subprojects {
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.api.dsl.LibraryExtension>("android") {
+            if (compileSdk == null || compileSdk!! < 36) compileSdk = 36
+        }
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
