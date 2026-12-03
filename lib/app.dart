@@ -107,6 +107,18 @@ class _RootPageState extends State<RootPage> {
     }
     // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
     _authSub = ble.ble.authEvents.listen(_onAuthEvent);
+    // 启动自动连接：等首帧渲染完成再开工，命中缓存设备时 ≤2s 出「已自动连接」
+    unawaited(_autoConnectOnStart());
+  }
+
+  /// 启动静默自动连接（失败不打扰用户，手动点设备才弹错误）
+  Future<void> _autoConnectOnStart() async {
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    if (!mounted) return;
+    try {
+      final ok = await ble.ble.autoConnect();
+      if (ok && mounted) R1Toast.show(context, '已自动连接');
+    } catch (_) {}
   }
 
   @override

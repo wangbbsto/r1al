@@ -176,7 +176,13 @@ class BleService {
 
   /// 扫描前置检查：运行时权限 / BLE 支持 / 蓝牙开关
   /// 不满足时抛出可直接展示的中文原因（页面用 SnackBar 或文字提示）
+  static DateTime? _lastReadyCheck;
+
   Future<void> ensureReady() async {
+    // 15s 内重复调用直接返回：避免每次进页都等 adapterState（最多 3s）
+    final now = DateTime.now();
+    final last = _lastReadyCheck;
+    if (last != null && now.difference(last).inMilliseconds < 15000) return;
     if (Platform.isAndroid) {
       final scan = await Permission.bluetoothScan.status;
       final conn = await Permission.bluetoothConnect.status;
@@ -203,6 +209,7 @@ class BleService {
             onTimeout: () => BluetoothAdapterState.unknown);
     if (st == BluetoothAdapterState.off) throw '手机蓝牙没打开，请先在系统里打开蓝牙';
     if (st == BluetoothAdapterState.unauthorized) throw '系统未授权蓝牙，请到设置里允许';
+    _lastReadyCheck = now;
   }
 
   /// 开始扫描（Android 12+ 需已授权）
