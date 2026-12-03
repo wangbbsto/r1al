@@ -20,6 +20,12 @@ jobs:
           cache: true
       - name: Flutter pub get
         run: flutter pub get
+      - name: Patch plugin compileSdk (file_picker 34 -> 36)
+        run: |
+          for f in $HOME/.pub-cache/hosted/pub.dev/file_picker-*/android/build.gradle; do
+            sed -i -E 's/compileSdkVersion [0-9]+/compileSdkVersion 36/' "$f"
+          done
+          grep -n "compileSdkVersion" $HOME/.pub-cache/hosted/pub.dev/file_picker-*/android/build.gradle || true
       - name: Build full APK
         run: flutter build apk --release --flavor full --target-platform android-arm64 --dart-define=APP_VER=1.77 --android-skip-build-dependency-validation
       - name: Rename
