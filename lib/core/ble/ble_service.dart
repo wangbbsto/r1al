@@ -17,7 +17,8 @@ import '../proto/opcodes.dart';
 class BleDeviceInfo {
   final String name;
   final String address;
-  BleDeviceInfo(this.name, this.address);
+  final int rssi; // 信号强度（dBm）；缓存/系统已连设备没有则为 0
+  BleDeviceInfo(this.name, this.address, {this.rssi = 0});
 }
 
 /// 缓存设备（最多 5 条，按 lastUsed 降序）：自动连接用的候选池
@@ -226,8 +227,11 @@ class BleService {
       // 不再过滤空名字：部分机型未授扫描权限时 platformName 为空，
       // 过滤掉会表现为"一个设备都搜不到"，UI 层用地址兜底显示。
       scanResults.value = results
-          .map((r) =>
-              BleDeviceInfo(r.device.platformName, r.device.remoteId.str))
+          .map((r) => BleDeviceInfo(
+                r.device.platformName,
+                r.device.remoteId.str,
+                rssi: r.rssi.toInt(),
+              ))
           .toList();
     });
     try {
@@ -332,10 +336,8 @@ class BleService {
       // 官方小程序连接后自动握手：0xA0 查询 + 250ms 后若本地存有密码则发 0xA8 校验。
       // 不做密码校验模块不响应任何业务命令（参数读取/快捷指令等全无响应）。
       unawaited(_sendHandshake());
-      // 存有密码（自动认证路径）时记住该模块，供下次自动连接
-      if (await hasSavedPassword()) {
-        await saveDevice(info.address, info.name);
-      }
+      // 连上就记住该模块（供「最近连接」列表与下次自动连接），与是否存密码无关
+      await saveDevice(info.address, info.name);
     } catch (e) {
       authenticated.value = false;
       connected.value = false;
@@ -532,6 +534,21 @@ class BleService {
 
   static Future<void> clearDevice() => clearCachedDevices();
 
+  /// 「自动连接」开关（默认开，存 SharedPreferences）
+  static const String autoConnectKey = 'auto_connect_enabled';
+  static bool autoConnectEnabled = true;
+
+  static Future<void> loadAutoConnectPref() async {
+    final prefs = await SharedPreferences.getInstance();
+    autoConnectEnabled = prefs.getBool(autoConnectKey) ?? true;
+  }
+
+  static Future<void> setAutoConnectEnabled(bool v) async {
+    autoConnectEnabled = v;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(autoConnectKey, v);
+  }
+
   /// 自动连接上次认证成功的模块：扫描 → 按 MAC 匹配 → connect（存有密码时握手自动认证）。
   /// 返回是否找到并触发连接；找不到不抛错（UI 保持列表）。
   /// ⚠️ 次数闸（v1.30）：自动重连最多 _maxAutoAttempts 次，之后停止，
@@ -540,6 +557,7 @@ class BleService {
   int _autoAttempts = 0;
 
   Future<bool> autoConnect() async {
+    if (!autoConnectEnabled) return false; // 用户在蓝牙页关掉了自动连接
     if (_userHandsOn) return false; // 用户手动接管后不抢
     if (connected.value || _autoConnecting) return false; // 并发/已连保护
     if (_autoAttempts >= _maxAutoAttempts) return false; // 2 次上限，防死循环

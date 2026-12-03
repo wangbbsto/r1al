@@ -116,6 +116,8 @@ class _RootPageState extends State<RootPage> {
     await Future<void>.delayed(const Duration(milliseconds: 450));
     if (!mounted) return;
     try {
+      await BleService.loadAutoConnectPref();
+      if (!BleService.autoConnectEnabled) return;
       final ok = await ble.ble.autoConnect();
       if (ok && mounted) R1Toast.show(context, '已自动连接');
     } catch (_) {}
