@@ -1,0 +1,876 @@
+/// BLE 连接层：扫描/连接 FFF0-FFF1、MTU、写无响应、帧收发
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../proto/d933.dart';
+import '../proto/frame.dart';
+import '../proto/gauge_state.dart';
+import '../proto/opcodes.dart';
+
+class BleDeviceInfo {
+  final String name;
+  final String address;
+  BleDeviceInfo(this.name, this.address);
+}
+
+enum BleState { idle, scanning, connecting, connected, disconnected }
+
+class BleService {
+  static const String serviceUuid = '0000fff0-0000-1000-8000-00805f9b34fb';
+  static const String charUuid = '0000fff1-0000-1000-8000-00805f9b34fb';
+
+  /// 期望协商的 MTU（官方上限 247 → 单包 244B）
+  static const int requestMtu = 247;
+
+  /// 实际使用的分包字节数 = 协商 MTU - 3（官方 2F5BDAB4: chunkSize = mtu-3）
+  int _chunkSize = 20;
+  int get chunkSize => _chunkSize;
+
+  /// UUID 归一化比较：兼容 16/32/128-bit 短格式与完整格式。
+  /// 例如 'fff0' 与 '0000FFF0-0000-1000-8000-00805F9B34FB' 视为相等。
+  static bool uuidEq(String a, String b) {
+    String full(String s) {
+      var v = s.replaceAll('-', '').toLowerCase();
+      if (v.length == 4) {
+        return '0000$v-0000-1000-8000-00805f9b34fb';
+      }
+      if (v.length == 8) {
+        return '$v-0000-1000-8000-00805f9b34fb';
+      }
+      if (v.length == 32) {
+        return '${v.substring(0, 8)}-${v.substring(8, 12)}-${v.substring(12, 16)}'
+            '-${v.substring(16, 20)}-${v.substring(20)}';
+      }
+      return s;
+    }
+
+    return full(a) == full(b);
+  }
+
+  final ValueNotifier<BleState> state = ValueNotifier(BleState.idle);
+  final ValueNotifier<String> deviceName = ValueNotifier('');
+  final ValueNotifier<String> deviceAddress = ValueNotifier('');
+  final ValueNotifier<bool> connected = ValueNotifier(false);
+
+  /// 蓝牙密码认证是否通过（模块 0xA8 返回 1）。
+  /// 认证未通过前模块不响应业务命令；UI 应显示「验证中」而非「已连接」。
+  final ValueNotifier<bool> authenticated = ValueNotifier(false);
+
+  /// D933 tlssc 开关全局状态：首页快捷项与「高级功能」页共用同一份
+  /// （持久化 key `adv_sw_2`，任一侧切换两端同时刷新）
+  static final ValueNotifier<bool> tlsscSwitch = ValueNotifier(false);
+  final ValueNotifier<List<BleDeviceInfo>> scanResults =
+      ValueNotifier(const []);
+  final StreamController<({int type, Uint8List data})> _rxFrames =
+      StreamController.broadcast();
+
+  /// 原始 notify 字节流（含非 0x55 0x7F 帧，如 D933 裸返回；调试页/自动发送用）
+  final StreamController<Uint8List> _rawFrames = StreamController.broadcast();
+
+  /// 0xA8 密码校验响应状态流：1=正确 0=错误 254/255=需要密码
+  final StreamController<int> _authEvents = StreamController.broadcast();
+  Stream<int> get authEvents => _authEvents.stream;
+
+  /// 最近收到的原始 notify 帧 hex（调试定位用，最多留 8 条）
+  final List<String> _recentRawHex = [];
+  String get recentRawLog => _recentRawHex.join('  |  ');
+
+  /// 带方向的收发调试日志（TX=发送 RX=接收，最多留 16 条，定位密码验证用）
+  final List<String> _debugLog = [];
+  String get debugLog => _debugLog.take(16).join('\n');
+  void _logTx(List<int> bytes) {
+    _debugLog.add('TX ${_hex(bytes)}');
+    if (_debugLog.length > 16) _debugLog.removeAt(0);
+  }
+
+  void _logRx(List<int> bytes) {
+    _debugLog.add('RX ${_hex(bytes)}');
+    if (_debugLog.length > 16) _debugLog.removeAt(0);
+  }
+
+  String _hex(List<int> bytes) => bytes
+      .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+      .join(' ');
+
+  BluetoothDevice? _device;
+  BluetoothCharacteristic? _txChar;
+  StreamSubscription? _scanSub;
+
+  /// 0xFFF1 特征 notify 订阅句柄。
+  /// connect() 可能被 verifyPassword 重连 / OTA autoReconnect / 手动重连多次调用，
+  /// 每次都对同一特征新 listen 而旧订阅不取消，会让 [_onNotify] 叠加执行：
+  /// 同一帧被重复解析，_acc/_authEvents/_rxFrames/_a0ConfigCount 全部翻倍，
+  /// 认证状态机抖动、跨设备串台。连接前必须取消旧订阅（P0 修复）。
+  StreamSubscription<List<int>>? _notifySub;
+
+  /// 远端断连监听：模块掉线/断电/重启时同步 connected=false
+  StreamSubscription<BluetoothConnectionState>? _connSub;
+
+  final FrameAccumulator _acc = FrameAccumulator();
+  bool _handshakeRetried = false;
+
+  /// 认证期间收到的 0xA0 配置帧计数（官方「160x2」认证成功判定）
+  int _a0ConfigCount = 0;
+
+  /// 最近一次收到的 0xA0 配置帧 payload（TSL9 76B 参数表），供首页开关/参数页读取
+  Uint8List? configBytes;
+
+  /// 最近一次 0xB0 车辆状态帧解析结果（首页电量模块/仪表盘共用缓存）
+  GaugeState? lastGauge;
+
+  /// 模块 UID（0xA0 设备信息帧的 byte4..17，共 14B）。
+  /// 官方 `51A3F9B0.getUid()` 同源；0xA4/0xA5/0xAD/0xAF/0xF0 都需要它。
+  Uint8List? uid;
+
+  /// 设备信息帧（0xA0）原样缓存，供离线状态展示
+  Uint8List? deviceInfoFrame;
+
+  /// 最近一次认证成功的设备信息（自动连接用）
+  BleDeviceInfo? _lastAuthDevice;
+
+  /// 最近一次 0xA8 响应的状态（verifyPassword 重连后等待认证结果用）
+  int? _lastBleKeyStatus;
+
+  /// verifyPassword 互斥锁：认证重连期间拒绝再次进入，
+  /// 防「254/255 → 自动验证 → 断开重连 → 再 254/255」并发/递归死循环（iOS 实测）。
+  bool _verifying = false;
+
+  /// 最近一次连接握手（0xA0+0xA8）是否成功发出（认证判定辅助）
+  bool handshakeOk = false;
+
+  Stream<({int type, Uint8List data})> get rxFrames => _rxFrames.stream;
+  Stream<Uint8List> get rawFrames => _rawFrames.stream;
+
+  bool get isConnected => connected.value;
+
+  void dispose() {
+    _scanSub?.cancel();
+    _rxFrames.close();
+    _rawFrames.close();
+    _authEvents.close();
+  }
+
+  /// 扫描前置检查：运行时权限 / BLE 支持 / 蓝牙开关
+  /// 不满足时抛出可直接展示的中文原因（页面用 SnackBar 或文字提示）
+  Future<void> ensureReady() async {
+    if (Platform.isAndroid) {
+      final scan = await Permission.bluetoothScan.status;
+      final conn = await Permission.bluetoothConnect.status;
+      if (!scan.isGranted || !conn.isGranted) {
+        final res = await [
+          Permission.bluetoothScan,
+          Permission.bluetoothConnect,
+          Permission.locationWhenInUse,
+        ].request();
+        if (res[Permission.bluetoothScan] != PermissionStatus.granted) {
+          throw '没有蓝牙扫描权限，请在系统设置里允许「附近的设备」';
+        }
+      }
+    }
+    if (!await FlutterBluePlus.isSupported) {
+      throw '这台设备不支持低功耗蓝牙（BLE）';
+    }
+    final st = await FlutterBluePlus.adapterState
+        .where((s) => s != BluetoothAdapterState.unknown)
+        .first
+        .timeout(const Duration(seconds: 3),
+            onTimeout: () => BluetoothAdapterState.unknown);
+    if (st == BluetoothAdapterState.off) throw '手机蓝牙没打开，请先在系统里打开蓝牙';
+    if (st == BluetoothAdapterState.unauthorized) throw '系统未授权蓝牙，请到设置里允许';
+  }
+
+  /// 开始扫描（Android 12+ 需已授权）
+  Future<void> startScan() async {
+    if (await FlutterBluePlus.isSupported == false) {
+      state.value = BleState.idle;
+      return;
+    }
+    state.value = BleState.scanning;
+    scanResults.value = const [];
+    // 先挂监听再启动：否则扫描已经开始、结果却在 await 之后才订阅，列表会一直是空的
+    _scanSub?.cancel();
+    _scanSub = FlutterBluePlus.scanResults.listen((results) {
+      // 不再过滤空名字：部分机型未授扫描权限时 platformName 为空，
+      // 过滤掉会表现为"一个设备都搜不到"，UI 层用地址兜底显示。
+      scanResults.value = results
+          .map((r) =>
+              BleDeviceInfo(r.device.platformName, r.device.remoteId.str))
+          .toList();
+    });
+    try {
+      // 必须 await：startScan 会校验权限/适配器，异常若不等就变成静默失败
+      await FlutterBluePlus.startScan(
+        timeout: const Duration(seconds: 20),
+        androidScanMode: AndroidScanMode.lowLatency,
+      );
+      state.value = BleState.idle;
+    } catch (e) {
+      state.value = BleState.idle;
+      rethrow;
+    }
+  }
+
+  Future<void> stopScan() async {
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (_) {}
+  }
+
+  /// 连接指定设备（connect 自带 mtu 参数）
+  Future<void> connect(BleDeviceInfo info) async {
+    _lastInfo = info;
+    _handshakeRetried = false; // 每次连接都允许 3.5s 补发握手
+    state.value = BleState.connecting;
+    deviceName.value = info.name;
+    deviceAddress.value = info.address;
+    try {
+      BluetoothDevice? already = FlutterBluePlus.connectedDevices
+          .where((d) => d.remoteId.str == info.address)
+          .firstOrNull;
+      BluetoothDevice device;
+      if (already != null) {
+        // iOS：系统可能缓存「已连接」但链路实际已失效（App 重开/自动重连场景），
+        // 直接 connect 会秒连秒断。先强制断开，让链路从干净状态重建。
+        if (already.isConnected) {
+          try {
+            await already.disconnect();
+          } catch (_) {}
+        }
+        device = already;
+      } else {
+        device = BluetoothDevice(remoteId: DeviceIdentifier(info.address));
+      }
+      await device.connect(
+          timeout: const Duration(seconds: 20), mtu: requestMtu);
+      _device = device;
+      // 协商后的真实 MTU 决定分包大小；拿不到就退回默认 23（→20B 负载）
+      final negotiated = device.mtuNow;
+      _chunkSize =
+          ((negotiated > 0 ? negotiated : 23) - 3).clamp(20, 244).toInt();
+
+      // Android 上服务发现可能不完整：延迟 + 重试 3 次
+      BluetoothService? service;
+      for (var i = 0; i < 3 && service == null; i++) {
+        await device.discoverServices();
+        await Future.delayed(Duration(milliseconds: 300 * (i + 1)));
+        service = device.servicesList
+            .where((s) => uuidEq(s.uuid.str128, serviceUuid))
+            .firstOrNull;
+      }
+      if (service == null) {
+        final list =
+            device.servicesList.map((s) => s.uuid.str128).toList().join(', ');
+        throw Exception('未找到服务 FFF0，设备实际服务: [$list]');
+      }
+      final ch = service.characteristics
+          .where((c) => uuidEq(c.uuid.str128, charUuid))
+          .firstOrNull;
+      if (ch == null) {
+        final list = service.characteristics
+            .map((c) => c.uuid.str128)
+            .toList()
+            .join(', ');
+        throw Exception('未找到特征 FFF1，实际特征: [$list]');
+      }
+      _txChar = ch;
+      await ch.setNotifyValue(true);
+      // P0 修复：重连会叠加帧监听。connect() 被 verifyPassword 重连 / OTA
+      // autoReconnect / 手动重连 / 切换设备多次调用，旧 onValueReceived 订阅
+      // 不取消会与新增订阅叠加——同一帧被 _onNotify 重复处理（_acc 重复解析、
+      // _authEvents/_rxFrames 重复发射、_a0ConfigCount 翻倍、跨设备串台）。
+      await _notifySub?.cancel();
+      _notifySub = ch.onValueReceived.listen(_onNotify);
+      authenticated.value = false; // 认证未通过前不算完全连接
+      // 计数与缓存必须按连接清零：官方 authSession 每次 connect 都 reset，
+      // 否则第二次连接会拿上次的 0xA0 计数直接判「认证成功」。
+      _a0ConfigCount = 0;
+      _lastBleKeyStatus = null;
+      connected.value = true;
+      state.value = BleState.connected;
+      // 远端被动断连监听（模块断电/掉线/重启）：flutter_blue_plus 不自动
+      // 同步 connected，必须自己订阅 connectionState，否则断开后所有页面
+      // 仍显示"已连接"（fbp-code:6 writeCharacteristic 失败才暴露）。
+      await _connSub?.cancel();
+      _connSub = device.connectionState.listen((st) {
+        if (st == BluetoothConnectionState.disconnected) {
+          _onRemoteDisconnected();
+        }
+      });
+      // 官方小程序连接后自动握手：0xA0 查询 + 250ms 后若本地存有密码则发 0xA8 校验。
+      // 不做密码校验模块不响应任何业务命令（参数读取/快捷指令等全无响应）。
+      unawaited(_sendHandshake());
+      // 存有密码（自动认证路径）时记住该模块，供下次自动连接
+      if (await hasSavedPassword()) {
+        await saveDevice(info.address, info.name);
+      }
+    } catch (e) {
+      authenticated.value = false;
+      connected.value = false;
+      state.value = BleState.disconnected;
+      rethrow;
+    }
+  }
+
+  void _onNotify(List<int> data) {
+    final bytes = Uint8List.fromList(data);
+    _logRx(bytes);
+    _recentRawHex.add(_hex(bytes));
+    if (_recentRawHex.length > 8) _recentRawHex.removeAt(0);
+    _rawFrames.add(bytes);
+    final frames = _acc.push(bytes);
+    for (final f in frames) {
+      if (f.type == Op.bleKey) {
+        // 0xA8 密码校验响应：1=正确 0=错误 254/255=需要密码
+        final status = f.data.isEmpty ? 255 : f.data[0];
+        // 对齐官方 4.0.2：认证只在连接握手期判定；认证通过后模块偶发的
+        // 0xA8（如"需要密码"提示帧）不再降级状态，避免"已连接又回验证中"。
+        // 认证前的 0xA8==0（密码错误）保持可判定。
+        if (!authenticated.value) {
+          authenticated.value = (status == 1);
+        }
+        _authEvents.add(status);
+        // 记录最近一次 0xA8 响应，供 verifyPassword 重连后取用
+        _lastBleKeyStatus = status;
+      } else if (f.type == Op.queryInfo) {
+        // 0xA0 配置帧计数：官方 `handleDeviceRuntimeProof` 判定
+        // 「认证中收到 ≥2 次 0xA0 设备信息帧 = 设备信息验证通过」。
+        // TSL9 实测对正确密码静默接受、不回 0xA8 结果帧（v1.23 抓包），
+        // 连接后即回 0xA0 配置帧——收到 ≥1 次即认证通过（v1.30 起 verify
+        // 同款判定），connect 自动路径同样即时生效，不等 5s 兜底。
+        _a0ConfigCount++;
+        // 配置帧缓存：≥18B 即缓存（uid 需 14B）。VIN/MAC/版本等字段
+        // 由页面按长度可用性解析（官方 76B/178B 帧；短帧显示部分字段），
+        // 放宽条件避免"仅 18~59B 帧时 configBytes 缺失、我的页全 --"。
+        if (f.data.length >= 18) {
+          configBytes = Uint8List.fromList(f.data);
+          if (!authenticated.value) {
+            authenticated.value = true;
+            _maybeStartGauge(); // 认证通过：首页/仪表盘 0xB0 订阅补启动
+          }
+        }
+        // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
+        if (f.data.length >= 18) {
+          final changed =
+              uid == null || f.data[4] != uid![0] || f.data[17] != uid![13];
+          deviceInfoFrame = Uint8List.fromList(f.data);
+          uid = Uint8List.fromList(f.data.sublist(4, 18));
+          if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
+        }
+      } else if (f.type == Op.gaugeSub) {
+        // 0xB0 车辆状态：全局缓存一份，首页电量模块直接读（仪表盘页独立解析）
+        if (f.data.length >= 4) {
+          lastGauge = GaugeCodec.parse(f.data);
+        }
+      }
+      _rxFrames.add((type: f.type, data: f.data));
+    }
+  }
+
+  /// 测试注入一帧（golden/单测用，不经过 BLE 通道）
+  @visibleForTesting
+  void emitFrame({required int type, required Uint8List data}) {
+    _rxFrames.add((type: type, data: data));
+    if (type == Op.queryInfo && data.length >= 60) {
+      configBytes = Uint8List.fromList(data);
+    }
+  }
+
+  /// 连接后握手：立即发 0xA0 查询，250ms 后若本地存有密码则发 0xA8 校验。
+  /// 最近一次连接的设备（密码验证失败后自动重连用）
+  BleDeviceInfo? _lastInfo;
+
+  /// 连接后主动握手（对齐韩文/官方）：0xA0 唤醒 → 250ms → 0xA8 密码帧。
+  /// 密码取本地存储；**无存储时发默认 1234**（韩文默认密码，对齐其行为）。
+  /// ⚠️ 模块认证窗口在连接后 250ms 内：认证失败必须断开重连，让新连接
+  /// 的握手在窗口内发出正确密码（同一连接内后续 0xA8 不会被接受）。
+  /// ⚠️ 不能因 _verifying 跳过 0xA8：v1.22 的 verifyPassword 就是靠
+  /// 重连后握手发密码完成认证，拦掉会导致"0xA0 发了、0xA8 没发"。
+  /// 3.5s 后补发一次（每次连接重置补发标志）。
+  Future<void> _sendHandshake() async {
+    Future<void> once() async {
+      await queryInfo();
+      var key = await loadPassword();
+      if (key.isEmpty) key = '1234';
+      await Future.delayed(const Duration(milliseconds: 250));
+      await bleKey(key);
+    }
+
+    handshakeOk = false;
+    try {
+      await once();
+      handshakeOk = true;
+      if (!_handshakeRetried) {
+        _handshakeRetried = true;
+        await Future.delayed(const Duration(milliseconds: 3500));
+        if (connected.value) await once();
+      }
+    } catch (_) {
+      // 握手失败不阻断连接，页面读取时会再次触发；标记供调试/认证判定参考
+    }
+  }
+
+  /// 当前蓝牙密码（默认 1234），供设置页读写
+  static Future<String> loadPassword() async {
+    final prefs = await SharedPreferences.getInstance();
+    // 无存储返回空串：弹窗不预填、握手不自动发（避免把默认 1234 当密码发出去）
+    return prefs.getString('ble_password') ?? '';
+  }
+
+  static Future<void> savePassword(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('ble_password', key);
+  }
+
+  static Future<void> clearPassword() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('ble_password');
+  }
+
+  /// 记住最近认证成功的模块（MAC + 名称），供下次自动连接
+  static Future<void> saveDevice(String address, String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('last_device_mac', address);
+    await prefs.setString('last_device_name', name);
+  }
+
+  static Future<BleDeviceInfo?> loadDevice() async {
+    final prefs = await SharedPreferences.getInstance();
+    final mac = prefs.getString('last_device_mac');
+    if (mac == null || mac.isEmpty) return null;
+    return BleDeviceInfo(prefs.getString('last_device_name') ?? '', mac);
+  }
+
+  static Future<void> clearDevice() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('last_device_mac');
+    await prefs.remove('last_device_name');
+  }
+
+  /// 自动连接上次认证成功的模块：扫描 → 按 MAC 匹配 → connect（存有密码时握手自动认证）。
+  /// 返回是否找到并触发连接；找不到不抛错（UI 保持列表）。
+  /// ⚠️ 次数闸（v1.30）：自动重连最多 _maxAutoAttempts 次，之后停止，
+  /// 避免「认证判定不过 → 断开重连」死循环；手动 connect 成功后重置。
+  static const int _maxAutoAttempts = 2;
+  int _autoAttempts = 0;
+
+  Future<bool> autoConnect() async {
+    if (_userHandsOn) return false;
+    if (connected.value || _autoConnecting) return false;
+    if (_autoAttempts >= _maxAutoAttempts) return false;
+    final dev = _lastAuthDevice ?? await loadDevice();
+    if (dev == null) return false;
+    _autoConnecting = true;
+    _autoAttempts++;
+    try {
+      await startScan();
+      await Future.delayed(const Duration(milliseconds: 500));
+      final hit = scanResults.value
+          .where((r) => r.address.toLowerCase() == dev.address.toLowerCase())
+          .firstOrNull;
+      if (hit != null && !connected.value) {
+        await connect(hit);
+        // 冷启动自动连接：握手（0xA0+0xA8）异步发出，iOS notify 可能延迟数秒，
+        // 先轮询等待认证结果，别在握手完成前误判「未认证」而断开重连。
+        if (connected.value) {
+          final key = await loadPassword();
+          if (key.isNotEmpty) {
+            final deadline = DateTime.now().add(const Duration(seconds: 8));
+            while (DateTime.now().isBefore(deadline) &&
+                connected.value &&
+                !authenticated.value) {
+              await Future.delayed(const Duration(milliseconds: 200));
+            }
+            // 8s 仍未认证：自动重连验证一次（verifyPassword 带互斥锁，不会并发）
+            if (connected.value && !authenticated.value) {
+              _debugLog.add('autoConnect 8s 未认证，自动重连验证密码一次');
+              await verifyPassword(key);
+            }
+          }
+        }
+        return true;
+      }
+      // 设备不在附近（未扫描到）
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      _autoConnecting = false;
+    }
+  }
+
+  /// 手动连接成功时重置自动尝试计数（v1.30）
+  void resetAutoAttempts() => _autoAttempts = 0;
+
+  /// 用户手动接管连接：阻止自动重连干扰（点击设备/已手动连接后置位）
+  void markUserConnect() => _userHandsOn = true;
+
+  /// 是否处于用户手动接管状态（自动路径验证失败静默等待，手动路径才弹框）
+  bool get userHandsOn => _userHandsOn;
+
+  bool _autoConnecting = false;
+  bool _userHandsOn = false;
+
+  /// 已存密码（免弹窗判断）
+  static Future<bool> hasSavedPassword() async =>
+      (await loadPassword()).isNotEmpty;
+
+  /// 发送通道是否就绪（诊断用）
+  bool get txReady => _txChar != null;
+
+  /// 验证蓝牙密码（供 UI 输入后调用）。
+  /// ⚠️ 模块认证状态机（韩文源码注释实证 + v1.18~1.21 多轮实证）：
+  /// 每个连接只在「连接后 250ms 窗口内」接受一次 0xA8 认证；
+  /// 同一连接里稍后补发的 0xA8 一律被忽略（表现为无响应）。
+  /// 因此**验证 = 保存密码 + 自动断开重连**：重连握手会在窗口内发出刚存的密码，
+  /// 模块回 1=正确 / 0=错误 / 254/255=需要密码 / 无响应=null。
+  /// 返回 1=正确（已存本地）/ 0=错误 / 254/255=需要密码 / -1=输入无效 / null=重连后仍无响应。
+  Future<int?> verifyPassword(String key) async {
+    // 互斥锁：认证重连进行中时拒绝再次进入，防 254/255→自动验证→重连 死循环
+    if (_verifying) return null;
+    _verifying = true;
+    try {
+      return await _verifyPasswordInner(key);
+    } finally {
+      _verifying = false;
+    }
+  }
+
+  Future<int?> _verifyPasswordInner(String key) async {
+    final code = key.trim();
+    _debugLog.add('verify 入参 "$key" → 规范化 "$code" (${code.length}位)');
+    // 模块只认 4 位密码（韩文源码强制 4 位）；非 4 位直接拒绝，避免模块静默
+    if (code.length != 4) return -1;
+    final info = _lastInfo;
+    if (info == null) return -1;
+    _debugLog.add('verify 保存密码并重连，让握手在窗口内认证...');
+    await savePassword(code);
+    await disconnect();
+    // iOS CoreBluetooth 断开后立即重连常失败/时序不稳（认证窗口错过 → 反复重连），
+    // 给系统释放连接的时间再重连。
+    await Future.delayed(const Duration(milliseconds: 800));
+    // 清空旧认证状态，避免读到上一连接的残留
+    _lastBleKeyStatus = null;
+    _a0ConfigCount = 0;
+    try {
+      await connect(info);
+    } catch (e) {
+      _debugLog.add('verify 重连失败: $e');
+      return -2;
+    }
+    // 认证成功判定（对齐官方小程序源码 + TSL9 静默接受实测）：
+    //  ① 0xA8 结果帧 = 1 → 成功（保存密码后继续）
+    //  ② 0xA8 结果帧 = 0 → 密码错误（模块明确拒绝）
+    //  ③ 0xA8 结果帧 = 254/255 → 需要密码（模块未接受，继续等待）
+    //  ④ 收到 ≥1 次 0xA0 配置帧（opcode 160）→ 设备信息验证通过 = 认证成功
+    //     （TSL9 类模块对正确密码静默接受，不回 0xA8 结果帧，连接后即回
+    //      A0 配置帧——v1.23 实证；v1.30 起判定放宽到 1 次，避免 160x2
+    //      时序不满足导致反复重连）
+    // 超时 20s（对齐官方 sendBleKeyCheck 的 2e4 超时）。
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    int? status;
+    while (DateTime.now().isBefore(deadline)) {
+      // 0xA0 配置帧处理已置 authenticated → 立即认定成功
+      if (authenticated.value) {
+        status = 1;
+        break;
+      }
+      final s = _lastBleKeyStatus;
+      if (s == 0) {
+        status = 0;
+        break;
+      }
+      if (s == 1) {
+        status = 1;
+        break;
+      }
+      if (_a0ConfigCount >= 1) {
+        status = 1; // 收到配置帧即设备信息验证通过
+        break;
+      }
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    _debugLog.add('verify 重连认证结果: $status (A0配置帧x$_a0ConfigCount)');
+    if (status == 1) {
+      authenticated.value = true;
+      _maybeStartGauge(); // 自动重连认证通过：补启动 0xB0 订阅
+      // 记住认证成功的模块，供下次自动连接
+      if (_lastInfo != null) {
+        _lastAuthDevice = _lastInfo;
+        await saveDevice(_lastInfo!.address, _lastInfo!.name);
+      }
+    }
+    if (status == 0) {
+      // 密码错：清掉错误密码，避免下次连接自动发它
+      await clearPassword();
+    }
+    return status; // 1 成功 / 0 错误 / null 无响应 / 255 需要密码
+  }
+
+  /// 发送业务帧（0x55 0x7F 封装 + 按协商 MTU 分包）
+  Future<void> send(int type, List<int> data) async {
+    final ch = _txChar;
+    if (ch == null) throw Exception('未连接');
+    final frame = TslFrame.encode(type, data);
+    _logTx(frame);
+    final parts = TslFrame.split(frame, _chunkSize);
+    // 官方 N()：单 chunk 写失败重试 I=10 次（30ms 间隔）；断连类错误不重试。
+    // 这里用 3 次（80ms），其余靠 OTA 整页/指令超时重发兜底。
+    for (final part in parts) {
+      Object? lastErr;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          await ch.write(part,
+              withoutResponse: ch.properties.writeWithoutResponse);
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          final s = e.toString().toLowerCase();
+          if (s.contains('not connected') ||
+              s.contains('10006') ||
+              s.contains('disconnect')) {
+            rethrow;
+          }
+          await Future.delayed(const Duration(milliseconds: 80));
+        }
+      }
+      if (lastErr != null) throw lastErr;
+    }
+  }
+
+  /// 查询设备信息（0xA0）
+  Future<void> queryInfo() => send(Op.queryInfo, const []);
+
+  /// 把最近一次设备信息帧存到本地。
+  /// 官方这部分数据来自服务器（`fun=getinfo`），本工程断网运行，
+  /// 因此把「仅用于展示/激活」的设备信息在本地留一份，重开 App 也能看到 UID。
+  static Future<void> cacheDeviceFrame(Uint8List f) async {
+    if (f.length < 18) return;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('last_device_frame',
+          f.map((b) => b.toRadixString(16).padLeft(2, '0')).join());
+    } catch (_) {}
+  }
+
+  /// 读取本地缓存的设备信息帧（无缓存返回 null）
+  static Future<Uint8List?> loadCachedDeviceFrame() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final hex = p.getString('last_device_frame');
+      if (hex == null || hex.length < 36 || hex.length.isOdd) return null;
+      final out = Uint8List(hex.length ~/ 2);
+      for (var i = 0; i < out.length; i++) {
+        final v = int.tryParse(hex.substring(i * 2, i * 2 + 2), radix: 16);
+        if (v == null) return null;
+        out[i] = v;
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 写参数表（0xA3，76B 配置帧）
+  Future<void> writeParams(List<int> table) => send(Op.writeParams, table);
+
+  /// 执行功能动作（0xBB/187）
+  Future<void> execFun(int code) => send(Op.execFun, [code]);
+
+  /// 车辆控制（0xA7：车门/座椅/记忆/电机/漂移）
+  Future<void> vehicleCtrl(int cmd) => send(Op.vehicleCtrl, [cmd]);
+
+  /// BLE 密码校验（4×charCode）
+  Future<void> bleKey(String code) => send(Op.bleKey, code.codeUnits.toList());
+
+  /// 重启 / 恢复默认（UID 14B）
+  Future<void> reboot(Uint8List uid) => send(Op.reboot, uid);
+  Future<void> restoreDefault(Uint8List uid) => send(Op.restoreDefault, uid);
+
+  /// 自定义直发（调试页）
+  Future<void> custom(List<int> data) => send(Op.custom, data);
+
+  // ------------------------------------------------------------ 调试通道 0xC0
+  // 官方 `pages/debug` 的「数据调试」= `tx(192, [idHi, idLo, data…])`，
+  // 即 0xC0 载荷 = 2B CAN ID + 最多 8B 数据。
+  // 官方 `canHub.release()` 在无人持有后发 `0xC0 [0]` 关闭调试通道；
+  // 通道不关会持续影响正常业务帧，所以每次都发完即关。
+
+  /// 经 0xC0 调试通道发一帧 CAN 数据（官方 debug 页 sendFrame 同款）
+  Future<void> sendDebugCan(int canId, List<int> data) {
+    final payload = <int>[
+      (canId >> 8) & 0xFF,
+      canId & 0xFF,
+      ...data.take(8),
+    ];
+    return send(Op.custom, payload);
+  }
+
+  /// 关闭调试通道（0xC0 [0]，官方 canHub.release）
+  Future<void> closeDebugChannel() => send(Op.custom, const [0]);
+
+  /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
+  /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。
+  Future<void> sendD933(int sub, int a, int b) async {
+    final f = D933Frame.encode(sub, a, b);
+    await sendDebugCan((f[0] << 8) | f[1], f.sublist(2));
+    // 给模块留出执行时间，再关闭调试通道，避免影响后续正常收发
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    await closeDebugChannel();
+  }
+
+  /// 裸帧直写（仅限固件明确要求的场景；正常业务请用 [send]）
+  Future<void> sendRaw(Uint8List frame) async {
+    final ch = _txChar;
+    if (ch == null) throw Exception('未连接');
+    await ch.write(frame, withoutResponse: true);
+  }
+
+  // ------------------------------------------------------- 0xB0 车辆状态订阅
+  // 官方 gaugeHub：引用计数 + 1.5s 保活重发 + release 延迟 400ms 发 [0]。
+  int _gaugeRefs = 0;
+  Timer? _gaugeKeepAlive;
+  bool _gaugeSuspended = false; // OTA 刷机期间暂停保活，避免 0xB0 帧干扰写页
+  Future<void> _gaugeTx(int v) => send(Op.gaugeSub, [v]);
+
+  /// OTA 刷机开始：暂停 gauge 保活（保留引用计数，不发退订）。
+  void suspendGauge() {
+    _gaugeSuspended = true;
+    _gaugeKeepAlive?.cancel();
+    _gaugeKeepAlive = null;
+  }
+
+  /// OTA 刷机结束（成功/失败）：恢复 gauge 保活（仍有引用且已连接时）。
+  void resumeGauge() {
+    _gaugeSuspended = false;
+    _maybeStartGauge();
+  }
+
+  Future<void> acquireGauge() async {
+    final first = _gaugeRefs == 0;
+    _gaugeRefs++;
+    if (first) {
+      try {
+        await _gaugeTx(1);
+      } catch (_) {}
+    }
+    // 未连接时只计数不启动保活；认证成功（连接事件）统一补启动，
+    // 避免 initState 先 acquire 导致后续重复 acquire 被忽略（自动连接电量不显示）
+    _maybeStartGauge();
+  }
+
+  void _maybeStartGauge() {
+    if (!_gaugeSuspended &&
+        _gaugeRefs > 0 &&
+        connected.value &&
+        _gaugeKeepAlive == null) {
+      _startGaugeKeepAlive();
+    }
+  }
+
+  /// gauge 当前引用数（首页连接事件判断是否需要重新订阅）
+  int get gaugeRefs => _gaugeRefs;
+
+  void _startGaugeKeepAlive() {
+    _gaugeKeepAlive?.cancel();
+    _gaugeKeepAlive = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+      if (_gaugeSuspended || _gaugeRefs <= 0 || !connected.value) return;
+      _gaugeTx(1).catchError((_) {});
+    });
+    _gaugeTx(1).catchError((_) {}); // 立即补发订阅
+  }
+
+  Future<void> releaseGauge() async {
+    _gaugeRefs = _gaugeRefs > 0 ? _gaugeRefs - 1 : 0;
+    if (_gaugeRefs > 0) return;
+    _gaugeKeepAlive?.cancel();
+    _gaugeKeepAlive = null;
+    if (!connected.value) return; // 未连接无需补发 [0]
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (_gaugeRefs > 0) return; // 期间又被 acquire 了
+    if (!connected.value) return;
+    try {
+      await _gaugeTx(0);
+    } catch (_) {}
+  }
+
+  /// 远端断开（模块掉线/断电/重启/信号丢失）：与主动 disconnect 同款清理。
+  /// 不主动调 device.disconnect（连接已断），只清应用层状态并通知所有页面。
+  void _onRemoteDisconnected() {
+    if (!connected.value) return;
+    _notifySub?.cancel();
+    _notifySub = null;
+    _acc.reset();
+    _gaugeRefs = 0;
+    _gaugeKeepAlive?.cancel();
+    _gaugeKeepAlive = null;
+    authenticated.value = false;
+    connected.value = false;
+    state.value = BleState.disconnected;
+    lastGauge = null;
+    // 断开即清配置缓存：未连接不显示设备信息（用户定制）
+    configBytes = null;
+  }
+
+  Future<void> disconnect() async {
+    try {
+      await _device?.disconnect();
+    } catch (_) {}
+    // 断开时释放 notify 订阅，避免旧订阅残留在已断开特征上（重连会重新注册）
+    await _notifySub?.cancel();
+    _notifySub = null;
+    await _connSub?.cancel();
+    _connSub = null;
+    _acc.reset();
+    _gaugeRefs = 0;
+    _gaugeKeepAlive?.cancel();
+    _gaugeKeepAlive = null;
+    authenticated.value = false;
+    connected.value = false;
+    state.value = BleState.disconnected;
+    lastGauge = null;
+  }
+
+  /// OTA 等待重连：固件复位进 Boot 后 BLE 断开，轮询扫描同一 MAC，
+  /// 出现后自动 [connect]。返回是否重连成功。
+  /// 官方语义：等模块进 Boot 主动上报 0xA0（90s 超时）；此处轮询为兜底实现，
+  /// 期间若收到 0xA0 由 OtaController.onRx 直接触发 0x53，无需等轮询完成。
+  Future<bool> autoReconnect(
+    String address, {
+    Duration timeout = const Duration(milliseconds: 90000),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      if (connected.value) return true; // 可能已自动恢复连接
+      ScanResult? hit;
+      try {
+        await FlutterBluePlus.startScan(timeout: const Duration(seconds: 3));
+        final sub = FlutterBluePlus.scanResults.listen((results) {
+          for (final r in results) {
+            if (r.device.remoteId.str == address) hit = r;
+          }
+        });
+        await Future.delayed(const Duration(seconds: 3));
+        await sub.cancel();
+        await FlutterBluePlus.stopScan();
+        if (hit != null) {
+          try {
+            await connect(BleDeviceInfo(hit!.device.platformName, address));
+            return true;
+          } catch (_) {
+            // 连接失败（模块可能仍在重启）→ 继续轮询
+          }
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(seconds: 2));
+    }
+    return false;
+  }
+}

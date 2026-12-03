@@ -1,0 +1,20 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # 本工程大量使用中文注释与长行，以下规则放宽为提示
+    lines_longer_than_80_chars: ignore
+  exclude:
+    - build/**
+    - "**/*.g.dart"
+    - android/**
+    - ios/**
+
+linter:
+  rules:
+    # 明确打开几条对蓝牙/协议代码有用的规则
+    always_declare_return_types: true
+    avoid_print: true
+    prefer_single_quotes: false
+    use_super_parameters: true
+    unawaited_futures: false
