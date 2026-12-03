@@ -70,7 +70,7 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         return if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) ==
             PackageManager.PERMISSION_GRANTED
-        ) null else "location"
+        ) null else "advertise"
     }
 
     private fun startAdvertising(result: MethodChannel.Result) {
@@ -80,7 +80,7 @@ class MainActivity : FlutterActivity() {
         }
         val permErr = ensureAdvertisePermission()
         if (permErr != null) {
-            result.error("location", "请在系统设置中允许本应用使用蓝牙与定位", null)
+            result.error("advertise", "请允许本应用使用「附近设备」权限（广播）", null)
             return
         }
         val adapter: BluetoothAdapter = try {

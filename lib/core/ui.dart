@@ -76,18 +76,19 @@ class _ToastBubble extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(16),
           child: BackdropFilter(
             filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
             child: Container(
-              constraints:
-                  const BoxConstraints(minWidth: 156, maxWidth: 300),
+              // 宽度随内容收缩（13/20 内边距），长文案到 300 自动换行。
+              // 旧版写死 minWidth 156 + Row 默认 start 对齐，短文案会贴左。
+              constraints: const BoxConstraints(maxWidth: 300),
               padding:
-                  const EdgeInsets.symmetric(horizontal: 22, vertical: 15),
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
               decoration: BoxDecoration(
                 // 屏幕正中 · 半透明磨砂
                 color: const Color(0xFF101014).withValues(alpha: 0.66),
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(16),
                 border:
                     Border.all(color: Colors.white.withValues(alpha: 0.10)),
                 boxShadow: [
@@ -101,20 +102,24 @@ class _ToastBubble extends StatelessWidget {
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
+                // 图标 + 文字整体居中（旧版默认 start，是"文字不居中"的根因）
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   if (ok) ...[
                     const Icon(Icons.check_circle,
-                        size: 18, color: Color(0xFF34D399)),
-                    const SizedBox(width: 8),
+                        size: 17, color: Color(0xFF34D399)),
+                    const SizedBox(width: 7),
                   ],
                   Flexible(
                     child: Text(
                       message,
                       textAlign: TextAlign.center,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Color(0xF2FFFFFF),
                         fontSize: 14,
-                        height: 1.4,
+                        height: 1.45,
                         letterSpacing: 0.2,
                         fontWeight: FontWeight.w500,
                       ),

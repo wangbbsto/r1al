@@ -34,6 +34,10 @@ class _BatteryPageState extends State<BatteryPage> {
   void dispose() {
     _rxSub?.cancel();
     _watchdog?.cancel();
+    // 离开页面等同官方 release：0xD0 [0] 停止快照（不 await，页面已在销毁）
+    if (_subscribed && ble.ble.isConnected) {
+      unawaited(ble.ble.send(Op.gaugeDisp, const [0x00]).catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -62,23 +66,36 @@ class _BatteryPageState extends State<BatteryPage> {
       _subscribed = true;
       _msg = '订阅中，等待电池数据…';
     });
-    // 官方向 0xD0 固定发 [2]，3 秒轮询一次（0450B953 acquire("index", 2, 3e3)）
-    Future<void> poll() async {
+    // 对齐官方 batteryHub（C5888240…js）三段式：
+    //   ① 进入时先发 0xD0 [1] 启动快照（官方 acquire(...,{enter:true}) 的首包）；
+    //   ② 之后每 500ms 发 0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）；
+    //   ③ 退出时发 0xD0 [0] 停止，否则模块侧快照一直挂着。
+    // 旧实现只发 [2]、3s 一次且从不发 [1]/[0]，模块对孤立 [2] 常常不回应，
+    // 表现就是"电池状态一直读不到"。
+    Future<void> tx(List<int> p) async {
       if (!ble.ble.isConnected) return;
       try {
-        await ble.ble.send(Op.gaugeDisp, const [0x02]);
+        await ble.ble.send(Op.gaugeDisp, p);
       } catch (e) {
         if (mounted) setState(() => _msg = '请求失败：$e');
       }
     }
 
-    await poll();
-    _watchdog = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+    await tx(const [0x01]);
+    await tx(const [0x02]);
+    _watchdog = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      await tx(const [0x02]);
+    });
   }
 
   Future<void> _stop() async {
     _watchdog?.cancel();
     _watchdog = null;
+    if (ble.ble.isConnected) {
+      try {
+        await ble.ble.send(Op.gaugeDisp, const [0x00]);
+      } catch (_) {}
+    }
     if (!mounted) return;
     setState(() {
       _subscribed = false;

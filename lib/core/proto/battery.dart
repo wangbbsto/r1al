@@ -64,13 +64,26 @@ class BatteryCodec {
       '${v.toStringAsFixed(dec)} $unit';
 
   /// 解析总览帧；长度 <4 返回 null
+  ///
+  /// ⚠️ 官方 `parseOverview` 的每个字段都按长度分段探测（4/12/21/25/29B），
+  /// 不同固件回的总览帧长度差异很大（8B / 12B / 30B 都有）。旧实现上来就
+  /// 读 o[12]、o[21]、o[25]，短帧直接抛 RangeError，隐患是整个页面
+  /// 永远收不到数据（异常发生在 stream 回调里，UI 只显示"等待电池数据"）。
   static BatteryOverview? parse(Uint8List o) {
     if (o.length < 4) return null;
+    try {
+      return _parse(o);
+    } catch (_) {
+      return null; // 畸形/超短帧：丢弃，等下一帧（官方同样静默）
+    }
+  }
+
+  static BatteryOverview? _parse(Uint8List o) {
     final f0 = _u32(o, 0);
-    final f12 = _u32(o, 12);
-    final f21 = _u32(o, 21);
-    final f2425 = (_u16(o, 24) >> 7) & 127;
-    final f25 = _u24(o, 25);
+    final f12 = o.length >= 16 ? _u32(o, 12) : 0;
+    final f21 = o.length >= 25 ? _u32(o, 21) : 0;
+    final f2425 = o.length >= 26 ? ((_u16(o, 24) >> 7) & 127) : 0;
+    final f25 = o.length >= 28 ? _u24(o, 25) : 0;
 
     final v = 0.01 * (f0 & 0xFFFF);
     var p = -0.1 * ((f0 >> 16) & 0xFFFF);
@@ -98,7 +111,15 @@ class BatteryCodec {
       if (x > 0) capacity = _f(x, 2, 'KWH');
     }
 
-    final soc = o.length >= 26 ? _f(f2425, 2, '%') : '--';
+    var socTxt = o.length >= 26 ? _f(f2425, 2, '%') : '--';
+    // 官方算法：剩余电量/当前容量（扣掉保留电量）反算 SOC，比位域更准
+    final remainNum = 0.02 * (f12 & 0xFFFF);
+    final capNum = 0.02 * ((f12 >> 16) & 0xFFFF);
+    final keepNum = o.length >= 18 ? 0.01 * _u16(o, 16) : 0.0;
+    if (remainNum > 0 && capNum > keepNum) {
+      final v = (remainNum - keepNum) / (capNum - keepNum) * 100;
+      socTxt = _f(v.clamp(0, 100), 2, '%');
+    }
     final temp =
         o.length >= 25 ? _f(0.5 * ((f21 >> 22) & 511) - 40, 1, '℃') : '--';
     final heating = o.length >= 25 && 2 == ((f21 >> 20) & 3);
@@ -116,7 +137,7 @@ class BatteryCodec {
       cellDiffMv: diff,
       remainingKwh: remaining,
       capacityKwh: capacity,
-      soc: soc,
+      soc: socTxt,
       temp: temp,
       heating: heating,
       rangeKm: range,

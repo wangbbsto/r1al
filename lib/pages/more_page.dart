@@ -1200,6 +1200,12 @@ class _OtaPageState extends State<OtaPage> {
         rootTab.value = 1; // 蓝牙页
         Navigator.of(context).popUntil((r) => r.isFirst);
       });
+    } on MissingPluginException catch (_) {
+      // 原生侧没注册 real_tsl/peripheral：只可能是安装包不含该实现
+      // （旧包 / 其他 flavour 包）。直接给出可执行的结论，不再抛一串异常名。
+      if (mounted) {
+        _toast('当前安装包不含外设广播实现，请安装 v1.78 及以上版本');
+      }
     } on PlatformException catch (e) {
       if (mounted) _toast(_mapForceBootError(e.code));
     } catch (e) {
@@ -1212,6 +1218,7 @@ class _OtaPageState extends State<OtaPage> {
   static String _mapForceBootError(String code) => switch (code) {
         'peripheral' => '当前系统不支持外设广播模式',
         'not_available' => '请先开启手机蓝牙',
+        'advertise' => '请在系统设置里允许「附近的设备」权限（广播）',
         'location' => '请在系统设置中允许本应用使用蓝牙与定位',
         'already' => '蓝牙适配器未就绪，请稍后重试',
         _ => '开启强制升级模式失败（$code）',

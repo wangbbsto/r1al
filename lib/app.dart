@@ -148,12 +148,15 @@ class _RootPageState extends State<RootPage> {
     if (!Platform.isAndroid) return;
     try {
       if (await Permission.bluetoothScan.isGranted &&
-          await Permission.bluetoothConnect.isGranted) {
+          await Permission.bluetoothConnect.isGranted &&
+          await Permission.bluetoothAdvertise.isGranted) {
         return;
       }
       await [
         Permission.bluetoothScan,
         Permission.bluetoothConnect,
+        // 强制升级模式（FFKJ-BOOT 广播）依赖的独立运行时权限
+        Permission.bluetoothAdvertise,
         if (await Permission.location.status.isDenied) Permission.location,
       ].request();
     } catch (_) {
