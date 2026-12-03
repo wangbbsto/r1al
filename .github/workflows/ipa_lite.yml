@@ -1,7 +1,7 @@
 name: Build Tsl控制 IPA
 on:
   push:
-    branches: [ main ]
+    branches: [ main, tsl-control ]
   workflow_dispatch:
 
 jobs:
@@ -28,13 +28,13 @@ jobs:
           plutil -replace CFBundleDisplayName -string Tsl控制 Payload/Runner.app/Info.plist
           plutil -replace CFBundleShortVersionString -string 2.0.0 Payload/Runner.app/Info.plist
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/Runner.app/Info.plist
-          zip -qr TslModule_v2.0.0_unsigned.ipa Payload
-          ls -la TslModule_v2.0.0_unsigned.ipa
+          zip -qr Tsl控制_v2.0.0_unsigned.ipa Payload
+          ls -la Tsl控制_v2.0.0_unsigned.ipa
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Tsl-module-v2.0.0
+          name: Tsl控制-v2.0.0
           path: |
-            TslModule_v2.0.0_unsigned.ipa
+            Tsl控制_v2.0.0_unsigned.ipa
             build/ios/archive/
           if-no-files-found: error
