@@ -24,9 +24,11 @@ subprojects {
 
 // 统一第三方插件 compileSdk（file_picker 默认 34，Flutter 插件要求 >=35）
 subprojects {
-    plugins.withId("com.android.library") {
-        extensions.configure<com.android.build.api.dsl.LibraryExtension>("android") {
-            if (compileSdk == null || compileSdk!! < 36) compileSdk = 36
+    afterEvaluate {
+        val lib = project.extensions.findByName("android") as? com.android.build.api.dsl.LibraryExtension
+        if (lib != null) {
+            val cur = lib.compileSdk
+            if (cur == null || cur < 36) lib.compileSdk = 36
         }
     }
 }
