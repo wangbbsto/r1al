@@ -12,8 +12,6 @@ import '../core/ui.dart';
 
 import '../app.dart';
 import '../core/proto/debug_input.dart';
-import '../core/proto/opcodes.dart';
-import '../core/proto/param_table.dart';
 import '../core/theme.dart';
 
 /// 数据调试模式（对齐官方「数据调试模式」窗口）
@@ -38,7 +36,6 @@ class _DebugPageState extends State<DebugPage>
   // 日志（无上限；序号独立自增，不受裁剪影响）
   final List<String> _log = [];
   int _seq = 0;
-  String _filter = '';
   bool _paused = false;
 
   StreamSubscription? _rxSub;
@@ -48,7 +45,7 @@ class _DebugPageState extends State<DebugPage>
   @override
   void initState() {
     super.initState();
-    _tab = TabController(length: 4, vsync: this);
+    _tab = TabController(length: 2, vsync: this);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     _rawSub = ble.ble.rawFrames.listen(_onRaw);
   }
@@ -132,15 +129,25 @@ class _DebugPageState extends State<DebugPage>
       _toast('未连接');
       return;
     }
+    if (!ble.ble.authenticated.value) {
+      _toast('模块未认证，业务指令不响应');
+      return;
+    }
     final input = '${_idCtrl.text.trim()},${_sendCtrl.text.trim()}';
     final bytes = parseDebugInput(input);
     if (bytes == null || bytes.isEmpty) {
       _toast('格式：数据ID,数据（hex） 如 07FE,11 22 33');
       return;
     }
+    if (bytes.length > 8) {
+      _toast('数据最多 8 字节');
+      return;
+    }
     try {
-      // 官方「数据调试」= tx(192, [idHi, idLo, data…])，发完关闭调试通道
+      // 官方「数据调试」= tx(192, [idHi, idLo, data…])；发完留 150ms
+      // 给模块取走 CAN 帧，再关调试通道（立刻关会丢帧）
       await ble.ble.custom(bytes);
+      await Future.delayed(const Duration(milliseconds: 150));
       await ble.ble.closeDebugChannel();
       _pushLog('TX $input');
     } catch (e) {
@@ -203,8 +210,6 @@ class _DebugPageState extends State<DebugPage>
             tabs: const [
               Tab(text: '数据调试'),
               Tab(text: 'hex直发'),
-              Tab(text: '日志流'),
-              Tab(text: '参数实时'),
             ],
           ),
           Expanded(
@@ -213,8 +218,6 @@ class _DebugPageState extends State<DebugPage>
               children: [
                 _debugView(),
                 _rawTab(),
-                _logTab(),
-                const _LiveParams(),
               ],
             ),
           ),
@@ -264,10 +267,6 @@ class _DebugPageState extends State<DebugPage>
             itemCount: _log.length,
             itemBuilder: (_, i) {
               final line = _log[i];
-              if (_filter.isNotEmpty &&
-                  !line.toLowerCase().contains(_filter.toLowerCase())) {
-                return const SizedBox.shrink();
-              }
               final isRx = !line.contains('TX ');
               return Padding(
                 padding: const EdgeInsets.symmetric(vertical: 1),
@@ -333,142 +332,4 @@ class _DebugPageState extends State<DebugPage>
       ],
     );
   }
-
-  Widget _logTab() {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '过滤（如 D9）',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (v) => setState(() => _filter = v),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: '暂停/继续',
-                onPressed: () => setState(() => _paused = !_paused),
-                icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
-              ),
-              IconButton(
-                tooltip: '清空',
-                onPressed: () => setState(() {
-                  _log.clear();
-                }),
-                icon: const Icon(Icons.clear_all),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            itemCount: _log.length,
-            itemBuilder: (_, i) {
-              final line = _log[i];
-              if (_filter.isNotEmpty &&
-                  !line.toLowerCase().contains(_filter.toLowerCase())) {
-                return const SizedBox.shrink();
-              }
-              final isRx = !line.contains('TX ');
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 1),
-                child: Text(
-                  line,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    color: isRx ? const Color(0xFF5CBE8E) : Colors.amber,
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// 参数实时表：监听 0xA0 178B 响应逐字段显示
-class _LiveParams extends StatefulWidget {
-  const _LiveParams();
-
-  @override
-  State<_LiveParams> createState() => _LiveParamsState();
-}
-
-class _LiveParamsState extends State<_LiveParams> {
-  List<int>? _table;
-
-  @override
-  void initState() {
-    super.initState();
-    ble.ble.rxFrames.listen(_onFrame);
-    Future.delayed(const Duration(seconds: 1), _refresh);
-  }
-
-  Future<void> _refresh() async {
-    if (!mounted) return;
-    if (ble.ble.isConnected) await ble.ble.queryInfo();
-    Future.delayed(const Duration(seconds: 2), _refresh);
-  }
-
-  void _onFrame(({int type, Uint8List data}) f) {
-    if (f.type == Op.queryInfo && f.data.length >= 178) {
-      if (mounted) setState(() => _table = ParamTable.parse(f.data));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = _table;
-    if (t == null) {
-      return const Center(
-        child: Text('等待参数表数据…（连接后自动刷新）',
-            style: TextStyle(color: Colors.grey)),
-      );
-    }
-    return ListView(
-      padding: const EdgeInsets.all(12),
-      children: [
-        for (final f in ParamTable.qdqFields)
-          _row(f.name, _fmt(f, t)),
-        const Divider(height: 24),
-        const Text('TSL6 滚轮/自动操作区',
-            style: TextStyle(color: Colors.blueGrey, fontWeight: FontWeight.w700)),
-        for (final f in ParamTable.tsl6WheelFields)
-          _row(f.name, _fmt(f, t)),
-      ],
-    );
-  }
-
-  String _fmt(ParamField f, List<int> t) {
-    if (f.length == 2) {
-      final v = f.read(t);
-      return '${(v / 10).toStringAsFixed(1)} ${f.name.contains('电流') ? 'A' : 'V'}'
-          ' (0x${v.toRadixString(16).toUpperCase()})';
-    }
-    return '${f.read(t)}';
-  }
-
-  Widget _row(String name, String val) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(name, style: const TextStyle(color: Colors.grey, fontSize: 13)),
-            Text(val,
-                style: const TextStyle(
-                    fontFamily: 'monospace', fontWeight: FontWeight.w600)),
-          ],
-        ),
-      );
 }

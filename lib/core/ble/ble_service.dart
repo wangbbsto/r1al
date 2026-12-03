@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -17,6 +18,26 @@ class BleDeviceInfo {
   final String name;
   final String address;
   BleDeviceInfo(this.name, this.address);
+}
+
+/// 缓存设备（最多 5 条，按 lastUsed 降序）：自动连接用的候选池
+class CachedDevice {
+  final String address; // Android: MAC；iOS: 系统 remoteId（UUID 形态，可能变）
+  final String name; // 广播名 / 平台名，兜底匹配用
+  final int lastUsed; // 毫秒时间戳，越大越新
+  const CachedDevice(this.address, this.name, this.lastUsed);
+
+  Map<String, dynamic> toJson() =>
+      {'address': address, 'name': name, 'lastUsed': lastUsed};
+
+  static CachedDevice? fromJson(Object? o) {
+    if (o is! Map) return null;
+    final a = o['address'];
+    if (a is! String || a.isEmpty) return null;
+    final n = o['name'];
+    final t = o['lastUsed'];
+    return CachedDevice(a, n is String ? n : '', t is int ? t : 0);
+  }
 }
 
 enum BleState { idle, scanning, connecting, connected, disconnected }
@@ -159,10 +180,12 @@ class BleService {
     if (Platform.isAndroid) {
       final scan = await Permission.bluetoothScan.status;
       final conn = await Permission.bluetoothConnect.status;
-      if (!scan.isGranted || !conn.isGranted) {
+      final adv = await Permission.bluetoothAdvertise.status;
+      if (!scan.isGranted || !conn.isGranted || !adv.isGranted) {
         final res = await [
           Permission.bluetoothScan,
           Permission.bluetoothConnect,
+          Permission.bluetoothAdvertise,
           Permission.locationWhenInUse,
         ].request();
         if (res[Permission.bluetoothScan] != PermissionStatus.granted) {
@@ -394,7 +417,7 @@ class BleService {
       await queryInfo();
       var key = await loadPassword();
       if (key.isEmpty) key = '1234';
-      await Future.delayed(const Duration(milliseconds: 250));
+      await Future.delayed(const Duration(milliseconds: 200));
       await bleKey(key);
     }
 
@@ -404,7 +427,7 @@ class BleService {
       handshakeOk = true;
       if (!_handshakeRetried) {
         _handshakeRetried = true;
-        await Future.delayed(const Duration(milliseconds: 3500));
+        await Future.delayed(const Duration(milliseconds: 2000));
         if (connected.value) await once();
       }
     } catch (_) {
@@ -429,25 +452,78 @@ class BleService {
     await prefs.remove('ble_password');
   }
 
-  /// 记住最近认证成功的模块（MAC + 名称），供下次自动连接
-  static Future<void> saveDevice(String address, String name) async {
+  static const int _maxCached = 5;
+
+  /// 缓存设备列表（最多 5 条，按 lastUsed 降序；兼容旧的单条 last_device_mac）
+  static Future<List<CachedDevice>> loadCachedDevices() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('last_device_mac', address);
-    await prefs.setString('last_device_name', name);
+    final raw = prefs.getString('cached_devices_v1');
+    final list = <CachedDevice>[];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        for (final e in (jsonDecode(raw) as List)) {
+          final c = CachedDevice.fromJson(e);
+          if (c != null) list.add(c);
+        }
+      } catch (_) {}
+    }
+    if (list.isEmpty) {
+      final mac = prefs.getString('last_device_mac');
+      if (mac != null && mac.isNotEmpty) {
+        list.add(CachedDevice(mac, prefs.getString('last_device_name') ?? '', 0));
+      }
+    }
+    list.sort((a, b) => b.lastUsed.compareTo(a.lastUsed));
+    return list;
   }
 
-  static Future<BleDeviceInfo?> loadDevice() async {
+  static Future<void> _persistCached(List<CachedDevice> list) async {
     final prefs = await SharedPreferences.getInstance();
-    final mac = prefs.getString('last_device_mac');
-    if (mac == null || mac.isEmpty) return null;
-    return BleDeviceInfo(prefs.getString('last_device_name') ?? '', mac);
+    if (list.length > _maxCached) list.removeRange(_maxCached, list.length);
+    await prefs.setString(
+        'cached_devices_v1', jsonEncode([for (final c in list) c.toJson()]));
+    // 同步旧键，兼容未升级前的读取路径
+    if (list.isNotEmpty) {
+      await prefs.setString('last_device_mac', list.first.address);
+      await prefs.setString('last_device_name', list.first.name);
+    }
   }
 
-  static Future<void> clearDevice() async {
+  /// 记住认证成功的模块：同址置顶，按 lastUsed 降序，最多 5 条
+  static Future<void> saveCachedDevice(String address, String name) async {
+    final list = await loadCachedDevices();
+    list.removeWhere((c) => c.address.toLowerCase() == address.toLowerCase());
+    list.insert(
+        0,
+        CachedDevice(
+            address, name, DateTime.now().millisecondsSinceEpoch));
+    await _persistCached(list);
+  }
+
+  static Future<void> removeCachedDevice(String address) async {
+    final list = await loadCachedDevices();
+    list.removeWhere((c) => c.address.toLowerCase() == address.toLowerCase());
+    await _persistCached(list);
+  }
+
+  static Future<void> clearCachedDevices() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('cached_devices_v1');
     await prefs.remove('last_device_mac');
     await prefs.remove('last_device_name');
   }
+
+  /// 兼容旧调用
+  static Future<void> saveDevice(String address, String name) =>
+      saveCachedDevice(address, name);
+
+  static Future<BleDeviceInfo?> loadDevice() async {
+    final list = await loadCachedDevices();
+    if (list.isEmpty) return null;
+    return BleDeviceInfo(list.first.name, list.first.address);
+  }
+
+  static Future<void> clearDevice() => clearCachedDevices();
 
   /// 自动连接上次认证成功的模块：扫描 → 按 MAC 匹配 → connect（存有密码时握手自动认证）。
   /// 返回是否找到并触发连接；找不到不抛错（UI 保持列表）。
@@ -457,47 +533,89 @@ class BleService {
   int _autoAttempts = 0;
 
   Future<bool> autoConnect() async {
-    if (_userHandsOn) return false;
-    if (connected.value || _autoConnecting) return false;
-    if (_autoAttempts >= _maxAutoAttempts) return false;
-    final dev = _lastAuthDevice ?? await loadDevice();
-    if (dev == null) return false;
+    if (_userHandsOn) return false; // 用户手动接管后不抢
+    if (connected.value || _autoConnecting) return false; // 并发/已连保护
+    if (_autoAttempts >= _maxAutoAttempts) return false; // 2 次上限，防死循环
+    var cached = await loadCachedDevices();
+    final lastAuth = _lastAuthDevice;
+    if (lastAuth != null &&
+        !cached.any((c) =>
+            c.address.toLowerCase() == lastAuth.address.toLowerCase())) {
+      cached = [CachedDevice(lastAuth.address, lastAuth.name, 1), ...cached];
+    }
+    if (cached.isEmpty) return false;
     _autoConnecting = true;
     _autoAttempts++;
     try {
-      await startScan();
-      await Future.delayed(const Duration(milliseconds: 500));
-      final hit = scanResults.value
-          .where((r) => r.address.toLowerCase() == dev.address.toLowerCase())
-          .firstOrNull;
-      if (hit != null && !connected.value) {
-        await connect(hit);
-        // 冷启动自动连接：握手（0xA0+0xA8）异步发出，iOS notify 可能延迟数秒，
-        // 先轮询等待认证结果，别在握手完成前误判「未认证」而断开重连。
-        if (connected.value) {
-          final key = await loadPassword();
-          if (key.isNotEmpty) {
-            final deadline = DateTime.now().add(const Duration(seconds: 8));
-            while (DateTime.now().isBefore(deadline) &&
-                connected.value &&
-                !authenticated.value) {
-              await Future.delayed(const Duration(milliseconds: 200));
-            }
-            // 8s 仍未认证：自动重连验证一次（verifyPassword 带互斥锁，不会并发）
-            if (connected.value && !authenticated.value) {
-              _debugLog.add('autoConnect 8s 未认证，自动重连验证密码一次');
-              await verifyPassword(key);
-            }
-          }
-        }
+      // ① 快速路径：系统已连的设备命中缓存 → 直接 connect，跳过整轮扫描
+      final sysConnected = FlutterBluePlus.connectedDevices
+          .map((d) => BleDeviceInfo(d.platformName, d.remoteId.str))
+          .toList();
+      final fast = _matchCached(cached, sysConnected);
+      if (fast != null && !connected.value) {
+        _debugLog.add('autoConnect 命中系统已连设备 ${fast.address}，跳过扫描');
+        await connect(fast);
+        unawaited(_authInBackground());
         return true;
       }
-      // 设备不在附近（未扫描到）
+
+      // ② 扫描 + 60ms 轮询；命中即停扫再建链（避免扫描与建链抢射频）
+      await startScan();
+      final deadline = DateTime.now().add(const Duration(milliseconds: 5000));
+      while (DateTime.now().isBefore(deadline)) {
+        final hit = _matchCached(cached, scanResults.value);
+        if (hit != null) {
+          await stopScan();
+          await connect(hit);
+          if (connected.value) {
+            unawaited(_authInBackground());
+            return true;
+          }
+        }
+        if (connected.value) break;
+        await Future.delayed(const Duration(milliseconds: 60));
+      }
       return false;
     } catch (_) {
       return false;
     } finally {
       _autoConnecting = false;
+    }
+  }
+
+  /// 先 MAC 精确匹配，再按名称忽略大小写兜底（iOS 重装/换机 remoteId 会变）
+  BleDeviceInfo? _matchCached(
+      List<CachedDevice> cached, List<BleDeviceInfo> candidates) {
+    for (final c in cached) {
+      final m = candidates
+          .where((d) => d.address.toLowerCase() == c.address.toLowerCase())
+          .firstOrNull;
+      if (m != null) return m;
+    }
+    for (final c in cached) {
+      if (c.name.isEmpty) continue;
+      final n = c.name.toLowerCase();
+      final m = candidates
+          .where((d) => d.name.toLowerCase() == n)
+          .firstOrNull;
+      if (m != null) return m;
+    }
+    return null;
+  }
+
+  /// 连接后台认证：不阻塞返回；4s 内未认证则重连验证一次
+  Future<void> _authInBackground() async {
+    final key = await loadPassword();
+    if (key.isEmpty) return;
+    final deadline = DateTime.now().add(const Duration(seconds: 4));
+    while (DateTime.now().isBefore(deadline) &&
+        connected.value &&
+        !authenticated.value) {
+      await Future.delayed(const Duration(milliseconds: 80));
+    }
+    if (connected.value && !authenticated.value) {
+      _debugLog.add('autoConnect 4s 未认证，自动重连验证密码一次');
+      await verifyPassword(key);
     }
   }
 

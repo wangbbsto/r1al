@@ -34,6 +34,10 @@ class _BatteryPageState extends State<BatteryPage> {
   void dispose() {
     _rxSub?.cancel();
     _watchdog?.cancel();
+    // 离开页面主动退订，避免模块继续推 0xD0 帧
+    if (ble.ble.isConnected) {
+      unawaited(ble.ble.send(Op.gaugeDisp, const [0x00]).catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -62,23 +66,32 @@ class _BatteryPageState extends State<BatteryPage> {
       _subscribed = true;
       _msg = '订阅中，等待电池数据…';
     });
-    // 官方向 0xD0 固定发 [2]，3 秒轮询一次（0450B953 acquire("index", 2, 3e3)）
-    Future<void> poll() async {
+    // 官方 batteryHub：先 tx(208,[1]) 取快照，再 [2] 订阅，500ms 轮询一次
+    Future<void> req(List<int> payload) async {
       if (!ble.ble.isConnected) return;
       try {
-        await ble.ble.send(Op.gaugeDisp, const [0x02]);
+        await ble.ble.send(Op.gaugeDisp, payload);
       } catch (e) {
         if (mounted) setState(() => _msg = '请求失败：$e');
       }
     }
 
-    await poll();
-    _watchdog = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+    await req(const [0x01]);
+    await req(const [0x02]);
+    _watchdog = Timer.periodic(
+        const Duration(milliseconds: 500), (_) => req(const [0x02]));
   }
 
   Future<void> _stop() async {
     _watchdog?.cancel();
     _watchdog = null;
+    // 官方释放后 400ms 发 0xD0[0] 停止推送
+    if (ble.ble.isConnected) {
+      await Future.delayed(const Duration(milliseconds: 400));
+      try {
+        await ble.ble.send(Op.gaugeDisp, const [0x00]);
+      } catch (_) {}
+    }
     if (!mounted) return;
     setState(() {
       _subscribed = false;

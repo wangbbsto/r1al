@@ -1,8 +1,8 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import 'theme.dart';
 
 /// 居中胶囊轻提示（对齐官方 `wx.showToast`：无遮罩、居中、1~2 秒自动消失）。
 ///
@@ -65,7 +65,6 @@ class _ToastBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = R1Theme.isDark;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 160),
@@ -74,40 +73,43 @@ class _ToastBubble extends StatelessWidget {
         opacity: v,
         child: Transform.scale(scale: 0.94 + 0.06 * v, child: child),
       ),
-      child: Material(
-        color: Colors.transparent,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 280),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          decoration: BoxDecoration(
-            color: dark
-                ? const Color(0xF21E293B)
-                : const Color(0xF218273A),
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: const [
-              BoxShadow(color: Color(0x33000000), blurRadius: 18, offset: Offset(0, 6)),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (ok) ...[
-                const Icon(Icons.check_circle,
-                    size: 18, color: Color(0xFF34D399)),
-                const SizedBox(width: 8),
-              ],
-              Flexible(
-                child: Text(
-                  message,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      height: 1.4,
-                      fontWeight: FontWeight.w600),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 300),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+            decoration: BoxDecoration(
+              color: const Color(0xA8101014), // #101014 · 66%
+              border: Border.all(color: const Color(0x1AFFFFFF)), // 10% 白边
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (ok) ...[
+                  const Icon(Icons.check_circle,
+                      size: 17, color: Color(0xFF34D399)),
+                  const SizedBox(width: 7),
+                ],
+                Flexible(
+                  child: Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xF2FFFFFF),
+                      fontSize: 14,
+                      height: 1.45,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: .2,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

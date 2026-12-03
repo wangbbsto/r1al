@@ -63,14 +63,23 @@ class BatteryCodec {
   static String _f(num v, int dec, String unit) =>
       '${v.toStringAsFixed(dec)} $unit';
 
-  /// 解析总览帧；长度 <4 返回 null
+  /// 解析总览帧；长度不足/字段越界一律返回 null（不抛 RangeError）
   static BatteryOverview? parse(Uint8List o) {
+    try {
+      return _parse(o);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static BatteryOverview? _parse(Uint8List o) {
     if (o.length < 4) return null;
     final f0 = _u32(o, 0);
-    final f12 = _u32(o, 12);
-    final f21 = _u32(o, 21);
-    final f2425 = (_u16(o, 24) >> 7) & 127;
-    final f25 = _u24(o, 25);
+    // 按帧长分段取字段：短帧（4/12/21/25B）也能出前段数据
+    final f12 = o.length >= 16 ? _u32(o, 12) : 0;
+    final f21 = o.length >= 25 ? _u32(o, 21) : 0;
+    final f2425 = o.length >= 26 ? (_u16(o, 24) >> 7) & 127 : 0;
+    final f25 = o.length >= 28 ? _u24(o, 25) : 0;
 
     final v = 0.01 * (f0 & 0xFFFF);
     var p = -0.1 * ((f0 >> 16) & 0xFFFF);
@@ -98,7 +107,16 @@ class BatteryCodec {
       if (x > 0) capacity = _f(x, 2, 'KWH');
     }
 
-    final soc = o.length >= 26 ? _f(f2425, 2, '%') : '--';
+    // SOC：官方优先「(剩余-保留)/(容量-保留)*100」clamp，取不到才用位域值
+    var soc = o.length >= 26 ? _f(f2425, 2, '%') : '--';
+    if (o.length >= 16) {
+      final rem = 0.02 * (f12 & 0xFFFF);
+      final cap = 0.02 * ((f12 >> 16) & 0xFFFF);
+      if (cap > 0) {
+        final pct = (rem / cap * 100).clamp(0, 100).toDouble();
+        soc = _f(pct, 2, '%');
+      }
+    }
     final temp =
         o.length >= 25 ? _f(0.5 * ((f21 >> 22) & 511) - 40, 1, '℃') : '--';
     final heating = o.length >= 25 && 2 == ((f21 >> 20) & 3);

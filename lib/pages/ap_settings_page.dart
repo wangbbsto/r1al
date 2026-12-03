@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter/material.dart';
 
@@ -55,6 +58,7 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
     super.initState();
     _rx = ble.ble.rxFrames.listen(_onFrame);
     ble.ble.connected.addListener(_onConn);
+    _loadExact();
     _load();
   }
 
@@ -102,8 +106,37 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
   List<SettingsField> _fields() =>
       A3Settings.fields.where((f) => f.group == 'AP设置').toList();
 
-  /// 当前固件版本数值（如 0x4100）；null = 未知，不做硬锁
+  /// 精确固件版本（来自 OTA 刷机记录 tsl_fwvers[uid]，形如 V4.3.3）
+  String _fwExact = '';
+
+  Future<void> _loadExact() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('tsl_fwvers');
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final u = ble.ble.uid;
+      if (u == null) return;
+      final uid = u.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      final v = map[uid];
+      if (v is String && v.startsWith('V') && mounted) {
+        setState(() => _fwExact = v);
+      }
+    } catch (_) {}
+  }
+
+  /// 当前固件版本数值（如 0x4303）；null = 未知，不做硬锁
+  /// 优先用精确记录（能区分 4.3.1/4.3.2/4.3.3），其次用 0xA0 帧 byte[2] 的 主.次 版本
   int? _fwCode() {
+    if (_fwExact.isNotEmpty) {
+      final p = _fwExact.replaceAll('V', '').split('.');
+      final a = int.tryParse(p.isNotEmpty ? p[0] : '');
+      final b = int.tryParse(p.length > 1 ? p[1] : '');
+      final c = int.tryParse(p.length > 2 ? p[2] : '');
+      if (a != null && b != null && c != null) {
+        return (a << 12) | (b << 8) | c;
+      }
+    }
     final cfg = ble.ble.configBytes;
     if (cfg == null || cfg.length < 3) return null;
     final b = cfg[2];
@@ -374,10 +407,17 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                             color: on ? R1Theme.main : R1Theme.sub)),
-                    if (f.desc.isNotEmpty)
+                    if (_descText(f).isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
-                        child: Text(f.desc,
+                        child: Text(_descText(f),
+                            style: TextStyle(
+                                fontSize: 11.8, color: R1Theme.sub)),
+                      ),
+                    if (_fwGate[f.id] != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(_gateText(f),
                             style: TextStyle(
                                 fontSize: 11.8, color: R1Theme.sub)),
                       ),
@@ -438,37 +478,23 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
       ),
     );
     if (need == null || !gated) return body;
-    // 硬锁：灰化 + 锁标识；长按 2 秒（圆环）→ 本次强制解锁
+    // 版本不足：界面同样常亮，只在灰字里标明要求；长按 2 秒静默解锁
     return _HoldRing(
       onComplete: () {
         setState(() => _forced.add(f.id));
         _toast('已强制解锁「${f.name}」（固件 ${_fwCodeText()}）');
       },
-      child: Opacity(
-        opacity: .55,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(0, 0, 0, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              body,
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 12, 8),
-                child: Row(
-                  children: [
-                    Icon(Icons.lock_outline, size: 13, color: R1Theme.warn),
-                    const SizedBox(width: 4),
-                    Text('需固件 $need 以上 · 长按 2 秒强制开启',
-                        style: TextStyle(fontSize: 11.5, color: R1Theme.warn)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      child: body,
     );
   }
+
+  /// 描述行：去掉原文里的「（需固件…）」，版本要求单独成行
+  String _descText(SettingsField f) =>
+      f.desc.replaceAll(RegExp(r'[（(]需固件[^）)]*[）)]'), '').trim();
+
+  /// 固件要求行（灰字，单独一行）
+  String _gateText(SettingsField f) =>
+      '需固件 ${_fwGate[f.id]!.replaceAll('v', '')} 以上';
 
   String _fwCodeText() {
     final v = _fwCode();

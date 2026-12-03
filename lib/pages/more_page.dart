@@ -1054,6 +1054,8 @@ class _OtaPageState extends State<OtaPage> {
       });
     } on PlatformException catch (e) {
       if (mounted) _toast(_mapForceBootError(e.code));
+    } on MissingPluginException catch (_) {
+      _toast('当前安装包不含外设广播实现，请安装最新版本');
     } catch (e) {
       if (mounted) _toast('开启强制升级模式失败：$e');
     } finally {
@@ -1065,6 +1067,7 @@ class _OtaPageState extends State<OtaPage> {
         'peripheral' => '当前系统不支持外设广播模式',
         'not_available' => '请先开启手机蓝牙',
         'location' => '请在系统设置中允许本应用使用蓝牙与定位',
+        'advertise' => '请在系统设置里允许「附近的设备」权限（广播）',
         'already' => '蓝牙适配器未就绪，请稍后重试',
         _ => '开启强制升级模式失败（$code）',
       };

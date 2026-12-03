@@ -126,12 +126,14 @@ class _RootPageState extends State<RootPage> {
     if (!Platform.isAndroid) return;
     try {
       if (await Permission.bluetoothScan.isGranted &&
-          await Permission.bluetoothConnect.isGranted) {
+          await Permission.bluetoothConnect.isGranted &&
+          await Permission.bluetoothAdvertise.isGranted) {
         return;
       }
       await [
         Permission.bluetoothScan,
         Permission.bluetoothConnect,
+        Permission.bluetoothAdvertise,
         if (await Permission.location.status.isDenied) Permission.location,
       ].request();
     } catch (_) {
