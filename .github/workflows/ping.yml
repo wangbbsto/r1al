@@ -1,9 +1,0 @@
-name: ping
-on:
-  push:
-    branches: [ tsl-module ]
-jobs:
-  p:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo hi
