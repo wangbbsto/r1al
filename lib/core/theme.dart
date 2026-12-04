@@ -121,6 +121,37 @@ class R1Theme {
             fontFamily: fontFamily),
         iconTheme: IconThemeData(color: pric),
       ),
+      // 弹窗统一视觉（对齐提示卡规范：白卡 + 圆角 20 + 双层阴影 + 15/w600 标题）
+      // 36 处 AlertDialog 全部继承，无需逐页改。
+      dialogTheme: DialogThemeData(
+        backgroundColor: cardc,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shadowColor: const Color(0xFF0C101A).withValues(alpha: 0.30),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: line2c),
+        ),
+        insetPadding:
+            const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        clipBehavior: Clip.antiAlias,
+        titleTextStyle: TextStyle(
+          fontSize: 16,
+          height: 1.3,
+          letterSpacing: 0.3,
+          fontWeight: FontWeight.w600,
+          color: mainc,
+          fontFamily: fontFamily,
+        ),
+        contentTextStyle: TextStyle(
+          fontSize: 13.5,
+          height: 1.6,
+          letterSpacing: 0.2,
+          color: dark ? const Color(0xFF9AA2AE) : const Color(0xFF5B6370),
+          fontFamily: fontFamily,
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      ),
       cardTheme: CardThemeData(
         color: cardc,
         elevation: 0,
@@ -204,11 +235,6 @@ class R1Theme {
         ),
         labelStyle: TextStyle(color: subc),
         hintStyle: TextStyle(color: subc.withValues(alpha: 0.7)),
-      ),
-      dialogTheme: DialogThemeData(
-        backgroundColor: cardc,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: cardc,

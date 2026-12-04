@@ -1,13 +1,22 @@
 import 'dart:async';
-import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 
-/// 居中胶囊轻提示（对齐官方 `wx.showToast`：无遮罩、居中、1~2 秒自动消失）。
+/// 居中提示卡（对齐《提示卡（居中提醒）弹出动画·制作要点》定稿规范）。
 ///
-/// 用法：`R1Toast.show(context, '已发送')` / `R1Toast.show(context, '成功', ok: true)`。
-/// 统一走这里，避免各页面各用一套 SnackBar（位置/时长/样式不一致）。
+/// 三段独立时间线叠加（不是简单淡入淡出）：
+/// | 段 | 视觉 | 时长 | 曲线 |
+/// | 入场缩放 | 0.86 → 1（带过冲） | 400ms | Cubic(0.18,1.6,0.42,1.0) |
+/// | 入场透明度 | 0 → 1（只占前段） | 160ms | 线性（由 400ms 控制器按 t/0.4 映射） |
+/// | 勾/叉描线 | 延迟 80ms + 400ms | 480ms 控制器 | 线性按路径长度 |
+/// | 进度条 | 1 → 0，从左退 | 1550ms | 线性 |
+/// | 停留 | 全展开 | 到 1600ms | — |
+/// | 收起 | 反向播放入场 | 400ms | 同入场 |
+///
+/// 用法：`R1Toast.show(context, '已发送')` / `R1Toast.show(context, '刷写失败',
+/// subtitle: '0x53 开始重试 10 次无响应')`。
 class R1Toast {
   R1Toast._();
 
@@ -28,6 +37,7 @@ class R1Toast {
     BuildContext context,
     String message, {
     bool ok = false,
+    String? subtitle,
     Duration duration = const Duration(milliseconds: 1600),
   }) {
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
@@ -41,96 +51,344 @@ class R1Toast {
     }
     _lastMsg = message;
     _lastAt = now;
+    // 字体必须取自调用方（页面）上下文：entry 建在 root Overlay 上，
+    // 那一层的 Theme 不一定带 fontFamily，取到 null 会回退成方块/黄下划线。
+    final base = DefaultTextStyle.of(context).style;
     hide();
 
     final entry = OverlayEntry(
-      builder: (_) => IgnorePointer(
-        child: SafeArea(
-          child: Center(
-            child: _ToastBubble(message: message, ok: ok),
-          ),
-        ),
+      builder: (_) => _ToastHost(
+        message: message,
+        subtitle: subtitle,
+        ok: ok,
+        baseStyle: base,
+        dwell: duration,
+        onDismissed: () {
+          final e = _entry;
+          if (e != null && e.mounted) e.remove();
+          if (identical(_entry, e)) _entry = null;
+        },
       ),
     );
     _entry = entry;
     overlay.insert(entry);
-    _timer = Timer(duration, hide);
   }
 }
 
-class _ToastBubble extends StatelessWidget {
+/// 曲线 / 尺寸 / 颜色常量区（复用到其他页面时整块复制）
+const Curve _kToastCurve = Cubic(0.18, 1.6, 0.42, 1.0);
+const int _kScaleMs = 400;
+const int _kTickMs = 480;
+const int _kTickDelayMs = 80;
+const int _kBarMs = 1550;
+const double _kToastMinW = 168;
+const double _kToastMaxW = 300;
+
+class _ToastHost extends StatefulWidget {
   final String message;
+  final String? subtitle;
   final bool ok;
-  const _ToastBubble({required this.message, required this.ok});
+  final TextStyle baseStyle;
+  final Duration dwell;
+  final VoidCallback? onDismissed;
+
+  const _ToastHost({
+    required this.message,
+    required this.subtitle,
+    required this.ok,
+    required this.baseStyle,
+    required this.dwell,
+    this.onDismissed,
+  });
+
+  @override
+  State<_ToastHost> createState() => _ToastHostState();
+}
+
+class _ToastHostState extends State<_ToastHost>
+    with TickerProviderStateMixin {
+  late final AnimationController _in = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: _kScaleMs),
+  );
+  late final AnimationController _tick = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: _kTickMs),
+  );
+  late final AnimationController _bar = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: _kBarMs),
+  );
+  late final Animation<double> _scale =
+      CurvedAnimation(parent: _in, curve: _kToastCurve);
+
+  Timer? _dwellTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _play();
+  }
+
+  void _play() {
+    _in.forward(from: 0);
+    _tick.forward(from: 0);
+    _bar.forward(from: 0);
+    _dwellTimer?.cancel();
+    // 规范：展开停留到 1600ms 开始收起；收起只播 reverse，不再起第二个控制器。
+    _dwellTimer = Timer(widget.dwell, _dismiss);
+  }
+
+  void _dismiss() {
+    if (!mounted) return;
+    _dwellTimer?.cancel();
+    _dwellTimer = null;
+    _in.reverse().whenComplete(() {
+      if (mounted) widget.onDismissed?.call();
+    });
+  }
+
+  @override
+  void dispose() {
+    _dwellTimer?.cancel();
+    _in.dispose();
+    _tick.dispose();
+    _bar.dispose();
+    super.dispose();
+  }
+
+  /// 预估算宽度：CJK 记 15px，ASCII 记 8.2px，再加左右内边距 48。
+  double get _width {
+    var w = 0.0;
+    for (final r in widget.message.runes) {
+      w += (r >= 0x2E80) ? 15.6 : 8.6;
+    }
+    return (w + 52).clamp(_kToastMinW, _kToastMaxW).toDouble();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 160),
-      curve: Curves.easeOut,
-      builder: (_, v, child) => Opacity(
-        opacity: v,
-        child: Transform.scale(scale: 0.94 + 0.06 * v, child: child),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+    // Overlay 层拿不到页面 Scaffold 的配色，按 MaterialApp 主题亮度判断
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    // 提示卡挂在 root Overlay 上，拿不到页面 Scaffold 的 DefaultTextStyle，
+    // 因此在 show() 时把调用方样式整份带下来（见 _ToastHost.baseStyle），
+    // 保证字体族与页面完全一致（否则测试环境/部分机型回退成方块）。
+
+    final cardBg = dark ? const Color(0xFF14181F) : const Color(0xFFFFFFFF);
+    final titleC = dark ? const Color(0xFFF2F4F8) : const Color(0xFF14171D);
+    final subC = dark ? const Color(0xFF9AA2AE) : const Color(0xFF868C97);
+    final ringBg = widget.ok
+        ? (dark ? const Color(0xFF16301F) : const Color(0xFFE9F6EC))
+        : (dark ? const Color(0xFF232A34) : const Color(0xFFEFF1F5));
+    final iconC = widget.ok
+        ? (dark ? const Color(0xFF34D399) : const Color(0xFF1FA34A))
+        : (dark ? const Color(0xFFA6AEBB) : const Color(0xFF5B6370));
+    final trackC = dark ? const Color(0xFF232A34) : const Color(0xFFEDEFF3);
+    final fillC = dark ? const Color(0xFF3A4351) : const Color(0xFFC9CFDA);
+
+    return IgnorePointer(
+      child: SafeArea(
+        child: DefaultTextStyle.merge(
+          style: widget.baseStyle,
+          child: Center(
+          child: AnimatedBuilder(
+            animation: _in,
+            builder: (_, child) {
+              // 透明度按 t/0.4 映射：前 160ms 淡入，之后恒为 1；
+              // 反播时前 160ms 归零、缩放继续走完剩余 240ms，天然等价 CSS 的
+              // 0.16s 淡出 + 0.40s 缩放回退。
+              final opacity = (_in.value / 0.4).clamp(0.0, 1.0);
+              return Opacity(
+                opacity: opacity,
+                child: Transform.scale(scale: _scale.value, child: child),
+              );
+            },
             child: Container(
-              // 宽度随内容收缩（13/20 内边距），长文案到 300 自动换行。
-              // 旧版写死 minWidth 156 + Row 默认 start 对齐，短文案会贴左。
-              constraints: const BoxConstraints(maxWidth: 300),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+              width: _width,
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
               decoration: BoxDecoration(
-                // 屏幕正中 · 半透明磨砂
-                color: const Color(0xFF101014).withValues(alpha: 0.66),
-                borderRadius: BorderRadius.circular(16),
-                border:
-                    Border.all(color: Colors.white.withValues(alpha: 0.10)),
+                color: cardBg,
+                borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.20),
-                    blurRadius: 24,
-                    spreadRadius: 2,
-                    offset: const Offset(0, 10),
+                    color: const Color(0xFF0C101A).withValues(alpha: 0.40),
+                    blurRadius: 60,
+                    spreadRadius: -18,
+                    offset: const Offset(0, 24),
+                  ),
+                  BoxShadow(
+                    color: const Color(0xFF121418).withValues(alpha: 0.05),
+                    blurRadius: 0,
+                    spreadRadius: 1,
                   ),
                 ],
               ),
-              child: Row(
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
-                // 图标 + 文字整体居中（旧版默认 start，是"文字不居中"的根因）
-                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  if (ok) ...[
-                    const Icon(Icons.check_circle,
-                        size: 17, color: Color(0xFF34D399)),
-                    const SizedBox(width: 7),
-                  ],
-                  Flexible(
-                    child: Text(
-                      message,
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: ringBg,
+                      shape: BoxShape.circle,
+                    ),
+                    child: AnimatedBuilder(
+                      animation: _tick,
+                      builder: (_, __) => CustomPaint(
+                        size: const Size.square(42),
+                        painter: _StrokePainter(
+                          // 延迟 80ms 在控制器里建模，禁止 initState + Future.delayed
+                          progress: ((_tick.value * _kTickMs - _kTickDelayMs) /
+                                  (_kTickMs - _kTickDelayMs))
+                              .clamp(0.0, 1.0),
+                          ok: widget.ok,
+                          color: iconC,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    widget.message,
+                    textAlign: TextAlign.center,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.2,
+                      letterSpacing: 0.3,
+                      fontWeight: FontWeight.w600,
+                      color: titleC,
+                    ),
+                  ),
+                  if (widget.subtitle != null &&
+                      widget.subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      widget.subtitle!,
                       textAlign: TextAlign.center,
-                      maxLines: 3,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xF2FFFFFF),
-                        fontSize: 14,
+                      style: TextStyle(
+                        fontSize: 12.5,
                         height: 1.45,
                         letterSpacing: 0.2,
-                        fontWeight: FontWeight.w500,
+                        color: subC,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 2,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(child: ColoredBox(color: trackC)),
+                          Positioned.fill(
+                            child: AnimatedBuilder(
+                              animation: _bar,
+                              builder: (_, __) => FractionallySizedBox(
+                                // 必须显式 centerLeft：默认 center 会两端对称收缩
+                                alignment: Alignment.centerLeft,
+                                widthFactor: 1 - _bar.value,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: fillC,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ],
               ),
             ),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// 勾 / 感叹号描线：按路径长度线性绘制。
+class _StrokePainter extends CustomPainter {
+  final double progress;
+  final bool ok;
+  final Color color;
+
+  const _StrokePainter({
+    required this.progress,
+    required this.ok,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0) return;
+    final p = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.38
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    // 画布 22×22 居中放到 42×42 圆环里
+    canvas.save();
+    canvas.translate((size.width - 22) / 2, (size.height - 22) / 2);
+
+    if (ok) {
+      final path = Path()
+        ..moveTo(4.6, 11.6)
+        ..lineTo(9.0, 16.0)
+        ..lineTo(17.4, 6.4);
+      final total = _length(path);
+      canvas.drawPath(_partial(path, total * progress), p);
+    } else {
+      final stem = Path()
+        ..moveTo(11, 6.2)
+        ..lineTo(11, 12.4);
+      final total = _length(stem);
+      canvas.drawPath(_partial(stem, total * progress), p);
+      // 圆点在线段画完后浮现
+      final dotT = ((progress - 0.82) / 0.18).clamp(0.0, 1.0);
+      if (dotT > 0) {
+        canvas.drawCircle(
+          const Offset(11, 15.9),
+          1.35 * dotT,
+          Paint()..color = color,
+        );
+      }
+    }
+    canvas.restore();
+  }
+
+  static double _length(Path path) {
+    var total = 0.0;
+    for (final m in path.computeMetrics()) {
+      total += m.length;
+    }
+    return total;
+  }
+
+  static Path _partial(Path path, double len) {
+    final out = Path();
+    var left = len;
+    for (final m in path.computeMetrics()) {
+      if (left <= 0) break;
+      final take = math.min(m.length, left);
+      out.addPath(m.extractPath(0, take), Offset.zero);
+      left -= take;
+    }
+    return out;
+  }
+
+  @override
+  bool shouldRepaint(covariant _StrokePainter old) =>
+      old.progress != progress || old.ok != ok || old.color != color;
 }
