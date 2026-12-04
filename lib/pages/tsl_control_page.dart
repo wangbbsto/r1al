@@ -36,7 +36,9 @@ class _TslControlPageState extends State<TslControlPage> {
     _Sw(
       id: 'lanebar',
       name: '打灯变道',
-      sub: 'Ap状态下打灯自动变道',
+      // 限速屏蔽与本开关共用同一条开启帧（开 D93B,01 01 01 00 00 E3），
+      // 所以不单开一个开关，把「解除限速」写进副标题
+      sub: 'Ap状态下打灯自动变道 · 解除限速',
       icon: Icons.autorenew,
       onCmd: 'D93B,01 01 01 00 00 E3',
       offCmd: 'D93B,00 00 00 00 00 E2',
