@@ -420,7 +420,6 @@ class _TslControlPageState extends State<TslControlPage>
 
   /// 一行：图标 + 标题 + 开启/关闭双按钮，副标题在按钮下方独占整行
   Widget _row(_Sw s) {
-    final on = ble.ble.isConnected;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
       child: Row(
@@ -428,8 +427,7 @@ class _TslControlPageState extends State<TslControlPage>
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 3),
-            child: Icon(s.icon,
-                size: 22, color: on ? _blue : const Color(0xFFC7C7CC)),
+            child: Icon(s.icon, size: 22, color: _blue),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -443,24 +441,26 @@ class _TslControlPageState extends State<TslControlPage>
                         s.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 16.5,
                           fontWeight: FontWeight.w600,
-                          color: on ? _ink : _sub,
+                          color: _ink,
                         ),
                       ),
                     ),
+                    // 未连接也保持原色（置灰会让按钮看起来像没渲染出来）；
+                    // 未连接时点击由 _toggle 统一提示「请先连接模块」，不下发指令
                     _CmdButton(
                       label: '开启',
                       primary: true,
-                      enabled: on,
+                      enabled: true,
                       onTap: () => _toggle(s, true),
                     ),
                     const SizedBox(width: 7),
                     _CmdButton(
                       label: '关闭',
                       primary: false,
-                      enabled: on,
+                      enabled: true,
                       onTap: () => _toggle(s, false),
                     ),
                   ],
@@ -470,10 +470,7 @@ class _TslControlPageState extends State<TslControlPage>
                   s.sub,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: on ? _sub : const Color(0xFFB0B0B5),
-                  ),
+                  style: const TextStyle(fontSize: 12.5, color: _sub),
                 ),
               ],
             ),
@@ -705,8 +702,10 @@ class _CmdButtonState extends State<_CmdButton>
   static const Color _blueEdge = Color(0x8C0F62D6);
   static const Color _grayEdge = Color(0xFFAEB4C0);
   static const Color _grayInk = Color(0xFF3C4350);
-  static const Color _offEdge = Color(0xFFD8D8DD);
-  static const Color _offInk = Color(0xFFB8BCC4);
+  /// 未连接：描边不能太淡，否则在白卡片上看不出按钮轮廓
+  static const Color _offEdge = Color(0xFFC4C9D3);
+  static const Color _offInk = Color(0xFF8B919D);
+  static const Color _offBg = Color(0xFFF5F6F9);
 
   @override
   void dispose() {
@@ -746,6 +745,7 @@ class _CmdButtonState extends State<_CmdButton>
           height: 34,
           constraints: const BoxConstraints(minWidth: 54),
           decoration: BoxDecoration(
+            color: enabled ? Colors.transparent : _offBg,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: edge, width: 1.4),
           ),
