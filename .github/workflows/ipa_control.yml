@@ -18,7 +18,7 @@ jobs:
       - name: Rename app (Tsl控制)
         run: /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Tsl控制" ios/Runner/Info.plist
       - name: Build archive (no codesign)
-        run: flutter build ipa --release --no-codesign --dart-define=R1AL_CONTROL=true --dart-define=APP_VER=2.2.0
+        run: flutter build ipa --release --no-codesign --dart-define=R1AL_CONTROL=true --dart-define=APP_VER=2.2.1
       - name: Package unsigned IPA
         run: |
           APP_DIR="build/ios/archive/Runner.xcarchive/Products/Applications"
@@ -26,14 +26,14 @@ jobs:
           cp -R "$APP_DIR/Runner.app" Payload/
           plutil -replace CFBundleIdentifier -string com.tslcontrol Payload/Runner.app/Info.plist
           plutil -replace CFBundleDisplayName -string Tsl控制 Payload/Runner.app/Info.plist
-          plutil -replace CFBundleShortVersionString -string 2.2.0 Payload/Runner.app/Info.plist
-          zip -qr TslControl_v2.2.0_unsigned.ipa Payload
-          ls -la TslControl_v2.2.0_unsigned.ipa
+          plutil -replace CFBundleShortVersionString -string 2.2.1 Payload/Runner.app/Info.plist
+          zip -qr TslControl_v2.2.1_unsigned.ipa Payload
+          ls -la TslControl_v2.2.1_unsigned.ipa
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Tsl-control-v2.2.0
+          name: Tsl-control-v2.2.1
           path: |
-            TslControl_v2.2.0_unsigned.ipa
+            TslControl_v2.2.1_unsigned.ipa
             build/ios/archive/
           if-no-files-found: error

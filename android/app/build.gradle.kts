@@ -52,7 +52,7 @@ android {
         create("control") {
             dimension = "mode"
             applicationId = "com.tslcontrol"
-            versionName = "2.2.0"
+            versionName = "2.2.1"
             resValue("string", "app_name", "Tsl控制")
         }
     }
