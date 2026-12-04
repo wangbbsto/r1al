@@ -64,8 +64,9 @@ class _TslControlPageState extends State<TslControlPage>
       vsync: this, duration: const Duration(milliseconds: 400));
   late final AnimationController _toastBar = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 1550));
+  // 480 = 80ms 延迟 + 400ms 描线，与 HTML 的 animation-delay/animation-duration 对齐
   late final AnimationController _toastTick = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 420));
+      vsync: this, duration: const Duration(milliseconds: 480));
   Timer? _toastTimer;
   String _toastMsg = '';
   String _toastTitle = '';
@@ -179,7 +180,8 @@ class _TslControlPageState extends State<TslControlPage>
   /// 方便后续接入设备状态回读时做校准。
   Future<void> _toggle(_Sw s, bool target) async {
     if (!ble.ble.isConnected) {
-      _toast('请先连接模块', ok: false);
+      // 与设计稿一致：同一张居中卡片，✕ + 「请先连接模块」+ 功能名
+      _cmdToast('请先连接模块', s.name, ok: false);
       return;
     }
     if (_busy) return;
@@ -549,19 +551,30 @@ class _TslControlPageState extends State<TslControlPage>
     );
   }
 
-  /// 居中提示卡：回弹缩放 + 勾选描线 + 底部进度条
+  /// 居中提示卡：参数与 design/switch-buttons 里定稿的 HTML 一一对应
+  /// 入场  scale .86→1，cubic-bezier(.18,1.6,.42,1)，400ms
+  ///       opacity 0→1，前 160ms（ease）
+  /// 描线  延迟 80ms，400ms 画完（勾 / 叉）
+  /// 进度  1.55s 线性从满到空
+  /// 收起  1.6s 后反向：透明度先归零，缩放继续走完
+  static const Curve _kToastCurve = Cubic(0.18, 1.6, 0.42, 1.0);
+
   Widget _cmdToastCard() {
     return AnimatedBuilder(
       animation: Listenable.merge([_toastIn, _toastBar, _toastTick]),
       builder: (context, _) {
-        final v = _toastIn.value;
-        if (v == 0) return const SizedBox.shrink();
-        final scale =
-            0.86 + 0.14 * Curves.easeOutBack.transform(v.clamp(0.0, 1.0));
+        final raw = _toastIn.value;
+        if (raw <= 0) return const SizedBox.shrink();
+        final t = raw.clamp(0.0, 1.0);
+        final scale = 0.86 + 0.14 * _kToastCurve.transform(t);
+        final opacity = Curves.ease.transform((t / 0.4).clamp(0.0, 1.0));
+        // 480ms 控制器里前 80ms 不画，再 400ms 画满
+        final tick = ((_toastTick.value * 480 - 80) / 400).clamp(0.0, 1.0);
+        final ok = _toastOk;
         return Transform.scale(
           scale: scale,
           child: Opacity(
-            opacity: v.clamp(0.0, 1.0),
+            opacity: opacity,
             child: Container(
               width: 168,
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
@@ -569,10 +582,18 @@ class _TslControlPageState extends State<TslControlPage>
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: const [
+                  // 0 24px 60px -18px rgba(12,16,26,.40)
                   BoxShadow(
-                    color: Color(0x330C101A),
-                    blurRadius: 26,
-                    offset: Offset(0, 12),
+                    color: Color(0x660C101A),
+                    blurRadius: 60,
+                    spreadRadius: -18,
+                    offset: Offset(0, 24),
+                  ),
+                  // 0 0 0 1px rgba(18,20,24,.05)
+                  BoxShadow(
+                    color: Color(0x0D12141A),
+                    blurRadius: 0,
+                    spreadRadius: 0.5,
                   ),
                 ],
               ),
@@ -583,7 +604,7 @@ class _TslControlPageState extends State<TslControlPage>
                     width: 42,
                     height: 42,
                     decoration: BoxDecoration(
-                      color: _toastOk
+                      color: ok
                           ? const Color(0xFFE9F6EC)
                           : const Color(0xFFEFF1F5),
                       shape: BoxShape.circle,
@@ -594,10 +615,11 @@ class _TslControlPageState extends State<TslControlPage>
                         height: 22,
                         child: CustomPaint(
                           painter: _TickPainter(
-                            progress: _toastTick.value,
-                            color: _toastOk
+                            progress: tick,
+                            color: ok
                                 ? const Color(0xFF1FA34A)
                                 : const Color(0xFF5B6370),
+                            warn: !ok,
                           ),
                         ),
                       ),
@@ -606,19 +628,25 @@ class _TslControlPageState extends State<TslControlPage>
                   const SizedBox(height: 10),
                   Text(
                     _toastMsg,
+                    textAlign: TextAlign.center,
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                      height: 1.2,
                       color: Color(0xFF14171D),
                     ),
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 6),
                   Text(
                     _toastTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        fontSize: 12.5, color: Color(0xFF868C97)),
+                      fontSize: 12.5,
+                      letterSpacing: 0.2,
+                      color: Color(0xFF868C97),
+                    ),
                   ),
                   const SizedBox(height: 10),
                   ClipRRect(
@@ -628,7 +656,9 @@ class _TslControlPageState extends State<TslControlPage>
                       child: Stack(
                         children: [
                           Container(color: const Color(0xFFEDEFF3)),
+                          // 与 HTML 的 transform-origin:left 一致：从左往右退去
                           FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
                             widthFactor: (1 - _toastBar.value).clamp(0.0, 1.0),
                             child: Container(color: const Color(0xFFC9CFDA)),
                           ),
@@ -646,33 +676,52 @@ class _TslControlPageState extends State<TslControlPage>
   }
 }
 
-/// 勾选描线
+/// 勾 / 叉描线：路径坐标按 24×24 viewBox 的比例还原 HTML 里的两条 SVG
 class _TickPainter extends CustomPainter {
-  _TickPainter({required this.progress, required this.color});
+  _TickPainter({
+    required this.progress,
+    required this.color,
+    required this.warn,
+  });
 
   final double progress;
   final Color color;
+  final bool warn;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final p = Path()
-      ..moveTo(size.width * 0.20, size.height * 0.54)
-      ..lineTo(size.width * 0.42, size.height * 0.75)
-      ..lineTo(size.width * 0.80, size.height * 0.28);
+    final w = size.width;
+    final h = size.height;
+    final path = Path();
+    if (warn) {
+      // M7 7l10 10M17 7 7 17
+      path
+        ..moveTo(w * 7 / 24, h * 7 / 24)
+        ..lineTo(w * 17 / 24, h * 17 / 24)
+        ..moveTo(w * 17 / 24, h * 7 / 24)
+        ..lineTo(w * 7 / 24, h * 17 / 24);
+    } else {
+      // M4.8 12.6 9.6 17.4 19.2 7.4
+      path
+        ..moveTo(w * 4.8 / 24, h * 12.6 / 24)
+        ..lineTo(w * 9.6 / 24, h * 17.4 / 24)
+        ..lineTo(w * 19.2 / 24, h * 7.4 / 24);
+    }
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.12
+      // HTML stroke-width 2.6 于 24 画布 → 22 尺寸下为 2.6/24*22
+      ..strokeWidth = 2.6 / 24 * w
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
-    for (final m in p.computeMetrics()) {
+    for (final m in path.computeMetrics()) {
       canvas.drawPath(m.extractPath(0, m.length * progress), paint);
     }
   }
 
   @override
   bool shouldRepaint(covariant _TickPainter old) =>
-      old.progress != progress || old.color != color;
+      old.progress != progress || old.color != color || old.warn != warn;
 }
 
 /// 描边按钮：按下时缩到 0.94，底色从中心向两侧铺开再退去（不留状态）
