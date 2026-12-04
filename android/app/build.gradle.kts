@@ -33,7 +33,7 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         // 安装后显示的应用名（flutter build 时按 flavor 覆盖）
-        resValue("string", "app_name", "tsl模块")
+        resValue("string", "app_name", "Tsl模块")
     }
 
     buildTypes {

@@ -237,6 +237,8 @@ class _DebugPageState extends State<DebugPage>
             children: [
               Expanded(
                 child: TextField(
+                  enableSuggestions: false,
+                  autocorrect: false,
                   controller: _idCtrl,
                   decoration: const InputDecoration(
                     isDense: true,
@@ -288,6 +290,8 @@ class _DebugPageState extends State<DebugPage>
             children: [
               Expanded(
                 child: TextField(
+                  enableSuggestions: false,
+                  autocorrect: false,
                   controller: _sendCtrl,
                   maxLines: 1,
                   decoration: const InputDecoration(
@@ -316,6 +320,8 @@ class _DebugPageState extends State<DebugPage>
       padding: const EdgeInsets.all(16),
       children: [
         TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: _rawCtrl,
           maxLines: 3,
           decoration: const InputDecoration(

@@ -338,6 +338,8 @@ class _BackupPageState extends State<BackupPage> {
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             TextField(
+              enableSuggestions: false,
+              autocorrect: false,
               controller: _noteCtrl,
               maxLength: 200,
               decoration: const InputDecoration(

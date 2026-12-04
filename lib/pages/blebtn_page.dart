@@ -132,6 +132,8 @@ class _BleBtnPageState extends State<BleBtnPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('添加蓝牙按钮'),
         content: TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: ctrl,
           autofocus: true,
           decoration: const InputDecoration(hintText: '按钮名称（可选）'),
@@ -177,7 +179,7 @@ class _BleBtnPageState extends State<BleBtnPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('修改按钮名称'),
-        content: TextField(controller: ctrl, autofocus: true),
+        content: TextField(controller: ctrl, autofocus: true, enableSuggestions: false, autocorrect: false),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(

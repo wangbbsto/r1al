@@ -13,13 +13,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../app.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/ota.dart';
-import '../core/proto/forceboot.dart';
 import '../core/proto/ota_server.dart';
 import '../core/theme.dart';
 import '../core/flavor.dart';
 import 'debug_page.dart';
 import 'battery_page.dart';
-import 'module_switch_page.dart';
 import 'rgb_page.dart';
 import 'backup_page.dart';
 import 'scene_page.dart';
@@ -139,13 +137,13 @@ class _MorePageState extends State<MorePage> {
         final map = jsonDecode(raw) as Map<String, dynamic>;
         final e = map[uid];
         if (e is Map<String, dynamic>) {
-          final v = e[isFw ? 'fw' : 'bt'];
+          final v = e['fw'];
           if (v is num && v > 0) return _versionText(v.toInt());
         }
       }
     } catch (_) {}
     // 内置已知版本兜底（该模块实测，个人离线工具场景）
-    return _versionText(isFw ? 0x4106 : 0x1000); // 主控 V4.1.6 / BOOT V1.0.0
+    return _versionText(0x4106); // 主控 V4.1.6
   }
 
   /// 官方 0xA0 配置帧 VIN 解析（对齐 app.js dispatchPacket）：
@@ -354,7 +352,7 @@ class _MorePageState extends State<MorePage> {
             crossAxisSpacing: 10,
             childAspectRatio: 1.0,
             children: [
-              _entry('固件刷写', '模块升降级与救砖', Icons.system_update_alt,
+              _entry('固件刷写', '官方 OTA / 本地升级', Icons.system_update_alt,
                   [const Color(0xFFA855F7), const Color(0xFF6366F1)], () {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const OtaPage()));
@@ -379,12 +377,6 @@ class _MorePageState extends State<MorePage> {
                   [const Color(0xFFA855F7), const Color(0xFF6366F1)],
                   () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const RgbPage()))),
-              _entry('模块开关', '总开关启用/停用（0xBB）',
-                  Icons.power,
-                  [const Color(0xFFF59E0B), const Color(0xFFF43F5E)],
-                  () => Navigator.push(context,
-                      MaterialPageRoute(
-                          builder: (_) => const ModuleSwitchPage()))),
               _entry('电池状态', 'BMS 总览（0xD0）',
                   Icons.battery_charging_full,
                   [const Color(0xFF0EA5E9), const Color(0xFF22C55E)],
@@ -545,74 +537,26 @@ class _OtaPageState extends State<OtaPage> {
   static const int _kA1Preflight = 0xA1; // 免打扰/SIM 前置（官方 tx(161,…)）
   static const List<int> _dndHw = [3, 5, 6, 7, 8, 19]; // 免打扰硬件组
   static const List<int> _simHw = [4, 10]; // SIM 硬件组
-  static const double _btHoldSec = 5; // 官方长按 5 秒解锁
 
   // 刷写源（本地升级选的文件名，用于版本记录）
   String _fileName = '';
   bool _running = false;
   bool _downloading = false; // 官方 downloading：服务器下载中
-  bool _forceBootActive = false;
   double _progress = 0;
   String _status = '';
   StreamSubscription? _otaSub;
   OtaController? _ctrl;
 
-  // 双板块选择
-
-  // BOOT 长按解锁
-  bool _btUnlocked = false;
-  double _btHoldLeft = 0;
-  Timer? _btHoldTimer;
-
-  // 当前版本（官方 fwVer/btVer）与新版本提示（官方 fwVerNew/btVerNew）
+  // 当前版本（官方 fwVer）与新版本提示（官方 fwVerNew）
   String _fwVer = '--';
-  String _btVer = '--';
   String _fwVerNew = '';
-  String _btVerNew = '';
-
-  // 强制升级模式（官方 forceBootMode）
-  bool _forceBootBusy = false;
-  Timer? _forceBootTimer;
-  /// 原生广播通道自检：null=检测中，true=可用，false=不可用
-  bool? _peripheralReady;
-
-  // 固件读取 dump（官方 dump 状态机）
-  bool _dumpVisible = true; // 固件提取默认展开（本次起不隐藏）
-  String _dumpPhase = 'idle'; // idle/connected/ready/running/done
-  String _dumpStartAddr = '01000';
-  String _dumpEndAddr = '78000';
-  bool _dumpRunning = false;
-  int _dumpReceived = 0;
-  int _dumpTotal = 0;
-  int _dumpPercent = 0;
-  String _dumpCurAddr = '';
-  int _dumpSpeed = 0;
-  final List<String> _dumpLogs = [];
-  Uint8List? _dumpBuf;
-  int _dumpPos = 0;
-  int _dumpStartInt = 0;
-  int _dumpSeq = 0;
-  int _dumpSeqEnd = 0;
-  bool _dumpSessionOpen = false;
-  int _dumpEpoch = 0;
-  Completer<Uint8List>? _dumpWait;
-
-  /// 原生广播通道探针（v1.80）：通道没注册时按钮点下去只会报
-  /// MissingPluginException，这里先把能力状态显示出来。
-  Future<void> _probePeripheral() async {
-    final r = await ForceBoot.probe();
-    if (!mounted) return;
-    setState(() => _peripheralReady = r == true);
-  }
 
   @override
   void initState() {
     super.initState();
-    unawaited(_probePeripheral());
-    // 官方 le()：订阅 [85,83,87,82,69] + 160(0xA0)。这里把 BLE 帧全部转发给状态机，
+    // 官方 le()：订阅 [85,83,87,82,69] + 160(0xA0)。把 BLE 帧全部转发给状态机，
     // 0xA0 由 OtaController.onRx 处理（等待重连时触发 0x53）。
     _otaSub = ble.ble.rxFrames.listen((f) {
-      if (_dumpRunning || _dumpWait != null) _onDumpFrame(f.type, f.data);
       _ctrl?.onRx(f.type, f.data);
     });
     ble.ble.connected.addListener(_onConn);
@@ -625,15 +569,9 @@ class _OtaPageState extends State<OtaPage> {
   void dispose() {
     _otaSub?.cancel();
     ble.ble.connected.removeListener(_onConn);
-    _btHoldTimer?.cancel();
-    _forceBootTimer?.cancel();
-    _dumpEpoch++; // 停止 dump 请求
     // 兜底：若页面被非 PopScope 路径销毁（如系统根导航），中止状态机并恢复 gauge，
     // 避免重试定时器孤儿化持续发帧、gauge 一直暂停。
     if (_running) _ctrl?.abort();
-    if (ForceBoot.isModeActive()) {
-      // 页面销毁时若仍处于强制升级模式，不自动退出（广播继续，用户可在蓝牙页/固件页退出）
-    }
     ble.ble.resumeGauge();
     super.dispose();
   }
@@ -643,22 +581,18 @@ class _OtaPageState extends State<OtaPage> {
     _loadVersions();
   }
 
-  /// 当前版本：帧 byte1=BOOT / byte2=主控（BCD；0x10=官方未知值 → 查 tsl_fwvers）
+  /// 当前版本：帧 byte2=主控（BCD；0x10=官方未知值 → 查 tsl_fwvers）
   void _loadVersions() {
     final cfg = ble.ble.configBytes;
     if (cfg == null || cfg.length < 3) {
       setState(() {
         _fwVer = '--';
-        _btVer = '--';
       });
       return;
     }
     final uid = ble.uid;
-    _loadVersionCached(cfg[2], uid, true).then((v) {
+    _loadVersionCached(cfg[2], uid).then((v) {
       if (mounted) setState(() => _fwVer = v);
-    });
-    _loadVersionCached(cfg[1], uid, false).then((v) {
-      if (mounted) setState(() => _btVer = v);
     });
   }
 
@@ -675,7 +609,7 @@ class _OtaPageState extends State<OtaPage> {
   /// 兜底（该模块实测：主控 4.1.6 / BOOT 1.0.0；BOOT 1.0.0 编码 0x1000 与官方
   /// “未知标志”同值，官方同样无法区分）。
   static Future<String> _loadVersionCached(
-      int frameByte, Uint8List? uid, bool isFw) async {
+      int frameByte, Uint8List? uid) async {
     if (frameByte != 0x10) {
       return _versionText((frameByte << 8) & 0xFFFF);
     }
@@ -691,12 +625,12 @@ class _OtaPageState extends State<OtaPage> {
         final map = jsonDecode(raw) as Map<String, dynamic>;
         final e = map[uidHex];
         if (e is Map<String, dynamic>) {
-          final v = e[isFw ? 'fw' : 'bt'];
+          final v = e['fw'];
           if (v is num && v > 0) return _versionText(v.toInt());
         }
       }
     } catch (_) {}
-    return _versionText(isFw ? 0x4106 : 0x1000); // 主控 V4.1.6 / BOOT V1.0.0
+    return _versionText(0x4106); // 主控 V4.1.6
   }
 
   /// 官方 getinfo 新版本提示（fw_ver_new / bt_ver_new）。离线失败静默。
@@ -719,11 +653,7 @@ class _OtaPageState extends State<OtaPage> {
       }
 
       final fwNew = ver((info['fw_ver_new'] as num?) ?? (info['fwVerNew'] as num?));
-      final btNew = ver((info['bt_ver_new'] as num?) ?? (info['btVerNew'] as num?));
-      setState(() {
-        _fwVerNew = fwNew;
-        _btVerNew = btNew;
-      });
+      setState(() => _fwVerNew = fwNew);
     } catch (_) {
       // 离线/服务器不可达：静默，保持"暂无更新"
     }
@@ -780,11 +710,6 @@ class _OtaPageState extends State<OtaPage> {
     }
     if (_downloading) {
       _toast('固件下载中，请稍候');
-      return false;
-    }
-    if (ForceBoot.isModeActive()) {
-      // 官方：设备正在重启进入升级模式
-      _toast('设备正在重启进入升级模式，请稍候');
       return false;
     }
     if (!ble.ble.isConnected) {
@@ -904,7 +829,7 @@ class _OtaPageState extends State<OtaPage> {
 
   /// 官方 OTA 服务器下载 + 升级（对齐 E65E1B95 + ready()）。
   /// 流程：getinfo（新版本提示）→ 分页下载 → ee() 校验 → 硬件匹配确认 → 刷写。
-  Future<void> _otaServerUpgrade(bool isBoot) async {
+  Future<void> _otaServerUpgrade() async {
     if (!await _guardUpgrade()) return;
     if (!mounted) return;
     final uid = ble.uid;
@@ -913,8 +838,8 @@ class _OtaPageState extends State<OtaPage> {
         .sublist(0, 12)
         .map((x) => x.toRadixString(16).padLeft(2, '0'))
         .join();
-    final isApp = isBoot ? 0 : 1;
-    final kind = isBoot ? 'BOOT 引导固件' : '运行固件';
+    const isApp = 1; // 1=运行固件（BOOT 升级入口已移除）
+    const kind = '运行固件';
     // 官方 downloadAll 确认弹窗
     final ok = await showDialog<bool>(
       context: context,
@@ -950,13 +875,7 @@ class _OtaPageState extends State<OtaPage> {
         }
 
         final fwNew = ver(info['fw_ver_new'] ?? info['fwVerNew']);
-        final btNew = ver(info['bt_ver_new'] ?? info['btVerNew']);
-        if (mounted) {
-          setState(() {
-            _fwVerNew = fwNew;
-            _btVerNew = btNew;
-          });
-        }
+        if (mounted) setState(() => _fwVerNew = fwNew);
       }
       // 分页下载 + ee() 校验（OtaServer.fetchFirmware 内完成）
       if (!mounted) return;
@@ -974,9 +893,9 @@ class _OtaPageState extends State<OtaPage> {
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _fileName = '官方OTA-${isBoot ? 'BOOT' : 'MAIN'}';
+        _fileName = '官方OTA-MAIN';
       });
-      await _otaWith(bin, isBoot: isBoot);
+      await _otaWith(bin, isBoot: false);
     } on OtaServerException catch (e) {
       if (mounted) {
         setState(() => _downloading = false);
@@ -990,98 +909,6 @@ class _OtaPageState extends State<OtaPage> {
     }
   }
 
-  /// 强制升级模式（救砖）：手机模拟 FFKJ-BOOT 外设广播（官方 B0813077）。
-  /// 确认 → 断开连接 → 原生外设广播（62B5）→ 5 秒后自动退出并跳蓝牙页。
-  Future<void> _forceBoot() async {
-    if (_running || _downloading) {
-      _toast('固件升级中，请勿操作');
-      return;
-    }
-    if (ForceBoot.isModeActive()) {
-      // 退出（官方 v()）
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('退出强制升级模式'),
-          content: const Text('确定退出强制升级模式吗?\r\n'
-              '退出后将恢复蓝牙\r\n请重新搜索连接设备'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消')),
-            FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('退出')),
-          ],
-        ),
-      );
-      if (ok != true || !mounted) return;
-      await ForceBoot.exit();
-      if (mounted) _toast('已退出强制升级模式');
-      return;
-    }
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('强制升级模式'),
-        content: const Text('强制升级模式将模拟 FFKJ-BOOT 广播\r\n'
-            '设备检测到后强制重启进入升级模式\r\n\r\n'
-            '确定进入吗?'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('确定')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    setState(() => _forceBootBusy = true);
-    try {
-      // 官方 start()：先断开已连接设备，再切外设广播
-      if (ble.ble.isConnected) {
-        await ble.ble.disconnect();
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      }
-      if (!mounted) return;
-      final started = await ForceBoot.start();
-      if (!mounted) return;
-      if (!started) {
-        _toast('开启强制升级模式失败');
-        return;
-      }
-      _log('强制升级模式已开启（FFKJ-BOOT 广播中）\n'
-          '模块检测到后将强制重启进入升级模式\n'
-          '5 秒后自动退出广播并返回蓝牙页');
-      _forceBootTimer?.cancel();
-      _forceBootTimer = Timer(const Duration(seconds: 5), () async {
-        // 官方 forceBootMode done 后 exit + 跳蓝牙页
-        await ForceBoot.exit();
-        if (!mounted) return;
-        rootTab.value = 1; // 蓝牙页
-        Navigator.of(context).popUntil((r) => r.isFirst);
-      });
-    } on PlatformException catch (e) {
-      if (mounted) _toast(_mapForceBootError(e.code));
-    } on MissingPluginException catch (_) {
-      _toast('当前安装包不含外设广播实现，请安装最新版本');
-    } catch (e) {
-      if (mounted) _toast('开启强制升级模式失败：$e');
-    } finally {
-      if (mounted) setState(() => _forceBootBusy = false);
-    }
-  }
-
-  static String _mapForceBootError(String code) => switch (code) {
-        'peripheral' => '当前系统不支持外设广播模式',
-        'not_available' => '请先开启手机蓝牙',
-        'location' => '请在系统设置中允许本应用使用蓝牙与定位',
-        'advertise' => '请在系统设置里允许「附近的设备」权限（广播）',
-        'already' => '蓝牙适配器未就绪，请稍后重试',
-        _ => '开启强制升级模式失败（$code）',
-      };
 
   /// 官方 confirmFirmware(ne)：固件 TSL\d vs 硬件 hw_ver。
   /// 允许 r===i 或（TSL6 固件 + TSL7 硬件）视为匹配；其余不匹配给警告弹窗。
@@ -1181,7 +1008,6 @@ class _OtaPageState extends State<OtaPage> {
       _running = true;
       _progress = 0;
       _status = '开始刷写…';
-      _forceBootActive = false;
     });
     _ctrl = OtaController(
       builder: builder,
@@ -1192,10 +1018,7 @@ class _OtaPageState extends State<OtaPage> {
       onProgress: (p) {
         if (mounted) setState(() => _progress = p);
       },
-      onAwaitReconnect: () {
-        setState(() => _forceBootActive = true);
-        _waitReconnect();
-      },
+      onAwaitReconnect: _waitReconnect,
       // 官方 K()：刷 BOOT 同样先发 0x55(isApp=0) 探测——响应 [1] 直接写页；
       // 响应 [0] → 状态机报"模块处于升级模式，只能升级运行固件"。不跳过 prepare。
       // 官方 z()：每 5 页存断点进度（tsl_ota_session）
@@ -1215,18 +1038,8 @@ class _OtaPageState extends State<OtaPage> {
         if (!mounted) return;
         setState(() {
           _running = false;
-          _forceBootActive = false;
           _status = ok ? '刷写成功' : '刷写失败';
         });
-        // 官方 onOtaState：done 且 forceBootMode → exit + 提示 + 跳蓝牙页
-        if (ok && ForceBoot.isModeActive()) {
-          await ForceBoot.exit();
-          if (!mounted) return;
-          _toast('升级完成，已退出强制升级模式');
-          rootTab.value = 1;
-          Navigator.of(context).popUntil((r) => r.isFirst);
-          return;
-        }
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -1430,283 +1243,14 @@ class _OtaPageState extends State<OtaPage> {
       ));
   }
 
-  // ===== 固件读取 dump（对齐官方 dumpOpenSession/dumpReadPage/dumpLoop） =====
-
-  List<int> _dumpUid() {
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) return const [];
-    return uid.sublist(0, 14).toList();
-  }
-
-  void _onDumpFrame(int type, Uint8List data) {
-    final w = _dumpWait;
-    if (w == null || w.isCompleted) return;
-    if (type == 0x53) {
-      if (data.isNotEmpty && data[0] == 0) {
-        w.complete(data);
-      } else {
-        w.completeError(Exception('0x53 应答异常'));
-      }
-    } else if (type == 0x52) {
-      w.complete(data);
-    }
-  }
-
-  /// 官方 dumpRequest：3s 超时，重试 ≤6；epoch 变化即停止
-  Future<Uint8List> _dumpRequest(List<int> payload, int op) async {
-    final epoch = _dumpEpoch;
-    for (var r = 0; r < 6; r++) {
-      final w = Completer<Uint8List>();
-      _dumpWait = w;
-      unawaited(ble.ble.send(op, Uint8List.fromList(payload)).catchError((_) {}));
-      try {
-        final res = await w.future.timeout(const Duration(milliseconds: 3000));
-        _dumpWait = null;
-        return res;
-      } on TimeoutException {
-        _dumpWait = null;
-        if (epoch != _dumpEpoch) throw Exception('已停止');
-      } on Exception {
-        _dumpWait = null;
-        if (epoch != _dumpEpoch) throw Exception('已停止');
-        rethrow;
-      }
-    }
-    throw Exception('第 $_dumpSeq 页多次失败');
-  }
-
-  /// 0x53 打开读回通道（[0]+UID，只置标志不擦除不复位）
-  Future<void> _dumpOpenSession() async {
-    final uid = _dumpUid();
-    if (uid.isEmpty) throw Exception('无设备 UID，请重连设备');
-    final r = await _dumpRequest([0, ...uid], 0x53);
-    if (r.isEmpty || r[0] != 0) throw Exception('0x53 应答异常');
-    _dumpSessionOpen = true;
-  }
-
-  /// 0x52 读页（[seqHi,seqLo]+UID，回 1026B 校验 seq，数据 1024B）
-  Future<Uint8List> _dumpReadPage(int seq) async {
-    final uid = _dumpUid();
-    if (uid.isEmpty) throw Exception('无设备 UID，请重连设备');
-    final r = await _dumpRequest([(seq >> 8) & 0xFF, seq & 0xFF, ...uid], 0x52);
-    if (r.length != 1026 || r[0] != ((seq >> 8) & 0xFF) || r[1] != (seq & 0xFF)) {
-      throw Exception('0x52 页头/长度不符');
-    }
-    return Uint8List.sublistView(r, 2, 1026);
-  }
-
-  /// 自检：物理 0x8000 首字节 === 0x6F（seq=28）
-  Future<bool> _dumpSelfCheck() async {
-    final e = await _dumpReadPage(28);
-    if (e[0] != 0x6F) {
-      _dumpLog('警告：物理 0x8000 首字节=0x${e[0].toRadixString(16)}（非 0x6F；读取结果请自行甄别）');
-      return false;
-    }
-    _dumpLog('通道自检通过：物理 0x8000 首字节=0x6F（原厂固件，可读区间 0x1000 起）');
-    return true;
-  }
-
-  static const int _dumpPageBytes = 1024; // 官方 _=1024
-  static const int _dumpBase = 0x1000; // 官方 b=4096
-  static const int _dumpMax = 0x78000; // 官方 491520
-
-  void _dumpLog(String m) {
-    if (!mounted) return;
-    setState(() => _dumpLogs.add(m));
-  }
-
-  void _dumpSetRange(String s, String e) {
-    _dumpPos = 0;
-    _dumpBuf = null;
-    if (mounted) {
-      setState(() {
-        _dumpStartAddr = s;
-        _dumpEndAddr = e;
-        _dumpReceived = 0;
-        _dumpTotal = 0;
-        _dumpPercent = 0;
-        _dumpCurAddr = '';
-        _dumpSpeed = 0;
-        _dumpRunning = false;
-        _dumpPhase = 'connected';
-      });
-    }
-    _dumpLog('已选区间 0x${int.parse(s, radix: 16).toRadixString(16)}~0x${int.parse(e, radix: 16).toRadixString(16)}');
-  }
-
-  Future<void> _dumpStart() async {
-    if (_running || _downloading) {
-      _toast('固件升级中，请勿操作');
-      return;
-    }
-    if (ForceBoot.isModeActive()) {
-      _toast('设备正在重启进入升级模式，请稍候');
-      return;
-    }
-    if (!ble.ble.isConnected) {
-      _toast('请先连接设备');
-      return;
-    }
-    if (_dumpRunning) return;
-    final a = int.tryParse(_dumpStartAddr.replaceFirst(RegExp(r'^0x'), ''), radix: 16);
-    final r = int.tryParse(_dumpEndAddr.replaceFirst(RegExp(r'^0x'), ''), radix: 16);
-    if (a == null || r == null || r <= a) {
-      _toast('地址区间无效（16 进制）');
-      return;
-    }
-    if (a < _dumpBase || r > _dumpMax) {
-      _toast('原厂固件可读区间 0x1000~0x78000（前 4KB 引导页读不到）');
-      return;
-    }
-    if ((a - _dumpBase) % _dumpPageBytes != 0 || (r - a) % _dumpPageBytes != 0) {
-      _toast('需按 0x400 对齐的 1KB 整页');
-      return;
-    }
-    final resume = _dumpBuf != null && _dumpStartInt == a && _dumpTotal == r - a &&
-        _dumpPos > 0 && _dumpPos < _dumpTotal && _dumpSessionOpen;
-    if (!resume) {
-      _dumpStartInt = a;
-      _dumpTotal = r - a;
-      _dumpPos = 0;
-      _dumpBuf = Uint8List(_dumpTotal);
-      _dumpSeq = (a - _dumpBase) ~/ _dumpPageBytes;
-      _dumpSeqEnd = _dumpSeq + _dumpTotal ~/ _dumpPageBytes;
-      _dumpLog('区间 0x${a.toRadixString(16)}~0x${r.toRadixString(16)}，共 ${_dumpTotal ~/ _dumpPageBytes} 页 / $_dumpTotal 字节');
-    } else {
-      _dumpLog('继续读取，断点 seq=$_dumpSeq（物理 0x${(_dumpBase + _dumpSeq * _dumpPageBytes).toRadixString(16)}）');
-    }
-    if (!mounted) return;
-    setState(() {
-      _dumpRunning = true;
-      _dumpReceived = _dumpPos;
-      _dumpTotal = _dumpTotal;
-      _dumpPercent = (_dumpPos * 100 / (_dumpTotal == 0 ? 1 : _dumpTotal)).floor();
-      _dumpPhase = 'running';
-    });
-    try {
-      if (!resume) {
-        await _dumpOpenSession();
-        _dumpLog('打开原厂读回通道（0x53，只置标志不擦除不复位）...');
-      }
-      await _dumpSelfCheck();
-      _dumpLoop();
-    } catch (e) {
-      if (!mounted) return;
-      final msg = e.toString();
-      if (msg.contains('已停止') || msg.contains('未连接') || msg.contains('无设备')) {
-        _dumpLog(msg);
-      } else {
-        _dumpLog('读取失败: $msg');
-        setState(() {
-          _dumpRunning = false;
-          _dumpPhase = _dumpSessionOpen ? 'ready' : 'connected';
-        });
-      }
-    }
-  }
-
-  void _dumpLoop() {
-    if (!_dumpRunning || !mounted) return;
-    if (_dumpSeq >= _dumpSeqEnd) {
-      _dumpFinish();
-      return;
-    }
-    final e = _dumpSeq;
-    _dumpReadPage(e).then((page) {
-      if (!mounted || !_dumpRunning) return;
-      _dumpBuf!.setRange(_dumpPos, _dumpPos + page.length, page);
-      _dumpPos += _dumpPageBytes;
-      _dumpSeq++;
-      setState(() {
-        _dumpReceived = _dumpPos;
-        _dumpPercent = (_dumpPos * 100 / (_dumpTotal == 0 ? 1 : _dumpTotal)).floor();
-        _dumpCurAddr = '0x${(_dumpStartInt + _dumpPos).toRadixString(16)}';
-      });
-      _dumpLoop();
-    }).catchError((Object err) {
-      if (!mounted) return;
-      if (err.toString().contains('已停止')) return;
-      _dumpLog('seq=$e 失败: $err，已暂停（可点「继续读取」重试）');
-      setState(() {
-        _dumpRunning = false;
-        _dumpPhase = 'ready';
-      });
-    });
-  }
-
-  void _dumpFinish() {
-    if (!mounted) return;
-    setState(() {
-      _dumpRunning = false;
-      _dumpPhase = 'done';
-      _dumpPercent = 100;
-      _dumpReceived = _dumpTotal;
-      _dumpCurAddr = '0x${(_dumpStartInt + _dumpTotal).toRadixString(16)}';
-    });
-    _dumpLog('读取完成！共 $_dumpTotal 字节，点「保存并导出」生成 BIN');
-  }
-
-  void _dumpPause() {
-    if (!_dumpRunning) return;
-    _dumpEpoch++;
-    setState(() {
-      _dumpRunning = false;
-      _dumpPhase = _dumpSessionOpen ? 'ready' : 'connected';
-    });
-    _dumpLog('已暂停，进度已保留（可点「继续读取」）');
-  }
-
-  /// 官方 dumpGen：hw 8→8、9/19→9、其他 6
-  int _dumpGen() {
-    final hw = ble.ble.configBytes?.isEmpty == false ? ble.ble.configBytes![0] : 0;
-    if (hw == 8) return 8;
-    if (hw == 9 || hw == 19) return 9;
-    return 6;
-  }
-
-  /// 官方 stamp()：时间戳文件名兜底
-  static String _stamp() {
-    final now = DateTime.now();
-    String p(int v) => v.toString().padLeft(2, '0');
-    return '${now.year}${p(now.month)}${p(now.day)}_${p(now.hour)}${p(now.minute)}${p(now.second)}';
-  }
-
-  /// 官方 onDumpExport：保存并导出 BIN
-  Future<void> _dumpExport() async {
-    if (_dumpBuf == null || _dumpPos <= 0) {
-      _toast('还没有数据');
-      return;
-    }
-    final n = _dumpStartInt;
-    final name = 'TSL${_dumpGen()}_rd_${n.toRadixString(16).padLeft(5, '0')}-'
-        '${(n + _dumpPos).toRadixString(16).padLeft(5, '0')}_${_stamp()}.bin';
-    final data = _dumpPos == _dumpBuf!.length ? _dumpBuf! : Uint8List.sublistView(_dumpBuf!, 0, _dumpPos);
-    if (!mounted) return;
-    final path = await FilePicker.platform.saveFile(
-      dialogTitle: '导出固件读取',
-      fileName: name,
-      type: FileType.custom,
-      allowedExtensions: ['bin'],
-      bytes: data,
-    );
-    if (path == null || !mounted) return;
-    try {
-      await File(path).writeAsBytes(data);
-      _dumpLog('已生成文件：$name（${data.length} 字节，基址 0x${n.toRadixString(16)}）');
-    } catch (e) {
-      _dumpLog('写文件失败: $e');
-    }
-  }
-
-  // ===== UI =====
 
   @override
   Widget build(BuildContext context) {
     return PopScope(
       // 刷写进行中禁止返回（防误退导致定时器孤儿、模块写一半中断变砖）
-      canPop: !_running && !_downloading && !_forceBootBusy,
+      canPop: !_running && !_downloading,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && (_running || _downloading || _forceBootBusy)) {
+        if (!didPop && (_running || _downloading)) {
           _toast('升级进行中，请勿离开本页；如需中止请等待失败/超时');
         }
       },
@@ -1719,8 +1263,6 @@ class _OtaPageState extends State<OtaPage> {
             _buildStatusBar(),
             const SizedBox(height: 12),
             _buildMainCard(),
-            const SizedBox(height: 16),
-            _buildBootCard(),
             if (_running || _downloading || _status.isNotEmpty) ...[
               const SizedBox(height: 20),
               LinearProgressIndicator(
@@ -1734,31 +1276,21 @@ class _OtaPageState extends State<OtaPage> {
                 style: const TextStyle(color: Colors.grey, fontSize: 12),
               ),
             ],
-            const SizedBox(height: 16),
-            _buildRescueCard(),
-            if (_dumpVisible) ...[
-              const SizedBox(height: 16),
-              _buildDumpCard(),
-            ],
           ],
         ),
       ),
     );
   }
 
-  /// 官方固件页 TOP 状态条：强制升级模式 / 已连接 / 引导模式 / 未连接 + ID
+  /// 官方固件页 TOP 状态条：已连接 / 未连接 + ID
   Widget _buildStatusBar() {
-    final forceBoot = ForceBoot.isModeActive();
     final connected = ble.ble.isConnected;
     final uid = ble.uid;
     final id = (uid == null || uid.length < 12)
         ? '--'
         : uid.sublist(0, 12).map((x) => x.toRadixString(16).padLeft(2, '0')).join();
-    final (String label, Color color) = forceBoot
-        ? ('强制升级模式', const Color(0xFFDC2626))
-        : connected
-            ? (_forceBootActive ? ('引导模式', Colors.orange) : ('已连接', Colors.green))
-            : ('未连接', Colors.grey);
+    final (String label, Color color) =
+        connected ? ('已连接', Colors.green) : ('未连接', Colors.grey);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
@@ -1810,20 +1342,13 @@ class _OtaPageState extends State<OtaPage> {
               children: [
                 Expanded(
                   child: _ghostBtn('官方OTA', Icons.cloud_download,
-                      () => _otaServerUpgrade(false)),
+                      () => _otaServerUpgrade()),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child:
                       _ghostBtn('本地升级', Icons.folder_open, _localUpgrade),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _ghostBtn('固件读取', Icons.memory,
-                      _dumpVisible
-                          ? () => _toast('固件读取区已在本页下方')
-                          : _toggleDump),
-                ),
               ],
             ),
           ],
@@ -1832,306 +1357,6 @@ class _OtaPageState extends State<OtaPage> {
     );
   }
 
-  void _toggleDump() {
-    setState(() => _dumpVisible = !_dumpVisible);
-    if (_dumpVisible) {
-      _dumpLog('固件读取（实验性）：可读回模块原厂固件生成 BIN 备份');
-      _dumpLog('区间 0x1000~0x78000，需按 0x400 对齐的 1KB 整页');
-    }
-  }
-
-  Widget _buildBootCard() {
-    final verNew = _btVerNew.isNotEmpty ? ' · 新版本 $_btVerNew' : '';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('BOOT升级（慎重）',
-                style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.orange)),
-            const SizedBox(height: 8),
-            // 锁定区：长按 5 秒解锁（官方 btLocked/btHoldLeft）
-            GestureDetector(
-              onLongPressStart: (_) => _btHoldStart(),
-              onLongPressEnd: (_) => _btHoldEnd(),
-              onLongPressMoveUpdate: _btHoldMove,
-              child: Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
-                decoration: BoxDecoration(
-                  color: _btUnlocked
-                      ? Colors.green.withValues(alpha: .12)
-                      : Colors.orange.withValues(alpha: .1),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                      color: _btUnlocked ? Colors.green : Colors.orange),
-                ),
-                child: Column(
-                  children: [
-                    Text(
-                      _btUnlocked ? '已解锁 · 可直接执行 BOOT 升级' : '已锁定 · 长按 5 秒解锁',
-                      style: TextStyle(
-                        color: _btUnlocked ? Colors.green : Colors.orange,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (!_btUnlocked && _btHoldLeft > 0) ...[
-                      const SizedBox(height: 4),
-                      Text('继续按住 ${_btHoldLeft.ceil()}s',
-                          style: const TextStyle(
-                              color: Colors.orange, fontSize: 12)),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text('BOOT 引导固件 · 当前 $_btVer$verNew',
-                style: const TextStyle(color: Colors.grey, fontSize: 12)),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: (_running || _downloading || !_btUnlocked)
-                    ? null
-                    : _localUpgrade,
-                icon: const Icon(Icons.folder_open),
-                label: const Text('选择本地 BOOT 固件刷写'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 刷机救砖区（官方 WXML：硬件准备/软件/注意 + 强制升级模式入口 + 复制闲鱼链接）
-  Widget _buildRescueCard() {
-    final isForceBoot = ForceBoot.isModeActive();
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.healing, color: Colors.redAccent),
-                const SizedBox(width: 8),
-                const Text('刷机救砖',
-                    style: TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.bold)),
-                const Spacer(),
-                Text('强制升级模式',
-                    style: TextStyle(
-                        color: isForceBoot ? Colors.red : Colors.grey,
-                        fontSize: 12,
-                        fontWeight: isForceBoot ? FontWeight.bold : FontWeight.normal)),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: (_running || _downloading || _forceBootBusy)
-                    ? null
-                    : _forceBoot,
-                icon: Icon(isForceBoot ? Icons.stop_circle : Icons.radio_button_checked,
-                    color: isForceBoot ? Colors.redAccent : Colors.orange),
-                label: Text(isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 FFKJ-BOOT 广播）',
-                    style: const TextStyle(fontSize: 13)),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  side: BorderSide(
-                      color: isForceBoot ? Colors.redAccent : Colors.orange),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Icon(
-                  _peripheralReady == null
-                      ? Icons.help_outline
-                      : (_peripheralReady! ? Icons.check_circle : Icons.cancel),
-                  size: 14,
-                  color: _peripheralReady == null
-                      ? Colors.grey
-                      : (_peripheralReady! ? Colors.green : Colors.redAccent),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  _peripheralReady == null
-                      ? '原生广播通道：检测中…'
-                      : (_peripheralReady!
-                          ? '原生广播通道：可用'
-                          : '原生广播通道：不可用（当前安装包未注册，请装最新版）'),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _peripheralReady == null
-                        ? Colors.grey
-                        : (_peripheralReady! ? Colors.green : Colors.redAccent),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Text('硬件准备：CH340/CH343 串口模块 + WCH32V208 目标板\r\n'
-                '软件：WCHISPStudio（烧录） / WCH-LinkUtility（读取）\r\n'
-                '注意：地址 0x40000（40000）处为蓝牙库，勿擦除！',
-                style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5)),
-          ],
-        ),
-      ),
-    );
-  }
-
-
-  /// 固件读取区（dump）：区间预设 + 进度 + 暂停/继续 + 保存导出
-  Widget _buildDumpCard() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('固件读取（实验性）',
-                style:
-                    TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 4),
-            const Text('可读回模块原厂固件生成 BIN 备份\r\n'
-                '区间 0x1000~0x78000，前 4KB 引导页读不到',
-                style: TextStyle(fontSize: 12, color: Colors.grey)),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              children: [
-                _chip('全部', () => _dumpSetRange('01000', '78000')),
-                _chip('APP区', () => _dumpSetRange('08000', '20000')),
-                _chip('蓝牙库', () => _dumpSetRange('40000', '48000')),
-                _chip('引导', () => _dumpSetRange('01000', '08000')),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: TextEditingController(text: _dumpStartAddr),
-                    onChanged: (v) => _dumpStartAddr = v,
-                    decoration: const InputDecoration(
-                        labelText: '起始地址(hex)', isDense: true,
-                        border: OutlineInputBorder()),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: TextEditingController(text: _dumpEndAddr),
-                    onChanged: (v) => _dumpEndAddr = v,
-                    decoration: const InputDecoration(
-                        labelText: '结束地址(hex)', isDense: true,
-                        border: OutlineInputBorder()),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _ghostBtn(
-                      _dumpRunning ? '暂停' : (_dumpPhase == 'done' ? '重新读取' : '开始读取'),
-                      _dumpRunning ? Icons.pause : Icons.play_arrow,
-                      () => _dumpRunning ? _dumpPause() : _dumpStart()),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _ghostBtn('保存并导出', Icons.save_alt, _dumpExport),
-                ),
-              ],
-            ),
-            if (_dumpTotal > 0 || _dumpRunning) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(value: _dumpPercent / 100),
-              const SizedBox(height: 4),
-              Text(
-                '$_dumpPercent% · $_dumpReceived/$_dumpTotal 字节'
-                '${_dumpCurAddr.isEmpty ? '' : ' · 当前 $_dumpCurAddr'}'
-                '${_dumpSpeed > 0 ? ' · ${_dumpSpeed}B/s' : ''}',
-                style: const TextStyle(fontSize: 11, color: Colors.grey),
-              ),
-            ],
-            if (_dumpLogs.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF5F5F5),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  _dumpLogs.join('\n'),
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _chip(String label, VoidCallback onTap) {
-    return ActionChip(
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      onPressed: _dumpRunning ? null : onTap,
-    );
-  }
-
-  void _btHoldStart() {
-    if (_btUnlocked || _running || _downloading) return;
-    _btHoldTimer?.cancel();
-    _btHoldLeft = _btHoldSec;
-    setState(() {});
-    _btHoldTimer = Timer.periodic(const Duration(milliseconds: 200), (t) {
-      if (!mounted) {
-        t.cancel();
-        return;
-      }
-      setState(() => _btHoldLeft -= 0.2);
-      if (_btHoldLeft <= 0) {
-        t.cancel();
-        setState(() {
-          _btUnlocked = true;
-          _btHoldLeft = 0;
-        });
-        _toast('已解锁，可执行 BOOT 升级');
-      }
-    });
-  }
-
-  void _btHoldEnd() {
-    _btHoldTimer?.cancel();
-    // 官方 e0：按住不足 5 秒回弹
-    if (!_btUnlocked && mounted) {
-      setState(() => _btHoldLeft = 0);
-    }
-  }
-
-  void _btHoldMove(LongPressMoveUpdateDetails d) {
-    // 官方 t0：位移 ≥12px 取消解锁
-    if (d.offsetFromOrigin.distance > 12) {
-      _btHoldTimer?.cancel();
-      setState(() => _btHoldLeft = 0);
-    }
-  }
 
   Widget _ghostBtn(String label, IconData icon, VoidCallback onTap) {
     return OutlinedButton.icon(

@@ -315,6 +315,8 @@ class _LockPageState extends State<LockPage> {
               ),
               const SizedBox(height: 16),
               TextField(
+                enableSuggestions: false,
+                autocorrect: false,
                 controller: _pwd,
                 keyboardType: TextInputType.number,
                 maxLength: 8,

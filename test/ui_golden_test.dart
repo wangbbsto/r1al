@@ -21,7 +21,6 @@ import 'package:tsl_module/pages/more_page.dart';
 import 'package:tsl_module/pages/settings_page.dart';
 import 'package:tsl_module/pages/parameter_page.dart';
 import 'package:tsl_module/pages/tpms_page.dart';
-import 'package:tsl_module/pages/module_switch_page.dart';
 import 'package:tsl_module/pages/rgb_page.dart';
 import 'package:tsl_module/pages/blebtn_page.dart';
 import 'package:tsl_module/pages/vehicle_state_page.dart';
@@ -249,17 +248,6 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await expectLater(find.byType(BatteryPage),
         matchesGoldenFile('goldens/11_battery.png'));
-    await _settle(tester);
-  });
-
-  testWidgets('模块开关页（未连接）', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(420, 900));
-    await tester.pumpWidget(_wrap(const ModuleSwitchPage()));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(ModuleSwitchPage),
-        matchesGoldenFile('goldens/13_module_switch.png'));
     await _settle(tester);
   });
 

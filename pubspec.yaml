@@ -1,7 +1,7 @@
 name: tsl_module
 description: tsl模块 - TSL9 模块离线控制（纯 BLE，无网络）
 publish_to: 'none'
-version: 2.0.0+2
+version: 2.0.1+3
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

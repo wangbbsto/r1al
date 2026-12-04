@@ -780,6 +780,8 @@ class _ParameterPageState extends State<ParameterPage> {
           SizedBox(
             width: 96,
             child: TextField(
+              enableSuggestions: false,
+              autocorrect: false,
               keyboardType: TextInputType.number,
               controller: TextEditingController(text: '${_fsd[id] ?? 0}'),
               textAlign: TextAlign.center,

@@ -178,6 +178,8 @@ class _RootPageState extends State<RootPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('蓝牙密码'),
         content: TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: controller,
           keyboardType: TextInputType.text,
           maxLength: 4,

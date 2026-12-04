@@ -176,6 +176,8 @@ class _ScenePageState extends State<ScenePage> {
       builder: (ctx) => AlertDialog(
         title: const Text('重命名场景'),
         content: TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: ctrl,
           decoration: const InputDecoration(hintText: '场景名称', border: OutlineInputBorder()),
         ),

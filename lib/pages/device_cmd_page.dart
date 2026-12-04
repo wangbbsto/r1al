@@ -97,6 +97,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
                 '将先发自检帧，再按 12 种位移自动尝试激活码。'),
             const SizedBox(height: 12),
             TextField(
+              enableSuggestions: false,
+              autocorrect: false,
               controller: ctrl,
               maxLength: 4,
               textCapitalization: TextCapitalization.characters,
@@ -408,6 +410,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('服务器设置'),
         content: TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: ctrl,
           decoration: const InputDecoration(
             hintText: 'www.iffrc.com',

@@ -426,6 +426,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('仪表问候语'),
         content: TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: ctrl,
           maxLines: 4,
           decoration: const InputDecoration(

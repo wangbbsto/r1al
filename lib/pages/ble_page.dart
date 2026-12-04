@@ -5,7 +5,6 @@ import '../core/ui.dart';
 
 import '../app.dart';
 import '../core/ble/ble_service.dart';
-import '../core/proto/forceboot.dart';
 import '../core/theme.dart';
 
 /// 蓝牙页（官方 4.0.2「蓝牙」tab）：扫描 / 连接 / 密码认证 / 断开。
@@ -96,11 +95,6 @@ class _BlePageState extends State<BlePage> {
   }
 
   Future<void> _scan() async {
-    if (ForceBoot.isModeActive()) {
-      // 官方：强制升级模式中拒绝扫描
-      R1Toast.show(context, '强制升级模式中，请先退出该模式再扫描', ok: false);
-      return;
-    }
     setState(() {
       _results = [];
       _scanning = true;
@@ -237,6 +231,8 @@ class _BlePageState extends State<BlePage> {
       builder: (ctx) => AlertDialog(
         title: const Text('请输入蓝牙密码'),
         content: TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: controller,
           autofocus: true,
           maxLength: 4,
@@ -575,6 +571,8 @@ class _BlePageState extends State<BlePage> {
       children: [
         _cachedCard(),
         TextField(
+          enableSuggestions: false,
+          autocorrect: false,
           controller: _nameFilter,
           onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(
