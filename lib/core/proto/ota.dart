@@ -370,6 +370,7 @@ class OtaController {
       _index = -1;
       _readNext(Uint8List(0));
     } else {
+      _retry = 0; // 官方每条指令独立计数，进入 0x45 重新开始
       _send(OpOta.done, builder.buildDone());
     }
   }
@@ -401,12 +402,14 @@ class OtaController {
       // 官方 J() 成功后递归，递归首部先判 index>=len → 直接 Q()（0x45），
       // 不能多发一次 verify(n)。
       if (_index >= pages.length) {
+        _retry = 0;
         _send(OpOta.done, builder.buildDone());
         return;
       }
       _send(OpOta.verify, builder.buildVerify(_index));
       return;
     }
+    _retry = 0;
     _send(OpOta.done, builder.buildDone());
   }
 
