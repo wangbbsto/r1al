@@ -13,7 +13,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../app.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/ota.dart';
-import '../core/proto/ota_server.dart';
 import '../core/theme.dart';
 import '../core/flavor.dart';
 import 'debug_page.dart';
@@ -513,15 +512,12 @@ class _MorePageState extends State<MorePage> {
 
 /// 本地 OTA 刷写页（对齐官方 packageFirmware/pages/firmware/firmware.js）
 ///
-/// - 双板块：运行固件（MAIN）+ BOOT 升级（慎重），内置官方固件清单
-///   （assets/firmware/ 原样内置分包 Bin 目录）。
+/// - 只有一个来源：用户自己上传本地固件（官方服务器 OTA 通道已彻底移除）。
 /// - 刷前守卫（官方 guardUpgrade + checkUpgradePreconditions）：
 ///   升级中/未连接/设备ID缺失拦截；hw∈[3,5,6,7,8,19] 且免打扰开 →
 ///   0xA1[0] 关免打扰；hw∈[4,10] 且 SIM 关 → 0xA1[1] 开 SIM。
-/// - BOOT 刷写需长按卡片 5 秒解锁（官方 btLocked/btHoldLeft）。
-/// - 官方 OTA 走 www.iffrc.com 服务器，离线版无网络权限 → 入口保留仅提示。
 
-/// 固件刷写页（对齐官方最新固件分包 + forceBoot/官方OTA 模块）
+/// 固件刷写页（对齐官方固件分包，仅保留本地升级）
 class OtaPage extends StatefulWidget {
   const OtaPage({super.key});
 
@@ -541,15 +537,13 @@ class _OtaPageState extends State<OtaPage> {
   // 刷写源（本地升级选的文件名，用于版本记录）
   String _fileName = '';
   bool _running = false;
-  bool _downloading = false; // 官方 downloading：服务器下载中
   double _progress = 0;
   String _status = '';
   StreamSubscription? _otaSub;
   OtaController? _ctrl;
 
-  // 当前版本（官方 fwVer）与新版本提示（官方 fwVerNew）
+  // 当前版本（官方 fwVer）
   String _fwVer = '--';
-  String _fwVerNew = '';
 
   @override
   void initState() {
@@ -562,7 +556,6 @@ class _OtaPageState extends State<OtaPage> {
     ble.ble.connected.addListener(_onConn);
     _loadVersions();
     _promptResumeIfAny();
-    _refreshServerInfo();
   }
 
   @override
@@ -633,32 +626,6 @@ class _OtaPageState extends State<OtaPage> {
     return _versionText(0x4106); // 主控 V4.1.6
   }
 
-  /// 官方 getinfo 新版本提示（fw_ver_new / bt_ver_new）。离线失败静默。
-  Future<void> _refreshServerInfo() async {
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) return;
-    final id24 = uid
-        .sublist(0, 12)
-        .map((x) => x.toRadixString(16).padLeft(2, '0'))
-        .join();
-    try {
-      final info = await OtaServer.fetchDeviceInfo(id: id24);
-      if (!mounted) return;
-      String ver(num? v) {
-        final n = v?.toInt() ?? 0;
-        if (n <= 0) return '';
-        final e = (n >> 8) & 0xFF;
-        final t = n & 0xFF;
-        return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
-      }
-
-      final fwNew = ver((info['fw_ver_new'] as num?) ?? (info['fwVerNew'] as num?));
-      setState(() => _fwVerNew = fwNew);
-    } catch (_) {
-      // 离线/服务器不可达：静默，保持"暂无更新"
-    }
-  }
-
   /// 官方 V()：检测上次升级中断（24h 内）弹窗“是否继续升级”
   Future<void> _promptResumeIfAny() async {
     final prefs = await SharedPreferences.getInstance();
@@ -706,10 +673,6 @@ class _OtaPageState extends State<OtaPage> {
   Future<bool> _guardUpgrade() async {
     if (_running) {
       _toast('固件升级中，请勿操作');
-      return false;
-    }
-    if (_downloading) {
-      _toast('固件下载中，请稍候');
       return false;
     }
     if (!ble.ble.isConnected) {
@@ -827,89 +790,6 @@ class _OtaPageState extends State<OtaPage> {
     await _otaWith(bin, isBoot: tag.endsWith('-BOOT'));
   }
 
-  /// 官方 OTA 服务器下载 + 升级（对齐 E65E1B95 + ready()）。
-  /// 流程：getinfo（新版本提示）→ 分页下载 → ee() 校验 → 硬件匹配确认 → 刷写。
-  Future<void> _otaServerUpgrade() async {
-    if (!await _guardUpgrade()) return;
-    if (!mounted) return;
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) return;
-    final id24 = uid
-        .sublist(0, 12)
-        .map((x) => x.toRadixString(16).padLeft(2, '0'))
-        .join();
-    const isApp = 1; // 1=运行固件（BOOT 升级入口已移除）
-    const kind = '运行固件';
-    // 官方 downloadAll 确认弹窗
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('官方 OTA 下载'),
-        content: Text('将从官方服务器（www.iffrc.com）\r\n下载并升级模块的\r\n<$kind>\r\n\r\n'
-            '需要网络连接，请保持 App 在前台运行'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('下载并升级')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    setState(() {
-      _downloading = true;
-      _status = '正在查询服务器信息…';
-    });
-    try {
-      // getinfo：设备信息 + 新版本（官方 refresh 同步 fwVerNew/btVerNew）
-      final info = await OtaServer.fetchDeviceInfo(id: id24);
-      if (mounted && info.isNotEmpty) {
-        String ver(Object? v) {
-          final n = (v is num) ? v.toInt() : 0;
-          if (n <= 0) return '';
-          final e = (n >> 8) & 0xFF;
-          final t = n & 0xFF;
-          return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
-        }
-
-        final fwNew = ver(info['fw_ver_new'] ?? info['fwVerNew']);
-        if (mounted) setState(() => _fwVerNew = fwNew);
-      }
-      // 分页下载 + ee() 校验（OtaServer.fetchFirmware 内完成）
-      if (!mounted) return;
-      setState(() => _status = '正在从官方服务器下载固件…');
-      final bin = await OtaServer.fetchFirmware(
-        id: id24,
-        isapp: isApp,
-        onProgress: (got, total) {
-          if (mounted) {
-            setState(() =>
-                _status = '官方服务器下载 $got/$total 页…');
-          }
-        },
-      );
-      if (!mounted) return;
-      setState(() {
-        _downloading = false;
-        _fileName = '官方OTA-MAIN';
-      });
-      await _otaWith(bin, isBoot: false);
-    } on OtaServerException catch (e) {
-      if (mounted) {
-        setState(() => _downloading = false);
-        _toast('官方 OTA 失败：${e.message}');
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _downloading = false);
-        _toast('官方 OTA 失败：$e');
-      }
-    }
-  }
-
-
   /// 官方 confirmFirmware(ne)：固件 TSL\d vs 硬件 hw_ver。
   /// 允许 r===i 或（TSL6 固件 + TSL7 硬件）视为匹配；其余不匹配给警告弹窗。
   ({bool match, int r, int i})? _hardwareMatch(String tag) {
@@ -976,8 +856,9 @@ class _OtaPageState extends State<OtaPage> {
     }
     final tagBoot = tag.endsWith('-BOOT');
     if (isBoot != tagBoot) {
-      _toast(tagBoot ? '这是 BOOT 引导固件，请用「BOOT升级」板块刷入'
-          : '这是主程序固件，请用「运行固件」板块刷入');
+      _toast(tagBoot
+          ? '这是 BOOT 引导固件，当前版本只支持运行固件刷写'
+          : '这是主程序固件，请用「本地升级」刷入');
       return;
     }
     // 官方 te() 大小限制：A=4096, S=15360（BOOT 4-15KB）；y=20480, T=262144（运行 20-256KB）
@@ -1028,10 +909,6 @@ class _OtaPageState extends State<OtaPage> {
           await _clearSession(await SharedPreferences.getInstance());
           // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本
           await _recordFlashVersion();
-          // 官方 updateok：升级完成上报服务器（尽力而为）
-          if (!_fileName.startsWith('官方OTA')) {
-            unawaited(_notifyUpdateOk(isApp));
-          }
         }
         // 恢复 gauge 保活（刷运行固件时已断开→refs 清零，恢复为空操作）
         ble.ble.resumeGauge();
@@ -1055,21 +932,6 @@ class _OtaPageState extends State<OtaPage> {
       },
     );
     _ctrl!.start(bin);
-  }
-
-  /// 官方 notifyUpdateOk：升级完成上报服务器（fun=updateok）
-  Future<void> _notifyUpdateOk(int isApp) async {
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) return;
-    final id24 = uid
-        .sublist(0, 12)
-        .map((x) => x.toRadixString(16).padLeft(2, '0'))
-        .join();
-    try {
-      await OtaServer.notifyUpdateOk(id: id24, isapp: isApp);
-    } catch (_) {
-      // 上报失败不影响本地结果
-    }
   }
 
   /// 读取固件：.bin 直接读；.br/.zip 解压取 .bin（官方 unpackZipToCache + oe 选 .bin）
@@ -1160,7 +1022,7 @@ class _OtaPageState extends State<OtaPage> {
         _ctrl?.resumeAfterReconnect();
       } else {
         _log('${kOtaAwaitA0TimeoutMs ~/ 1000}s 内未发现模块重新广播，升级中止。\n'
-            '若模块已停在 Boot，可长按解锁后从「BOOT升级」用 1.2.bin 恢复');
+            '请给模块重新上电后再连接重试');
         _ctrl?.abort();
       }
     } catch (e) {
@@ -1248,9 +1110,9 @@ class _OtaPageState extends State<OtaPage> {
   Widget build(BuildContext context) {
     return PopScope(
       // 刷写进行中禁止返回（防误退导致定时器孤儿、模块写一半中断变砖）
-      canPop: !_running && !_downloading,
+      canPop: !_running,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && (_running || _downloading)) {
+        if (!didPop && _running) {
           _toast('升级进行中，请勿离开本页；如需中止请等待失败/超时');
         }
       },
@@ -1263,15 +1125,12 @@ class _OtaPageState extends State<OtaPage> {
             _buildStatusBar(),
             const SizedBox(height: 12),
             _buildMainCard(),
-            if (_running || _downloading || _status.isNotEmpty) ...[
+            if (_running || _status.isNotEmpty) ...[
               const SizedBox(height: 20),
-              LinearProgressIndicator(
-                  value: _downloading ? null : _progress),
+              LinearProgressIndicator(value: _progress),
               const SizedBox(height: 8),
               Text(
-                _downloading
-                    ? _status
-                    : '进度 ${(_progress * 100).toStringAsFixed(0)}%\n$_status',
+                '进度 ${(_progress * 100).toStringAsFixed(0)}%\n$_status',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.grey, fontSize: 12),
               ),
@@ -1318,7 +1177,6 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   Widget _buildMainCard() {
-    final verNew = _fwVerNew.isNotEmpty ? ' · 新版本 $_fwVerNew' : '';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1333,23 +1191,14 @@ class _OtaPageState extends State<OtaPage> {
                     style:
                         TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                 const Spacer(),
-                Text('当前 $_fwVer$verNew',
+                Text('当前 $_fwVer',
                     style: const TextStyle(color: Colors.grey, fontSize: 12)),
               ],
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _ghostBtn('官方OTA', Icons.cloud_download,
-                      () => _otaServerUpgrade()),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child:
-                      _ghostBtn('本地升级', Icons.folder_open, _localUpgrade),
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: _ghostBtn('本地升级', Icons.folder_open, _localUpgrade),
             ),
           ],
         ),
@@ -1357,10 +1206,9 @@ class _OtaPageState extends State<OtaPage> {
     );
   }
 
-
   Widget _ghostBtn(String label, IconData icon, VoidCallback onTap) {
     return OutlinedButton.icon(
-      onPressed: (_running || _downloading) ? null : onTap,
+      onPressed: _running ? null : onTap,
       icon: Icon(icon, size: 18),
       label: Text(label, style: const TextStyle(fontSize: 13)),
       style: OutlinedButton.styleFrom(
