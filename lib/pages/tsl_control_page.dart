@@ -10,9 +10,10 @@ import '../core/ui.dart';
 
 /// Tsl控制（独立 App）
 ///
-/// - 连接设备 → 展开扫描列表 → 选中连上 → 收起
-/// - 连上后由全局密码弹窗拦 4 位模块握手密码（验证成功记住，不再输入）
-/// - 只保留 3 个 D9x 开关，命令写死不可编辑；状态本地持久化
+/// - 启动 / 进入本页自动回连「最近连接过的设备」，连上即自动握手（0xA0 + 0xA8），
+///   不需要用户再点一次；失败静默，留「连接设备」手动入口
+/// - 连接卡展示上次设备与上次连接时间（时间来自本地缓存，不再显示底部状态行）
+/// - 3 个 D9x 开关带图标与副标题，未连接时不可操作；状态仅本地记录
 /// - 连接后不主动发送任何命令
 class TslControlPage extends StatefulWidget {
   const TslControlPage({super.key});
@@ -22,27 +23,59 @@ class TslControlPage extends StatefulWidget {
 }
 
 class _TslControlPageState extends State<TslControlPage> {
-  /// 3 个开关：id / 名称 / 开命令 / 关命令
-  static const _switches = <(String, String, String, String)>[
-    ('tlssc', 'Tlssc', 'D934,01 01 01 00 00 EC', 'D934,00 00 00 00 00 ED'),
-    ('lanebar', '打灯变道', 'D93B,01 01 01 00 00 E3', 'D93B,00 00 00 00 00 E2'),
-    ('eap', 'Eap', 'D93D,01 01 01 00 00 E5', 'D93D,00 00 00 00 00 E4'),
+  /// 3 个开关：id / 名称 / 副标题 / 图标 / 开命令 / 关命令
+  static const _switches = <_Sw>[
+    _Sw(
+      id: 'tlssc',
+      name: '红绿灯感知',
+      sub: '绿灯丝滑起步 Pro',
+      icon: Icons.traffic,
+      onCmd: 'D934,01 01 01 00 00 EC',
+      offCmd: 'D934,00 00 00 00 00 ED',
+    ),
+    _Sw(
+      id: 'lanebar',
+      name: '打灯变道',
+      sub: 'Ap状态下打灯自动变道',
+      icon: Icons.autorenew,
+      onCmd: 'D93B,01 01 01 00 00 E3',
+      offCmd: 'D93B,00 00 00 00 00 E2',
+    ),
+    _Sw(
+      id: 'eap',
+      name: 'Eap',
+      sub: 'EAP 开关',
+      icon: Icons.directions_car,
+      onCmd: 'D93D,01 01 01 00 00 E5',
+      offCmd: 'D93D,00 00 00 00 00 E4',
+    ),
   ];
 
   final Map<String, bool> _state = {};
   bool _expanded = false;
   bool _busy = false;
   bool _scanning = false;
+  Timer? _tick;
 
   @override
   void initState() {
     super.initState();
     _loadState();
+    ble.ble.loadCached();
     ble.ble.connected.addListener(_onConn);
+    // 相对时间每分钟刷新一次，长时间停留也能保持「刚刚 / N 分钟前」准确
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && !ble.ble.isConnected) setState(() {});
+    });
+    // 进入本页静默回连一次（启动时 app.dart 已经触发过，这里兜住「解锁后进入」）
+    Future<void>.delayed(const Duration(milliseconds: 200), () {
+      if (mounted) ble.ble.autoConnect();
+    });
   }
 
   @override
   void dispose() {
+    _tick?.cancel();
     ble.ble.connected.removeListener(_onConn);
     super.dispose();
   }
@@ -59,7 +92,7 @@ class _TslControlPageState extends State<TslControlPage> {
     if (!mounted) return;
     setState(() {
       for (final s in _switches) {
-        _state[s.$1] = p.getBool('ctl_sw_${s.$1}') ?? false;
+        _state[s.id] = p.getBool('ctl_sw_${s.id}') ?? false;
       }
     });
   }
@@ -76,6 +109,8 @@ class _TslControlPageState extends State<TslControlPage> {
 
   // ---------- 连接 ----------
   Future<void> _openScan() async {
+    // 手动操作即接管连接，自动回连不再抢
+    ble.ble.markUserConnect();
     setState(() => _expanded = true);
     if (_scanning) return;
     setState(() => _scanning = true);
@@ -105,6 +140,8 @@ class _TslControlPageState extends State<TslControlPage> {
   }
 
   Future<void> _disconnect() async {
+    // 用户主动断开后不再自动抢连（否则会被立刻连回来）
+    ble.ble.markUserConnect();
     try {
       await ble.ble.disconnect();
     } catch (_) {}
@@ -112,17 +149,16 @@ class _TslControlPageState extends State<TslControlPage> {
   }
 
   // ---------- 开关 ----------
-  Future<void> _toggle(String id, String name, String onCmd, String offCmd,
-      bool target) async {
+  Future<void> _toggle(_Sw s, bool target) async {
     if (!ble.ble.isConnected) {
       _toast('请先连接模块', ok: false);
       return;
     }
     if (_busy) return;
     _busy = true;
-    setState(() => _state[id] = target);
-    await _saveState(id, target);
-    final cmd = target ? onCmd : offCmd;
+    setState(() => _state[s.id] = target);
+    await _saveState(s.id, target);
+    final cmd = target ? s.onCmd : s.offCmd;
     final bytes = _parse(cmd);
     var ok = false;
     if (bytes != null) {
@@ -134,12 +170,13 @@ class _TslControlPageState extends State<TslControlPage> {
     }
     _busy = false;
     if (!mounted) return;
-    _toast(ok ? '$name ${target ? '已开启' : '已关闭'}'
-              : '$name 发送失败，已恢复',
+    _toast(ok
+        ? '${s.name} ${target ? '已开启' : '已关闭'}'
+        : '${s.name} 发送失败，已恢复',
         ok: ok);
     if (!ok) {
-      setState(() => _state[id] = !target);
-      await _saveState(id, !target);
+      setState(() => _state[s.id] = !target);
+      await _saveState(s.id, !target);
     }
   }
 
@@ -170,6 +207,7 @@ class _TslControlPageState extends State<TslControlPage> {
   static const Color _sub = Color(0xFF8E8E93);
   static const Color _ink = Color(0xFF111114);
   static const Color _line = Color(0xFFE5E5EA);
+  static const Color _iconBg = Color(0xFFE8F1FD);
 
   Widget _card({required List<Widget> children, EdgeInsets? pad}) => Container(
         width: double.infinity,
@@ -181,9 +219,36 @@ class _TslControlPageState extends State<TslControlPage> {
         child: Column(children: children),
       );
 
+  /// 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前
+  static String _relTime(int ms) {
+    if (ms <= 0) return '';
+    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    if (d.inSeconds < 60) return '刚刚';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
+    if (d.inHours < 24) return '${d.inHours} 小时前';
+    if (d.inDays == 1) return '昨天';
+    if (d.inDays < 7) return '${d.inDays} 天前';
+    return '${d.inDays ~/ 7} 周前';
+  }
+
   Widget _connCard() {
     final on = ble.ble.isConnected;
     final dev = ble.ble.deviceName.value;
+    final list = BleService.cachedDevices.value;
+    final last = list.isEmpty ? null : list.first;
+    // 未连接：优先显示当前选中的设备名，其次显示上次连过的设备名
+    final name = on
+        ? (dev.isEmpty ? '模块已连接' : dev)
+        : (last == null
+            ? '未连接'
+            : (last.name.isEmpty ? '模块 ${last.tail}' : last.name));
+    final subText = on
+        ? 'TSL 协议已连接'
+        : (last == null
+            ? '等待设备接入'
+            : (last.lastUsedMs > 0
+                ? '上次连接 · ${_relTime(last.lastUsedMs)}'
+                : '上次连接过的设备'));
     return _card(
       pad: const EdgeInsets.fromLTRB(16, 16, 16, 14),
       children: [
@@ -193,11 +258,10 @@ class _TslControlPageState extends State<TslControlPage> {
               width: 52,
               height: 52,
               decoration: BoxDecoration(
-                color: const Color(0xFFE8F1FD),
+                color: _iconBg,
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: Icon(on ? Icons.link : Icons.wifi_tethering,
-                  size: 26, color: const Color(0xFF3C8DE8)),
+              child: const Icon(Icons.link, size: 26, color: Color(0xFF3C8DE8)),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -205,7 +269,7 @@ class _TslControlPageState extends State<TslControlPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    on ? (dev.isEmpty ? '模块已连接' : dev) : '未连接',
+                    name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -225,8 +289,14 @@ class _TslControlPageState extends State<TslControlPage> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(on ? 'TSL 协议已连接' : '等待设备接入',
-                          style: const TextStyle(fontSize: 13, color: _sub)),
+                      Flexible(
+                        child: Text(
+                          subText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, color: _sub),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -241,7 +311,9 @@ class _TslControlPageState extends State<TslControlPage> {
           child: TextButton(
             onPressed: on
                 ? _disconnect
-                : (_expanded ? () => setState(() => _expanded = false) : _openScan),
+                : (_expanded
+                    ? () => setState(() => _expanded = false)
+                    : _openScan),
             style: TextButton.styleFrom(
               backgroundColor: const Color(0xFFDCEBFB),
               foregroundColor: _blue,
@@ -252,8 +324,8 @@ class _TslControlPageState extends State<TslControlPage> {
               on
                   ? '断开连接'
                   : (_expanded ? '收起' : '连接设备'),
-              style: const TextStyle(
-                  fontSize: 15.5, fontWeight: FontWeight.w600),
+              style:
+                  const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -322,23 +394,38 @@ class _TslControlPageState extends State<TslControlPage> {
     );
   }
 
-  Widget _row((String, String, String, String) s) {
-    final (id, name, _, _) = s;
+  Widget _row(_Sw s) {
     final on = ble.ble.isConnected;
+    final value = _state[s.id] ?? false;
+    final color = on ? _ink : _sub;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Row(
         children: [
+          Icon(s.icon, size: 22, color: on ? _blue : const Color(0xFFC7C7CC)),
+          const SizedBox(width: 12),
           Expanded(
-            child: Text(name,
-                style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: on ? _ink : _sub)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(s.name,
+                    style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w600,
+                        color: color)),
+                const SizedBox(height: 3),
+                Text(s.sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12.5,
+                        color: on ? _sub : const Color(0xFFB0B0B5))),
+              ],
+            ),
           ),
           Switch(
-            value: _state[id] ?? false,
-            onChanged: on ? (v) => _toggle(id, name, s.$3, s.$4, v) : null,
+            value: value,
+            onChanged: on ? (v) => _toggle(s, v) : null,
           ),
         ],
       ),
@@ -354,6 +441,7 @@ class _TslControlPageState extends State<TslControlPage> {
           listenable: Listenable.merge([
             ble.ble.connected,
             ble.ble.deviceName,
+            BleService.cachedDevices,
           ]),
           builder: (context, _) => ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -390,9 +478,9 @@ class _TslControlPageState extends State<TslControlPage> {
                     _row(_switches[i]),
                     if (i != _switches.length - 1)
                       const Padding(
-                        padding: EdgeInsets.only(left: 16),
-                        child: Divider(
-                            height: 1, thickness: 1, color: _line),
+                        padding: EdgeInsets.only(left: 50),
+                        child:
+                            Divider(height: 1, thickness: 1, color: _line),
                       ),
                   ],
                 ],
@@ -403,4 +491,23 @@ class _TslControlPageState extends State<TslControlPage> {
       ),
     );
   }
+}
+
+/// 一行开关的静态配置
+class _Sw {
+  final String id;
+  final String name;
+  final String sub;
+  final IconData icon;
+  final String onCmd;
+  final String offCmd;
+
+  const _Sw({
+    required this.id,
+    required this.name,
+    required this.sub,
+    required this.icon,
+    required this.onCmd,
+    required this.offCmd,
+  });
 }

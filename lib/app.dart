@@ -78,6 +78,7 @@ class _RootPageState extends State<RootPage> {
   ];
 
   StreamSubscription<int>? _authSub;
+  Timer? _autoTimer;
   Timer? _vinGuard;
   String _lastGuardVin = '';
 
@@ -111,11 +112,19 @@ class _RootPageState extends State<RootPage> {
     }
     // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
     _authSub = ble.ble.authEvents.listen(_onAuthEvent);
+    // Tsl控制：启动 450ms 后静默回连上次设备（缓存命中的模块连上即自动握手）
+    if (kControl) {
+      _autoTimer = Timer(const Duration(milliseconds: 450), () {
+        ble.ble.loadCached();
+        ble.ble.autoConnect();
+      });
+    }
   }
 
   @override
   void dispose() {
     _vinGuard?.cancel();
+    _autoTimer?.cancel();
     _authSub?.cancel();
     rootTab.removeListener(_onTabChange);
     super.dispose();
