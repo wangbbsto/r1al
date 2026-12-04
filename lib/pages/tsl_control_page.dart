@@ -188,7 +188,8 @@ class _TslControlPageState extends State<TslControlPage>
     var ok = false;
     if (bytes != null) {
       try {
-        await ble.ble.sendDebugCan((bytes[0] << 8) | bytes[1], bytes.sublist(2));
+        await ble.ble
+            .sendDebugCan((bytes[0] << 8) | bytes[1], bytes.sublist(2));
         await ble.ble.closeDebugChannel();
         ok = true;
       } catch (_) {}
@@ -246,7 +247,8 @@ class _TslControlPageState extends State<TslControlPage>
   /// 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前
   static String _relTime(int ms) {
     if (ms <= 0) return '';
-    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    final d =
+        DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
     if (d.inSeconds < 60) return '刚刚';
     if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
     if (d.inHours < 24) return '${d.inHours} 小时前';
@@ -345,9 +347,7 @@ class _TslControlPageState extends State<TslControlPage>
                   borderRadius: BorderRadius.circular(12)),
             ),
             child: Text(
-              on
-                  ? '断开连接'
-                  : (_expanded ? '收起' : '连接设备'),
+              on ? '断开连接' : (_expanded ? '收起' : '连接设备'),
               style:
                   const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
             ),
@@ -496,48 +496,48 @@ class _TslControlPageState extends State<TslControlPage>
               builder: (context, _) => ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 children: [
-              Padding(
-                padding: const EdgeInsets.only(left: 2, bottom: 12),
-                child: Text(kAppName,
-                    style: const TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.w700,
-                        color: _ink)),
-              ),
-              _connCard(),
-              const SizedBox(height: 16),
-              Padding(
-                padding: const EdgeInsets.only(left: 2, bottom: 8),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text('功能开关',
-                          style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              color: _ink)),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 2, bottom: 12),
+                    child: Text(kAppName,
+                        style: const TextStyle(
+                            fontSize: 25,
+                            fontWeight: FontWeight.w700,
+                            color: _ink)),
+                  ),
+                  _connCard(),
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 2, bottom: 8),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text('功能开关',
+                              style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w700,
+                                  color: _ink)),
+                        ),
+                        Text('${_switches.length} 项',
+                            style: const TextStyle(fontSize: 12, color: _sub)),
+                      ],
                     ),
-                    Text('${_switches.length} 项',
-                        style: const TextStyle(fontSize: 12, color: _sub)),
-                  ],
-                ),
-              ),
-              _card(
-                children: [
-                  for (var i = 0; i < _switches.length; i++) ...[
-                    _row(_switches[i]),
-                    if (i != _switches.length - 1)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 50),
-                        child:
-                            Divider(height: 1, thickness: 1, color: _line),
-                      ),
-                  ],
+                  ),
+                  _card(
+                    children: [
+                      for (var i = 0; i < _switches.length; i++) ...[
+                        _row(_switches[i]),
+                        if (i != _switches.length - 1)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 50),
+                            child:
+                                Divider(height: 1, thickness: 1, color: _line),
+                          ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
-            ],
-          ),
-        ),
+            ),
             Positioned.fill(
               child: IgnorePointer(
                 child: Center(child: _cmdToastCard()),
@@ -556,7 +556,8 @@ class _TslControlPageState extends State<TslControlPage>
       builder: (context, _) {
         final v = _toastIn.value;
         if (v == 0) return const SizedBox.shrink();
-        final scale = 0.86 + 0.14 * Curves.easeOutBack.transform(v.clamp(0.0, 1.0));
+        final scale =
+            0.86 + 0.14 * Curves.easeOutBack.transform(v.clamp(0.0, 1.0));
         return Transform.scale(
           scale: scale,
           child: Opacity(
@@ -702,6 +703,7 @@ class _CmdButtonState extends State<_CmdButton>
   static const Color _blueEdge = Color(0x8C0F62D6);
   static const Color _grayEdge = Color(0xFFAEB4C0);
   static const Color _grayInk = Color(0xFF3C4350);
+
   /// 未连接：描边不能太淡，否则在白卡片上看不出按钮轮廓
   static const Color _offEdge = Color(0xFFC4C9D3);
   static const Color _offInk = Color(0xFF8B919D);
@@ -720,13 +722,10 @@ class _CmdButtonState extends State<_CmdButton>
   Widget build(BuildContext context) {
     final primary = widget.primary;
     final enabled = widget.enabled;
-    final edge = !enabled
-        ? _offEdge
-        : (primary ? _blueEdge : _grayEdge);
+    final edge = !enabled ? _offEdge : (primary ? _blueEdge : _grayEdge);
     final ink = !enabled ? _offInk : (primary ? _blue : _grayInk);
-    final washColor = primary
-        ? const Color(0x1F0F62D6)
-        : const Color(0x12000000);
+    final washColor =
+        primary ? const Color(0x1F0F62D6) : const Color(0x12000000);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -750,37 +749,41 @@ class _CmdButtonState extends State<_CmdButton>
             border: Border.all(color: edge, width: 1.4),
           ),
           clipBehavior: Clip.antiAlias,
+          // 注意：这里不能用 Stack(fit: StackFit.expand)。
+          // 按钮在 Row 里拿到的是「宽度无界」约束，expand 会要求无限宽，
+          // debug 直接断言、release 静默不绘制，表现为按钮和标题一起消失。
+          // 改为默认 loose + Positioned.fill 铺底色 + alignment 居中文字。
           child: Stack(
-            fit: StackFit.expand,
+            alignment: Alignment.center,
             children: [
               // 铺开→退去 的底色
-              AnimatedBuilder(
-                animation: _wash,
-                builder: (_, __) {
-                  final t = _wash.value;
-                  if (t == 0 || t == 1) return const SizedBox.shrink();
-                  final sx = t < 0.6 ? (0.25 + 0.75 * (t / 0.6)) : 1.0;
-                  final op = t < 0.6 ? 1.0 : (1 - (t - 0.6) / 0.4);
-                  return Opacity(
-                    opacity: op.clamp(0.0, 1.0),
-                    child: Transform.scale(
-                      scaleX: sx,
-                      child: Container(color: washColor),
-                    ),
-                  );
-                },
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _wash,
+                  builder: (_, __) {
+                    final t = _wash.value;
+                    if (t == 0 || t == 1) return const SizedBox.shrink();
+                    final sx = t < 0.6 ? (0.25 + 0.75 * (t / 0.6)) : 1.0;
+                    final op = t < 0.6 ? 1.0 : (1 - (t - 0.6) / 0.4);
+                    return Opacity(
+                      opacity: op.clamp(0.0, 1.0),
+                      child: Transform.scale(
+                        scaleX: sx,
+                        child: Container(color: washColor),
+                      ),
+                    );
+                  },
+                ),
               ),
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    widget.label,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: ink,
-                      height: 1.1,
-                    ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: ink,
+                    height: 1.1,
                   ),
                 ),
               ),

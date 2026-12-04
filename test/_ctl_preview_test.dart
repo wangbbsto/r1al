@@ -1,0 +1,47 @@
+// 临时：渲染 Tsl控制 首页，检查「标题 + 开启/关闭」是否真的画出来
+// 运行：flutter test --update-goldens test/_ctl_preview_test.dart
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:real_tsl/pages/tsl_control_page.dart';
+
+Future<void> _fonts() async {
+  const dir = '/usr/share/fonts/opentype/noto';
+  final cjk = FontLoader('NotoSansCJK');
+  for (final f in ['NotoSansCJK-Regular.ttc', 'NotoSansCJK-Medium.ttc', 'NotoSansCJK-Bold.ttc']) {
+    cjk.addFont(Future.value(ByteData.sublistView(await File('$dir/$f').readAsBytes())));
+  }
+  await cjk.load();
+  const m = '/home/user/toolchains/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+  final icons = FontLoader('MaterialIcons')
+    ..addFont(Future.value(ByteData.sublistView(await File(m).readAsBytes())));
+  await icons.load();
+}
+
+void main() {
+  setUpAll(() async {
+    HttpOverrides.global = null;
+    await _fonts();
+  });
+
+  testWidgets('ctl page disconnected', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(fontFamily: 'NotoSansCJK', useMaterial3: true),
+      home: const TslControlPage(),
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    await expectLater(
+      find.byType(TslControlPage),
+      matchesGoldenFile('_shots/ctl_disconnected.png'),
+    );
+  });
+}
