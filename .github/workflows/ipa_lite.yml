@@ -18,7 +18,7 @@ jobs:
       - name: Rename app (Tsl模块)
         run: /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Tsl模块" ios/Runner/Info.plist
       - name: Build archive (no codesign)
-        run: flutter build ipa --release --no-codesign --dart-define=R1AL_LITE=true --dart-define=APP_VER=2.0.1
+        run: flutter build ipa --release --no-codesign --dart-define=R1AL_LITE=true --dart-define=APP_VER=2.0.2
       - name: Package unsigned IPA
         run: |
           APP_DIR="build/ios/archive/Runner.xcarchive/Products/Applications"
@@ -26,15 +26,15 @@ jobs:
           cp -R "$APP_DIR/Runner.app" Payload/
           plutil -replace CFBundleIdentifier -string com.tslmodule Payload/Runner.app/Info.plist
           plutil -replace CFBundleDisplayName -string Tsl模块 Payload/Runner.app/Info.plist
-          plutil -replace CFBundleShortVersionString -string 2.0.1 Payload/Runner.app/Info.plist
+          plutil -replace CFBundleShortVersionString -string 2.0.2 Payload/Runner.app/Info.plist
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/Runner.app/Info.plist
-          zip -qr tsl模块_v2.0.1_unsigned.ipa Payload
-          ls -la tsl模块_v2.0.1_unsigned.ipa
+          zip -qr tsl模块_v2.0.2_unsigned.ipa Payload
+          ls -la tsl模块_v2.0.2_unsigned.ipa
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tsl模块-v2.0.1
+          name: tsl模块-v2.0.2
           path: |
-            tsl模块_v2.0.1_unsigned.ipa
+            tsl模块_v2.0.2_unsigned.ipa
             build/ios/archive/
           if-no-files-found: error

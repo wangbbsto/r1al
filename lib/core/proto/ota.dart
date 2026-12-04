@@ -139,6 +139,10 @@ class OtaController {
   /// 每 5 页（官方 m=5）上报断点进度，由上层持久化（tsl_ota_session 语义）。
   final void Function(OtaCheckpoint cp)? onCheckpoint;
 
+  /// 硬件版本 hw_ver（配置帧 byte0）。官方 0x53 响应后若 hw_ver==20 强制
+  /// 关闭读回校验（该硬件不支持 0x52），这里同口径处理。
+  final int? hwVer;
+
   List<OtaPage>? _pages;
   int _index = -1;
   int _retry = 0;
@@ -158,6 +162,7 @@ class OtaController {
     required this.onFinished,
     required this.onAwaitReconnect,
     this.onCheckpoint,
+    this.hwVer,
     bool skipPrepare = false,
   }) : _skipPrepare = skipPrepare;
 
@@ -218,6 +223,11 @@ class OtaController {
         }
         _send(OpOta.verify, builder.buildVerify(_index));
       case OpOta.done:
+        // 官方 Q()：U(l,...,f,g) 与写页同参数，重试上限 10，达上限即失败
+        if (++_retry >= kOtaWriteRetryMax) {
+          _fail('0x45 结束重试 $kOtaWriteRetryMax 次无响应');
+          return;
+        }
         _send(OpOta.done, builder.buildDone());
     }
   }
@@ -280,8 +290,14 @@ class OtaController {
           _fail('开始升级被拒绝 0x53');
           return;
         }
-        // 官方 isRead：响应 2B 且 e[1]==1 → 需 0x52 读回校验（按需）
+        // 官方 isRead：响应 2B 且 e[1]==1 → 需 0x52 读回校验（按需）；
+        // 官方随后强制 hw_ver==20 → isRead=false（该硬件不支持回读），
+        // 以及 isAdmin → false（本 App 恒为 isAdmin=0，无需处理）。
         _verifying = data.length == 2 && data[1] == 1;
+        if (_verifying && hwVer == 20) {
+          _verifying = false;
+          onLog('硬件 hw_ver=20，按官方规则跳过 0x52 回读校验');
+        }
         _index = 0; // 官方 JS：0x53 响应后 index=0 进入写页
         _retry = 0;
         _checkpoint(); // 官方 z(e)：激活即存断点（donePages=0）

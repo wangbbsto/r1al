@@ -13,7 +13,7 @@ const bool kNoPwd = bool.fromEnvironment('R1AL_NOPWD', defaultValue: false);
 const String kAppName = 'Tsl模块';
 
 /// 版本号（不带 v 前缀）：可用 --dart-define=APP_VER=2.0.1 覆盖
-const String kAppVer = String.fromEnvironment('APP_VER', defaultValue: '2.0.1');
+const String kAppVer = String.fromEnvironment('APP_VER', defaultValue: '2.0.2');
 
 /// 带 v 前缀的展示用版本
 const String kAppVerText = 'v$kAppVer';

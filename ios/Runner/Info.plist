@@ -12,6 +12,39 @@
 	<string>tsl模块 需要通过蓝牙连接并控制 TSL9 模块（扫描/连接/读写特征值）。</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>tsl模块 需要通过蓝牙连接并控制 TSL9 模块（扫描/连接/读写特征值）。</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>TSL 固件镜像</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.tslmodule.firmware-bin</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.tslmodule.firmware-bin</string>
+			<key>UTTypeDescription</key>
+			<string>TSL 固件镜像</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>bin</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

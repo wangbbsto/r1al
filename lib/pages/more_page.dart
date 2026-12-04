@@ -751,7 +751,7 @@ class _OtaPageState extends State<OtaPage> {
         title: const Text('本地升级'),
         content: const Text('请选择本地固件文件\r\n\r\n'
             '支持 BIN（固件镜像）/ ZIP（压缩包内为 BIN）\r\n\r\n'
-            '运行固件要求：≥ 20KB\r\nBOOT 引导固件要求：≤ 15KB\r\n'
+            '运行固件要求：≥ 20KB\r\n'
             '选择后将自动验证并升级'),
         actions: [
           TextButton(
@@ -764,15 +764,18 @@ class _OtaPageState extends State<OtaPage> {
       ),
     );
     if (ok != true || !mounted) return;
+    // withData: true —— Android 从「下载/网盘/最近」选文件时 path 常为 null，
+    // 必须同时拿 bytes 兜底，否则后面的路径读取会 Null check 崩溃。
     final res = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['bin', 'br', 'zip'], // 官方支持 .bin/.br/.zip
+      allowedExtensions: const ['bin', 'zip'],
+      withData: true,
     );
     if (res == null || res.files.isEmpty || !mounted) return;
     final f = res.files.first;
     Uint8List bin;
     try {
-      bin = await _readFirmware(f.path!);
+      bin = await _readFirmware(f);
     } catch (e) {
       _toast('文件验证失败：$e');
       return;
@@ -787,7 +790,7 @@ class _OtaPageState extends State<OtaPage> {
       _status = '';
       _progress = 0;
     });
-    await _otaWith(bin, isBoot: tag.endsWith('-BOOT'));
+    await _otaWith(bin);
   }
 
   /// 官方 confirmFirmware(ne)：固件 TSL\d vs 硬件 hw_ver。
@@ -803,8 +806,8 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   /// 官方 update()/flashBuiltin() 确认弹窗文案 + ne() 硬件匹配
-  Future<bool?> _confirmFlash(String tag, bool isBoot) {
-    final kind = isBoot ? 'BOOT引导' : '运行';
+  Future<bool?> _confirmFlash(String tag) {
+    const kind = '运行';
     final hw = _hardwareMatch(tag);
     if (hw != null && !hw.match) {
       // 官方：识别到固件与硬件不匹配 → 警告弹窗（仍允许确认）
@@ -848,30 +851,24 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   /// 核心刷写：tag/大小校验 → 确认弹窗 → OTA 状态机
-  Future<void> _otaWith(Uint8List bin, {required bool isBoot}) async {
+  /// 当前只保留运行固件（BOOT 引导固件刷写通道已移除，识别到即拒绝）。
+  Future<void> _otaWith(Uint8List bin) async {
     final tag = _detectTag(bin);
     if (tag == null) {
       _toast('未识别为 TSL 固件镜像（缺少 TSL 标识）');
       return;
     }
-    final tagBoot = tag.endsWith('-BOOT');
-    if (isBoot != tagBoot) {
-      _toast(tagBoot
-          ? '这是 BOOT 引导固件，当前版本只支持运行固件刷写'
-          : '这是主程序固件，请用「本地升级」刷入');
+    if (tag.endsWith('-BOOT')) {
+      _toast('这是 BOOT 引导固件，当前版本只支持运行固件刷写');
       return;
     }
-    // 官方 te() 大小限制：A=4096, S=15360（BOOT 4-15KB）；y=20480, T=262144（运行 20-256KB）
-    if (isBoot && (bin.length < 4096 || bin.length > 15360)) {
-      _toast('BOOT 固件大小应为 4KB~15KB（当前 ${(bin.length / 1024).toStringAsFixed(1)}KB）');
-      return;
-    }
-    if (!isBoot && (bin.length < 20480 || bin.length > 262144)) {
+    // 官方 te() 运行固件大小限制：y=20480, T=262144（20-256KB）
+    if (bin.length < 20480 || bin.length > 262144) {
       _toast('运行固件大小应为 20KB~256KB（当前 ${(bin.length / 1024).toStringAsFixed(1)}KB）');
       return;
     }
     // 官方 update()/flashBuiltin()：升级前确认（含 ne() 硬件匹配）
-    final confirmed = await _confirmFlash(tag, isBoot);
+    final confirmed = await _confirmFlash(tag);
     if (confirmed != true || !mounted) return;
 
     // 暂停 gauge 保活，避免 0xB0 帧在写页期间插入（尤其刷 BOOT 时 BLE 不断）
@@ -883,7 +880,9 @@ class _OtaPageState extends State<OtaPage> {
       ble.ble.resumeGauge();
       return;
     }
-    final isApp = isBoot ? 0 : 1;
+    const isApp = 1; // 只刷运行固件
+    final cfg = ble.ble.configBytes;
+    final hwVer = (cfg != null && cfg.isNotEmpty) ? cfg[0] : null;
     final builder = OtaBuilder(pageSize: _kPageSize, uid: uid, isApp: isApp);
     setState(() {
       _running = true;
@@ -904,6 +903,7 @@ class _OtaPageState extends State<OtaPage> {
       // 响应 [0] → 状态机报"模块处于升级模式，只能升级运行固件"。不跳过 prepare。
       // 官方 z()：每 5 页存断点进度（tsl_ota_session）
       onCheckpoint: (cp) => _saveCheckpoint(cp),
+      hwVer: hwVer,
       onFinished: (ok, msg) async {
         if (ok) {
           await _clearSession(await SharedPreferences.getInstance());
@@ -934,18 +934,28 @@ class _OtaPageState extends State<OtaPage> {
     _ctrl!.start(bin);
   }
 
-  /// 读取固件：.bin 直接读；.br/.zip 解压取 .bin（官方 unpackZipToCache + oe 选 .bin）
-  Future<Uint8List> _readFirmware(String path) async {
-    final lower = path.toLowerCase();
-    if (lower.endsWith('.bin')) {
-      final f = await File(path).readAsBytes();
-      return f;
+  /// 读取固件：.bin 直接读；.zip 解压取 .bin（官方 unpackZipToCache + oe 选 .bin）
+  ///
+  /// 双端取数顺序：先 bytes（pickFiles(withData:true) 已带回），
+  /// 再退回 path 读文件——Android 的 content:// 选择结果可能只有 bytes，
+  /// iOS 的文档选择器一般给沙盒内临时路径，两条路都覆盖。
+  Future<Uint8List> _readFirmware(PlatformFile f) async {
+    final name = f.name.toLowerCase();
+    Uint8List raw;
+    final cached = f.bytes;
+    if (cached != null && cached.isNotEmpty) {
+      raw = cached;
+    } else if (f.path != null && f.path!.isNotEmpty) {
+      raw = await File(f.path!).readAsBytes();
+    } else {
+      throw Exception('无法读取所选文件，请重新选择');
     }
-    if (lower.endsWith('.br') || lower.endsWith('.zip')) {
-      final raw = await File(path).readAsBytes();
-      return _unpackBin(raw, path.split('/').last);
+    if (name.endsWith('.bin')) return raw;
+    if (name.endsWith('.zip')) return _unpackBin(raw, f.name);
+    if (name.endsWith('.br')) {
+      throw Exception('不支持 .br 格式，请选择 .bin 或包含 .bin 的 .zip');
     }
-    throw Exception('不支持的文件类型');
+    throw Exception('不支持的文件类型，请选择 .bin 或 .zip');
   }
 
   static Uint8List _unpackBin(List<int> raw, String name) {
