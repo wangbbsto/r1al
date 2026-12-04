@@ -22,7 +22,8 @@ class TslControlPage extends StatefulWidget {
   State<TslControlPage> createState() => _TslControlPageState();
 }
 
-class _TslControlPageState extends State<TslControlPage> {
+class _TslControlPageState extends State<TslControlPage>
+    with TickerProviderStateMixin {
   /// 3 个开关：id / 名称 / 副标题 / 图标 / 开命令 / 关命令
   static const _switches = <_Sw>[
     _Sw(
@@ -53,16 +54,26 @@ class _TslControlPageState extends State<TslControlPage> {
     ),
   ];
 
-  final Map<String, bool> _state = {};
   bool _expanded = false;
   bool _busy = false;
   bool _scanning = false;
   Timer? _tick;
 
+  // 居中提示（方案 C）：卡片回弹 + 勾选描线 + 进度条
+  late final AnimationController _toastIn = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 400));
+  late final AnimationController _toastBar = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1550));
+  late final AnimationController _toastTick = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 420));
+  Timer? _toastTimer;
+  String _toastMsg = '';
+  String _toastTitle = '';
+  bool _toastOk = true;
+
   @override
   void initState() {
     super.initState();
-    _loadState();
     ble.ble.loadCached();
     ble.ble.connected.addListener(_onConn);
     // 相对时间每分钟刷新一次，长时间停留也能保持「刚刚 / N 分钟前」准确
@@ -78,6 +89,10 @@ class _TslControlPageState extends State<TslControlPage> {
   @override
   void dispose() {
     _tick?.cancel();
+    _toastTimer?.cancel();
+    _toastIn.dispose();
+    _toastBar.dispose();
+    _toastTick.dispose();
     ble.ble.connected.removeListener(_onConn);
     super.dispose();
   }
@@ -89,16 +104,6 @@ class _TslControlPageState extends State<TslControlPage> {
     });
   }
 
-  Future<void> _loadState() async {
-    final p = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      for (final s in _switches) {
-        _state[s.id] = p.getBool('ctl_sw_${s.id}') ?? false;
-      }
-    });
-  }
-
   Future<void> _saveState(String id, bool v) async {
     final p = await SharedPreferences.getInstance();
     await p.setBool('ctl_sw_$id', v);
@@ -107,6 +112,23 @@ class _TslControlPageState extends State<TslControlPage> {
   void _toast(String msg, {bool ok = true}) {
     if (!mounted) return;
     R1Toast.show(context, msg, ok: ok);
+  }
+
+  /// 命令类操作的居中提示：显示「已开启 / 已关闭」+ 功能主标题
+  void _cmdToast(String msg, String title, {bool ok = true}) {
+    if (!mounted) return;
+    setState(() {
+      _toastMsg = msg;
+      _toastTitle = title;
+      _toastOk = ok;
+    });
+    _toastIn.forward(from: 0);
+    _toastTick.forward(from: 0);
+    _toastBar.forward(from: 0);
+    _toastTimer?.cancel();
+    _toastTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) _toastIn.reverse();
+    });
   }
 
   // ---------- 连接 ----------
@@ -144,13 +166,17 @@ class _TslControlPageState extends State<TslControlPage> {
   Future<void> _disconnect() async {
     // 用户主动断开后不再自动抢连（否则会被立刻连回来）
     ble.ble.markUserConnect();
+    final name = ble.ble.deviceName.value;
     try {
       await ble.ble.disconnect();
     } catch (_) {}
-    if (mounted) _toast('已断开连接');
+    _cmdToast('已断开连接', name.isEmpty ? 'TSL9' : name, ok: false);
   }
 
   // ---------- 开关 ----------
+  /// 双按钮：点「开启」发 onCmd，点「关闭」发 offCmd。
+  /// 按钮自身不表示状态；本地仍记录最后一次动作（ctl_sw_<id>），
+  /// 方便后续接入设备状态回读时做校准。
   Future<void> _toggle(_Sw s, bool target) async {
     if (!ble.ble.isConnected) {
       _toast('请先连接模块', ok: false);
@@ -158,10 +184,7 @@ class _TslControlPageState extends State<TslControlPage> {
     }
     if (_busy) return;
     _busy = true;
-    setState(() => _state[s.id] = target);
-    await _saveState(s.id, target);
-    final cmd = target ? s.onCmd : s.offCmd;
-    final bytes = _parse(cmd);
+    final bytes = _parse(target ? s.onCmd : s.offCmd);
     var ok = false;
     if (bytes != null) {
       try {
@@ -172,13 +195,12 @@ class _TslControlPageState extends State<TslControlPage> {
     }
     _busy = false;
     if (!mounted) return;
-    _toast(ok
-        ? '${s.name} ${target ? '已开启' : '已关闭'}'
-        : '${s.name} 发送失败，已恢复',
-        ok: ok);
-    if (!ok) {
-      setState(() => _state[s.id] = !target);
-      await _saveState(s.id, !target);
+    if (ok) {
+      await _saveState(s.id, target);
+      if (!mounted) return;
+      _cmdToast(target ? '已开启' : '已关闭', s.name, ok: target);
+    } else {
+      _toast('${s.name} 发送失败', ok: false);
     }
   }
 
@@ -396,38 +418,65 @@ class _TslControlPageState extends State<TslControlPage> {
     );
   }
 
+  /// 一行：图标 + 标题 + 开启/关闭双按钮，副标题在按钮下方独占整行
   Widget _row(_Sw s) {
     final on = ble.ble.isConnected;
-    final value = _state[s.id] ?? false;
-    final color = on ? _ink : _sub;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(s.icon, size: 22, color: on ? _blue : const Color(0xFFC7C7CC)),
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Icon(s.icon,
+                size: 22, color: on ? _blue : const Color(0xFFC7C7CC)),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(s.name,
-                    style: TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w600,
-                        color: color)),
-                const SizedBox(height: 3),
-                Text(s.sub,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 12.5,
-                        color: on ? _sub : const Color(0xFFB0B0B5))),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        s.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w600,
+                          color: on ? _ink : _sub,
+                        ),
+                      ),
+                    ),
+                    _CmdButton(
+                      label: '开启',
+                      primary: true,
+                      enabled: on,
+                      onTap: () => _toggle(s, true),
+                    ),
+                    const SizedBox(width: 7),
+                    _CmdButton(
+                      label: '关闭',
+                      primary: false,
+                      enabled: on,
+                      onTap: () => _toggle(s, false),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  s.sub,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: on ? _sub : const Color(0xFFB0B0B5),
+                  ),
+                ),
               ],
             ),
-          ),
-          Switch(
-            value: value,
-            onChanged: on ? (v) => _toggle(s, v) : null,
           ),
         ],
       ),
@@ -439,15 +488,17 @@ class _TslControlPageState extends State<TslControlPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: SafeArea(
-        child: ListenableBuilder(
-          listenable: Listenable.merge([
-            ble.ble.connected,
-            ble.ble.deviceName,
-            BleService.cachedDevices,
-          ]),
-          builder: (context, _) => ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            children: [
+        child: Stack(
+          children: [
+            ListenableBuilder(
+              listenable: Listenable.merge([
+                ble.ble.connected,
+                ble.ble.deviceName,
+                BleService.cachedDevices,
+              ]),
+              builder: (context, _) => ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                children: [
               Padding(
                 padding: const EdgeInsets.only(left: 2, bottom: 12),
                 child: Text(kAppName,
@@ -486,6 +537,252 @@ class _TslControlPageState extends State<TslControlPage> {
                       ),
                   ],
                 ],
+              ),
+            ],
+          ),
+        ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Center(child: _cmdToastCard()),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 居中提示卡：回弹缩放 + 勾选描线 + 底部进度条
+  Widget _cmdToastCard() {
+    return AnimatedBuilder(
+      animation: Listenable.merge([_toastIn, _toastBar, _toastTick]),
+      builder: (context, _) {
+        final v = _toastIn.value;
+        if (v == 0) return const SizedBox.shrink();
+        final scale = 0.86 + 0.14 * Curves.easeOutBack.transform(v.clamp(0.0, 1.0));
+        return Transform.scale(
+          scale: scale,
+          child: Opacity(
+            opacity: v.clamp(0.0, 1.0),
+            child: Container(
+              width: 168,
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x330C101A),
+                    blurRadius: 26,
+                    offset: Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: _toastOk
+                          ? const Color(0xFFE9F6EC)
+                          : const Color(0xFFEFF1F5),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Center(
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CustomPaint(
+                          painter: _TickPainter(
+                            progress: _toastTick.value,
+                            color: _toastOk
+                                ? const Color(0xFF1FA34A)
+                                : const Color(0xFF5B6370),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    _toastMsg,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF14171D),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    _toastTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 12.5, color: Color(0xFF868C97)),
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: SizedBox(
+                      height: 2,
+                      child: Stack(
+                        children: [
+                          Container(color: const Color(0xFFEDEFF3)),
+                          FractionallySizedBox(
+                            widthFactor: (1 - _toastBar.value).clamp(0.0, 1.0),
+                            child: Container(color: const Color(0xFFC9CFDA)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 勾选描线
+class _TickPainter extends CustomPainter {
+  _TickPainter({required this.progress, required this.color});
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Path()
+      ..moveTo(size.width * 0.20, size.height * 0.54)
+      ..lineTo(size.width * 0.42, size.height * 0.75)
+      ..lineTo(size.width * 0.80, size.height * 0.28);
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.12
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (final m in p.computeMetrics()) {
+      canvas.drawPath(m.extractPath(0, m.length * progress), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TickPainter old) =>
+      old.progress != progress || old.color != color;
+}
+
+/// 描边按钮：按下时缩到 0.94，底色从中心向两侧铺开再退去（不留状态）
+class _CmdButton extends StatefulWidget {
+  const _CmdButton({
+    required this.label,
+    required this.primary,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool primary;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  State<_CmdButton> createState() => _CmdButtonState();
+}
+
+class _CmdButtonState extends State<_CmdButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _wash = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 460));
+  bool _down = false;
+
+  static const Color _blue = Color(0xFF0F62D6);
+  static const Color _blueEdge = Color(0x8C0F62D6);
+  static const Color _grayEdge = Color(0xFFAEB4C0);
+  static const Color _grayInk = Color(0xFF3C4350);
+  static const Color _offEdge = Color(0xFFD8D8DD);
+  static const Color _offInk = Color(0xFFB8BCC4);
+
+  @override
+  void dispose() {
+    _wash.dispose();
+    super.dispose();
+  }
+
+  void _press() => setState(() => _down = true);
+  void _release() => setState(() => _down = false);
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = widget.primary;
+    final enabled = widget.enabled;
+    final edge = !enabled
+        ? _offEdge
+        : (primary ? _blueEdge : _grayEdge);
+    final ink = !enabled ? _offInk : (primary ? _blue : _grayInk);
+    final washColor = primary
+        ? const Color(0x1F0F62D6)
+        : const Color(0x12000000);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _press(),
+      onTapUp: (_) {
+        _release();
+        _wash.forward(from: 0);
+      },
+      onTapCancel: _release,
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.94 : 1,
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutBack,
+        child: Container(
+          height: 34,
+          constraints: const BoxConstraints(minWidth: 54),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: edge, width: 1.4),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 铺开→退去 的底色
+              AnimatedBuilder(
+                animation: _wash,
+                builder: (_, __) {
+                  final t = _wash.value;
+                  if (t == 0 || t == 1) return const SizedBox.shrink();
+                  final sx = t < 0.6 ? (0.25 + 0.75 * (t / 0.6)) : 1.0;
+                  final op = t < 0.6 ? 1.0 : (1 - (t - 0.6) / 0.4);
+                  return Opacity(
+                    opacity: op.clamp(0.0, 1.0),
+                    child: Transform.scale(
+                      scaleX: sx,
+                      child: Container(color: washColor),
+                    ),
+                  );
+                },
+              ),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    widget.label,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
