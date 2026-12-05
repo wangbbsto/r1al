@@ -75,4 +75,16 @@ void main() {
     // 3s 超时应重发一次 0x53；若 gauge 帧误清计时器则不会重发
     expect(sent.where((e) => e.type == 0x53).length, startCount + 1);
   }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('0x55 回 [1] 后链路断开 → 不判失败，等重连再发 0x53', () async {
+    c.start(Uint8List(1024 * 2));
+    c.onRx(0x55, Uint8List.fromList([1]));
+    expect(awaitReconnect, 1);
+    c.resumeAfterReconnect();
+    // 模拟 Boot 切换中写失败（未连接）
+    c.onSendError(Exception('not connected'));
+    expect(finishedOk, isNull, reason: 'Boot 窗口内断链不能判升级失败');
+    await Future<void>.delayed(const Duration(milliseconds: 1700));
+    expect(awaitReconnect, 2, reason: '应重新进入等待重连');
+  });
 }

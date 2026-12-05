@@ -589,6 +589,8 @@ class _OtaPageState extends State<OtaPage> {
   String _btVer = '--';
   String _fwVerNew = '';
   String _btVerNew = '';
+  int _hwCached = 0; // 模块 0xA0 帧 byte0 未上报硬件号时的兜底（刷写成功后按固件型号记录）
+  String? _pendingTag; // 本次刷写识别到的固件型号（TSLx[-BOOT]）
 
   // 强制升级模式（官方 forceBootMode）
   bool _forceBootBusy = false;
@@ -688,6 +690,11 @@ class _OtaPageState extends State<OtaPage> {
 
   /// 当前版本：帧 byte1=BOOT / byte2=主控（BCD；0x10=官方未知值 → 查 tsl_fwvers）
   void _loadVersions() {
+    SharedPreferences.getInstance()
+        .then((p) => p.getInt('tsl_hw_ver'))
+        .then((v) {
+      if (mounted && v != null && v > 0) setState(() => _hwCached = v);
+    });
     final cfg = ble.ble.configBytes;
     if (cfg == null || cfg.length < 3) {
       setState(() {
@@ -1236,13 +1243,25 @@ class _OtaPageState extends State<OtaPage> {
   /// 官方 confirmFirmware(ne)：固件 TSL\d vs 硬件 hw_ver。
   /// 允许 r===i 或（TSL6 固件 + TSL7 硬件）视为匹配；其余不匹配给警告弹窗。
   ({bool match, int r, int i})? _hardwareMatch(String tag) {
-    final cfg = ble.ble.configBytes;
-    if (cfg == null || cfg.isEmpty) return null;
-    final hw = cfg[0];
     final m = RegExp(r'TSL(\d)').firstMatch(tag);
     if (m == null) return null;
     final r = int.parse(m.group(1)!);
+    // 模块在 0xA0 帧 byte0 上报硬件号；实测部分固件该字节为 0（未上报），
+    // 此时退回本机记录（刷写成功后按固件型号写入），仍未知则不做匹配判断——
+    // 绝不能把「未知」当成 TSL_0 去报不匹配。
+    final cfg = ble.ble.configBytes;
+    final raw = (cfg != null && cfg.isNotEmpty) ? cfg[0] : 0;
+    final hw = raw > 0 ? raw : _hwCached;
+    if (hw <= 0) return null;
     return (match: r == hw || (r == 6 && hw == 7), r: r, i: hw);
+  }
+
+  /// 固件型号 → 硬件号（官方映射：TSL9=19，其余同数字）
+  static int _hwFromTag(String tag) {
+    final m = RegExp(r'TSL(\d)').firstMatch(tag);
+    if (m == null) return 0;
+    final d = int.parse(m.group(1)!);
+    return d == 9 ? 19 : d;
   }
 
   /// 官方 update()/flashBuiltin() 确认弹窗文案 + ne() 硬件匹配
@@ -1297,6 +1316,7 @@ class _OtaPageState extends State<OtaPage> {
       _toast('未识别为 TSL 固件镜像（缺少 TSL 标识）');
       return;
     }
+    _pendingTag = tag;
     final tagBoot = tag.endsWith('-BOOT');
     if (isBoot != tagBoot) {
       _toast(tagBoot ? '这是 BOOT 引导固件，请用「BOOT升级」板块刷入'
@@ -1569,6 +1589,15 @@ class _OtaPageState extends State<OtaPage> {
       }
       map[uidHex] = e;
       await prefs.setString('tsl_fwvers', jsonEncode(map));
+      // 记录硬件型号：下次 0xA0 未上报 hw 时用它做固件/硬件匹配
+      final tag = _pendingTag;
+      if (tag != null) {
+        final hw = _hwFromTag(tag);
+        if (hw > 0) {
+          await prefs.setInt('tsl_hw_ver', hw);
+          _hwCached = hw;
+        }
+      }
     } catch (_) {}
   }
 

@@ -162,6 +162,7 @@ class OtaController {
   bool _awaitingBootInfo = false; // 已重连，等 Boot 的 0xA0
   bool _postReboot = false; // 本次 0x53 是重启后发的
   bool _prepareDone = false; // 0x55 已应答，忽略重复帧
+  bool _bootWindow = false; // 0x55 已确认、0x53 还没被接受：这段时间断链属正常
   int _startReject = 0;
   final bool _skipPrepare; // Boot 恢复：直接 0x53
   Timer? _retryTimer; // 帧等待响应超时重发（官方 3000ms）
@@ -193,12 +194,14 @@ class OtaController {
     _postReboot = false;
     _prepareDone = false;
     _startReject = 0;
+    _bootWindow = false;
     onLog('OTA 开始：${_pages!.length} 页 × ${builder.pageSize}B，'
         '固件 ${bin.length}B，校验页序列…');
     if (_skipPrepare) {
       // Boot 恢复：模块已在 Boot 模式，直接从 0x53 开始
       onLog('Boot 模式：跳过 0x55 准备，直接 0x53 开始');
       _postReboot = true;
+      _bootWindow = true;
       _send(OpOta.start, builder.buildStart());
       return;
     }
@@ -221,9 +224,22 @@ class OtaController {
   void onSendError(Object error) {
     if (!_ing) return;
     final s = error.toString().toLowerCase();
-    if (s.contains('not connected') ||
+    final isLinkDown = s.contains('not connected') ||
         s.contains('disconnect') ||
-        s.contains('10006')) {
+        s.contains('10006') ||
+        s.contains('未连接');
+    if (isLinkDown) {
+      // 0x55 已确认、0x53 还没被接受：模块正在切 Boot，断链是预期行为，
+      // 不能直接判失败——回到「等重连 + 等 0xA0」窗口继续。
+      if (_bootWindow) {
+        onLog('Boot 切换期间链路断开，等待重连后继续 0x53…');
+        _retryTimer?.cancel();
+        _bootTimer?.cancel();
+        _awaitingReconnect = true;
+        _awaitingBootInfo = false;
+        onAwaitReconnect();
+        return;
+      }
       _fail('蓝牙已断开');
       return;
     }
@@ -359,6 +375,7 @@ class OtaController {
           // 官方：空响应也按「重启中」处理（undefined != 0 → is_start=1）
           _awaitingReconnect = true;
           _postReboot = true;
+          _bootWindow = true;
           onLog(t == 1
               ? '固件已确认准备：模块将重启进入 Boot，等待重连或 0xA0…'
               : '0x55 响应异常（${_hex(data)}），按重启处理，等待 0xA0…');
@@ -393,6 +410,7 @@ class OtaController {
           _fail('开始升级被拒绝 0x53');
           return;
         }
+        _bootWindow = false;
         onLog('0x53 已接受${data.length > 1 ? '（读回校验=${data[1]}）' : ''}');
         // 官方 isRead：响应 2B 且 e[1]==1 → 需 0x52 读回校验；
         // 官方随后强制 hw_ver==20 → isRead=false（该硬件不支持回读）。
@@ -519,6 +537,7 @@ class OtaController {
 
   void _fail(String msg) {
     _ing = false;
+    _bootWindow = false;
     _retryTimer?.cancel();
     _bootTimer?.cancel();
     _rejectTimer?.cancel();
