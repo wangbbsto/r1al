@@ -53,7 +53,22 @@ class R1Toast {
     _lastAt = now;
     // 字体必须取自调用方（页面）上下文：entry 建在 root Overlay 上，
     // 那一层的 Theme 不一定带 fontFamily，取到 null 会回退成方块/黄下划线。
-    final base = DefaultTextStyle.of(context).style;
+    //
+    // 但调用方的样式也可能是「根部 errorTextStyle」（MaterialApp 在 Navigator
+    // 之上注入的那套：monospace + 黄色双下划线），页面 State 的 context 就在
+    // 它下面。只要调用方样式里 decoration 为空，就会把这套黄线继承进卡片，
+    // 表现为文字下方一道黄色双线。这里统一洗掉，并且不让 mono 字体漏进来。
+    var base = DefaultTextStyle.of(context).style;
+    if (base.fontFamily == 'monospace') {
+      base = base.copyWith(
+        fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+      );
+    }
+    base = base.copyWith(
+      decoration: TextDecoration.none,
+      decorationColor: Colors.transparent,
+      decorationStyle: TextDecorationStyle.solid,
+    );
     hide();
 
     final entry = OverlayEntry(
@@ -260,6 +275,8 @@ class _ToastHostState extends State<_ToastHost>
                       letterSpacing: 0.3,
                       fontWeight: FontWeight.w600,
                       color: titleC,
+                      // 防止根部 errorTextStyle 的黄色双下划线透上来
+                      decoration: TextDecoration.none,
                     ),
                   ),
                   if (widget.subtitle != null &&
@@ -275,6 +292,7 @@ class _ToastHostState extends State<_ToastHost>
                         height: 1.45,
                         letterSpacing: 0.2,
                         color: subC,
+                        decoration: TextDecoration.none,
                       ),
                     ),
                   ],
