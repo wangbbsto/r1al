@@ -1326,6 +1326,8 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     final isApp = isBoot ? 0 : 1;
+    final cfg = ble.ble.configBytes;
+    final hwVer = (cfg != null && cfg.isNotEmpty) ? cfg[0] : null;
     final builder = OtaBuilder(pageSize: _kPageSize, uid: uid, isApp: isApp);
     setState(() {
       _running = true;
@@ -1336,7 +1338,10 @@ class _OtaPageState extends State<OtaPage> {
     _ctrl = OtaController(
       builder: builder,
       onSend: (type, data) {
-        ble.ble.send(type, data);
+        // 写失败不能静默吞掉：交给状态机决定重发/中止
+        unawaited(ble.ble.send(type, data).catchError((Object e) {
+          _ctrl?.onSendError(e);
+        }));
       },
       onLog: (m) => _log(m),
       onProgress: (p) {
@@ -1350,6 +1355,7 @@ class _OtaPageState extends State<OtaPage> {
       // 响应 [0] → 状态机报"模块处于升级模式，只能升级运行固件"。不跳过 prepare。
       // 官方 z()：每 5 页存断点进度（tsl_ota_session）
       onCheckpoint: (cp) => _saveCheckpoint(cp),
+      hwVer: hwVer,
       onFinished: (ok, msg) async {
         if (ok) {
           await _clearSession(await SharedPreferences.getInstance());

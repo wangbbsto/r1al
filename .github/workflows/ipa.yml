@@ -16,18 +16,18 @@ jobs:
       - name: Flutter pub get
         run: flutter pub get
       - name: Build archive (no codesign)
-        run: flutter build ipa --release --no-codesign --dart-define=APP_VER=1.82
+        run: flutter build ipa --release --no-codesign --dart-define=APP_VER=1.83
       - name: Package unsigned IPA
         run: |
           APP_DIR="build/ios/archive/Runner.xcarchive/Products/Applications"
           mkdir -p Payload
           cp -R "$APP_DIR/Runner.app" Payload/
-          plutil -replace CFBundleShortVersionString -string 1.82 Payload/Runner.app/Info.plist
-          zip -qr R1al_v1.82_unsigned.ipa Payload
-          ls -la R1al_v1.82_unsigned.ipa
+          plutil -replace CFBundleShortVersionString -string 1.83 Payload/Runner.app/Info.plist
+          zip -qr R1al_v1.83_unsigned.ipa Payload
+          ls -la R1al_v1.83_unsigned.ipa
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: R1al-v1.82-ipa
-          path: R1al_v1.82_unsigned.ipa
+          name: R1al-v1.83-ipa
+          path: R1al_v1.83_unsigned.ipa
           if-no-files-found: error

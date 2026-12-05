@@ -40,7 +40,7 @@ class _Harness {
 }
 
 void main() {
-  test('运行固件完整成功流程（0x55→0xA0→0x53→0x57×N→0x45）', () {
+  test('运行固件完整成功流程（0x55→0xA0→0x53→0x57×N→0x45）', () async {
     final h = _Harness(isApp: 1);
     h.ctrl.start(_Harness._bin);
     expect(h.sent.last.$1, OpOta.prepare); // 先 0x55
@@ -50,8 +50,10 @@ void main() {
     expect(h.awaitReconnect, isTrue);
     expect(h.sent.last.$1, OpOta.prepare); // 等待期间不发新帧
 
-    // 重连后收到 0xA0 → 发 0x53
+    // 重连后收到 0xA0：按官方先缓 300ms 让 Boot 收尾，不立刻发 0x53
     h.ctrl.onRx(0xA0, Uint8List(0));
+    expect(h.sent.last.$1, OpOta.prepare);
+    await Future<void>.delayed(const Duration(milliseconds: 450));
     expect(h.sent.last.$1, OpOta.start);
 
     // 0x53 回 [isApp]，不校验
