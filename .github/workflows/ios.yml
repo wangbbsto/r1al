@@ -25,17 +25,31 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build iOS IPA (unsigned, for TrollStore)
-        # --no-codesign：不签名直接出 ipa，TrollStore 可侧载
-        # 如需正式签名（上架/TestFlight），去掉 --no-codesign 并配置签名环境
+      - name: Build iOS archive (unsigned)
+        # --no-codesign 只会产出 Runner.xcarchive，Flutter 会「skipping IPA」，
+        # 所以下面自己从 archive 里取 Runner.app 拼 unsigned ipa。
         run: flutter build ipa --release --no-codesign
 
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/ios/archive/Runner.xcarchive/Products/Applications -maxdepth 1 -name 'Runner.app' -type d | head -1)
+          echo "app=$APP"
+          test -n "$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry R1al-unsigned.ipa Payload
+          ls -la R1al-unsigned.ipa
+          unzip -l R1al-unsigned.ipa | head -20
+
       - name: Verify artifact
-        run: ls -la build/ios/ipa/
+        run: |
+          test -s R1al-unsigned.ipa
+          unzip -l R1al-unsigned.ipa | grep -q 'Payload/Runner.app/Info.plist'
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: R1al-ios-ipa
-          path: build/ios/ipa/*.ipa
+          path: R1al-unsigned.ipa
           if-no-files-found: error
