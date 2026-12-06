@@ -15,8 +15,13 @@ import UIKit
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     // 强制升级模式（救砖）：手机作外设广播 62B5 + TSL-BOOT。
     // 与安卓不同，iOS 的 LocalNameKey 只作用于这一次广播，不改系统蓝牙名。
-    let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PeripheralBridge")
-    PeripheralBridge.register(with: registrar)
+    // registrar(forPlugin:) 在新版 Flutter 里是可选返回；旧版是非可选。
+    // 用 if let 解包既能在新 API 下编译，也不会在旧 API 下多一条警告。
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PeripheralBridge") {
+      PeripheralBridge.register(with: registrar)
+    } else {
+      NSLog("PeripheralBridge: registrar 不可用，救砖广播通道未注册")
+    }
   }
 }
 
