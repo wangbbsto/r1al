@@ -38,8 +38,12 @@ class R1Toast {
     String message, {
     bool ok = false,
     String? subtitle,
-    Duration duration = const Duration(milliseconds: 1600),
+    /// 失败类提示给 1500ms，成功类 1000ms（官方 1200ms，界面更利落）
+    bool err = false,
+    Duration? duration,
   }) {
+    final d = duration ??
+        Duration(milliseconds: err ? 1500 : 1000);
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
     // 同内容防抖：2s 内重复触发同一提示直接忽略，
@@ -77,7 +81,7 @@ class R1Toast {
         subtitle: subtitle,
         ok: ok,
         baseStyle: base,
-        dwell: duration,
+        dwell: d,
         onDismissed: () {
           final e = _entry;
           if (e != null && e.mounted) e.remove();

@@ -145,8 +145,9 @@ class _MorePageState extends State<MorePage> {
         }
       }
     } catch (_) {}
-    // 设备没上报、本地也没记录 → 不编造版本号（官方离线同样拿不到，只能显示「未上报」）。
-    // 历史上这里硬编码 0x4106 / 0x1000，导致无论刷了什么版本，界面永远是 V4.1.6 / V1.0.0。
+    // BOOT 1.0.0 的编码 0x1000 与官方“未知”标志同值，只能固定显示 V1.0.0；
+    // 主控未知不编造，保持「未上报」。
+    if (!isFw) return 'V1.0.0';
     return '未上报';
   }
 
@@ -375,7 +376,7 @@ class _MorePageState extends State<MorePage> {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const DebugPage()));
               }),
-              _entry('重启模块', '发送 0xA5 重启', Icons.power_settings_new,
+              _entry('重启模块', '重启 TSL 模块', Icons.power_settings_new,
                   [const Color(0xFF22D3EE), const Color(0xFF0EA5E9)],
                   _reboot),
               _entry('氛围灯', 'RGB 指令配置（0xB9）',
@@ -383,13 +384,13 @@ class _MorePageState extends State<MorePage> {
                   [const Color(0xFFA855F7), const Color(0xFF6366F1)],
                   () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const RgbPage()))),
-              _entry('模块开关', '总开关启用/停用（0xBB）',
+              _entry('模块开关', '总开关',
                   Icons.power,
                   [const Color(0xFFF59E0B), const Color(0xFFF43F5E)],
                   () => Navigator.push(context,
                       MaterialPageRoute(
                           builder: (_) => const ModuleSwitchPage()))),
-              _entry('电池状态', 'BMS 总览（0xD0）',
+              _entry('电池状态', 'BMS 总览',
                   Icons.battery_charging_full,
                   [const Color(0xFF0EA5E9), const Color(0xFF22C55E)],
                   () => Navigator.push(context,
@@ -880,7 +881,8 @@ class _OtaPageState extends State<OtaPage> {
         }
       }
     } catch (_) {}
-    // 设备没上报、本地也没记录 → 不编造版本号，显示「未上报」（同 _MorePageState）
+    // BOOT 1.0.0 编码 0x1000 与官方“未知”同值 → 固定 V1.0.0；主控保持「未上报」
+    if (!isFw) return 'V1.0.0';
     return '未上报';
   }
 
@@ -1039,7 +1041,8 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   /// 刷入内置固件（isMain=true 运行固件 / false BOOT 引导）
-  Future<void> _flashBuiltin(bool isMain, {int? moduleIdx}) async {
+  Future<void> _flashBuiltin(bool isMain,
+      {int? moduleIdx, int? fwIndex}) async {
     if (!await _guardUpgrade()) return;
     if (!mounted) return;
     if (_builtinModules.isEmpty) {
@@ -1049,9 +1052,10 @@ class _OtaPageState extends State<OtaPage> {
     final idx = _clampIdx(moduleIdx ?? (isMain ? _mainModuleIdx : _btModuleIdx),
         _builtinModules.length);
     final mod = _builtinModules[idx];
+    final pick = fwIndex ?? (isMain ? _mainFwIdx : _btFwIdx);
     final file = isMain
-        ? (mod.fw.isEmpty ? null : mod.fw[moduleIdx == null ? _clampIdx(_mainFwIdx, mod.fw.length) : 0])
-        : (mod.bt.isEmpty ? null : mod.bt[moduleIdx == null ? _clampIdx(_btFwIdx, mod.bt.length) : 0]);
+        ? (mod.fw.isEmpty ? null : mod.fw[_clampIdx(pick, mod.fw.length)])
+        : (mod.bt.isEmpty ? null : mod.bt[_clampIdx(pick, mod.bt.length)]);
     if (file == null) {
       _toast('该模块文件夹内没有可刷入的固件');
       return;
@@ -1065,6 +1069,127 @@ class _OtaPageState extends State<OtaPage> {
     }
     setState(() => _fileName = file);
     await _otaWith(bin, isBoot: !isMain);
+  }
+
+  /// 当前硬件号：0xA0 帧 > 广播名
+  int _hwNow() {
+    final f = ble.ble.deviceInfoFrame;
+    if (f != null && f.isNotEmpty && f[0] > 0) return f[0];
+    return _hwFromName(ble.ble.deviceName.value);
+  }
+
+  /// 硬件号 → 内置固件目录序号；-1 表示匹配不到
+  int _idxForHw(int hw) {
+    final want = hw == 19 ? 'TSL9' : (hw == 8 ? 'TSL8' : ((hw == 6 || hw == 7) ? 'TSL6-7' : ''));
+    if (want.isEmpty) return -1;
+    for (var i = 0; i < _builtinModules.length; i++) {
+      if (_builtinModules[i].name == want) return i;
+    }
+    return -1;
+  }
+
+  /// 内置升级：进入即按硬件自动匹配；匹配不到弹窗手动选硬件 + 固件
+  Future<void> _builtinUpgrade(bool isMain) async {
+    if (_running || _downloading) {
+      _toast('固件升级中，请勿操作');
+      return;
+    }
+    if (_builtinModules.isEmpty) {
+      _toast('内置固件目录为空，请重新安装完整包');
+      return;
+    }
+    final hw = _hwNow();
+    var auto = _idxForHw(hw);
+    final matched = auto >= 0;
+    if (!matched) auto = isMain ? _mainModuleIdx : _btModuleIdx;
+    var mIdx = _clampIdx(auto, _builtinModules.length);
+    var fIdx = 0;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDlg) {
+        final mod = _builtinModules[mIdx];
+        final files = isMain ? mod.fw : mod.bt;
+        if (fIdx >= files.length) fIdx = 0;
+        return AlertDialog(
+          title: Text(isMain ? '内置升级 · 运行固件' : '内置升级 · BOOT 引导'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                    matched
+                        ? '已自动匹配：硬件 ${hw == 19 ? 'TSL9' : (hw == 0 ? '未识别' : 'TSL$hw')} · 目录 ${mod.name}'
+                        : '未匹配到硬件，请手动选择模块与固件',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: matched ? R1Theme.sub : R1Theme.warn)),
+                const SizedBox(height: 10),
+                Text('硬件模块',
+                    style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (var i = 0; i < _builtinModules.length; i++)
+                      ChoiceChip(
+                        label: Text(_builtinModules[i].name),
+                        selected: mIdx == i,
+                        onSelected: (_) => setDlg(() {
+                          mIdx = i;
+                          fIdx = 0;
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text('固件文件',
+                    style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                const SizedBox(height: 6),
+                if (files.isEmpty)
+                  Text('该模块没有${isMain ? '运行' : 'BOOT'}固件',
+                      style: TextStyle(fontSize: 12, color: R1Theme.warn))
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (var i = 0; i < files.length; i++)
+                        ChoiceChip(
+                          label: Text(files[i]),
+                          selected: fIdx == i,
+                          onSelected: (_) => setDlg(() => fIdx = i),
+                        ),
+                    ],
+                  ),
+                const SizedBox(height: 10),
+                Text('刷写前请保证供电稳定，升级中断电会导致模块进入升级模式。',
+                    style: TextStyle(fontSize: 11, color: R1Theme.sub)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: files.isEmpty ? null : () => Navigator.pop(ctx, true),
+                child: const Text('确认升级')),
+          ],
+        );
+      }),
+    );
+    if (ok != true || !mounted) return;
+    if (isMain) {
+      _mainModuleIdx = mIdx;
+      _mainFwIdx = fIdx;
+    } else {
+      _btModuleIdx = mIdx;
+      _btFwIdx = fIdx;
+    }
+    await _flashBuiltin(isMain, moduleIdx: mIdx, fwIndex: fIdx);
   }
 
   /// 本地升级：选择 .bin/.br/.zip（.br/.zip 自动解压取 .bin），按固件标识自动分板块
@@ -2243,8 +2368,8 @@ class _OtaPageState extends State<OtaPage> {
             Row(
               children: [
                 Expanded(
-                  child: _ghostBtn('官方OTA', Icons.cloud_download,
-                      () => _otaServerUpgrade(false)),
+                  child: _ghostBtn('内置升级', Icons.inventory_2_outlined,
+                      () => _builtinUpgrade(true)),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -2452,6 +2577,18 @@ class _OtaPageState extends State<OtaPage> {
                     style: TextStyle(fontSize: 11, height: 1.6)),
               ),
             ],
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed:
+                    (_running || _downloading || !_btUnlocked || _deviceInBoot)
+                        ? null
+                        : () => _builtinUpgrade(false),
+                icon: const Icon(Icons.inventory_2_outlined),
+                label: const Text('内置 BOOT 升级'),
+              ),
+            ),
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,

@@ -454,8 +454,6 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
               const [Color(0xFFA855F7), Color(0xFF6366F1)], _doDeactivate),
           _Item('restore', '恢复默认参数', '仅清参数，不解除激活', Icons.settings_backup_restore,
               const [Color(0xFFF59E0B), Color(0xFFF43F5E)], _doRestoreDefault),
-          _Item('readUid', '读取真实 UID', '0x53 通道 + 0x52 四页（约 3 秒）', Icons.fingerprint,
-              const [Color(0xFF22D3EE), Color(0xFF0EA5E9)], _readRealUid),
         ],
       ),
       (

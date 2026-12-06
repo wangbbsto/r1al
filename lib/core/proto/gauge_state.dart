@@ -143,7 +143,7 @@ class GaugeCodec {
     g.speedType = gearValid;
     g.speed = gearValid ? '$speedRaw' : '--';
     g.gear = gear;
-    g.gearLabel = gear < gears.length ? gears[gear] : '$gear';
+    g.gearLabel = gear <= 4 ? gears[gear] : '--'; // 5-7 为非法值，官方同样不显示
     g.turn = (P >> 12) & 3;
     g.turnLabel = turns[g.turn];
     g.turnLeftActive = (g.turn & 1) != 0;

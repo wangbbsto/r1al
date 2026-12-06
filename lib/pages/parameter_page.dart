@@ -30,9 +30,6 @@ class _ParameterPageState extends State<ParameterPage> {
   final ScrollController _scroll = ScrollController();
   StreamSubscription? _rxSub;
 
-  // ---- 子 tab ----
-  int _tab = 0;
-
   // ---- FSD 本地状态（uiOnly）----
   final Map<String, dynamic> _fsd = {};
 
@@ -297,14 +294,12 @@ class _ParameterPageState extends State<ParameterPage> {
                         style: TextStyle(
                             fontSize: 11, color: R1Theme.sub)),
                   ),
-                _tabBar(),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  child: KeyedSubtree(
-                    key: ValueKey(_tab),
-                    child: _tabContent(),
-                  ),
-                ),
+                _section('模块设置'),
+                _quickList(),
+                _section('基础参数'),
+                _basicList(),
+                _section('AP辅助参数'),
+                _apList(),
                 ..._commonSections(),
               ],
             ),
@@ -381,62 +376,7 @@ class _ParameterPageState extends State<ParameterPage> {
     );
   }
 
-  Widget _tabBar() {
-    const tabs = ['模块设置', '基础参数', 'AP辅助参数'];
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: R1Theme.cardSoft,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          for (var i = 0; i < 3; i++)
-            Expanded(
-              child: R1Pressable(
-                onTap: () {
-                  if (_tab == i) return;
-                  setState(() => _tab = i);
-                  if (_scroll.hasClients) _scroll.jumpTo(0);
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                  decoration: BoxDecoration(
-                    color: _tab == i ? R1Theme.card : Colors.transparent,
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(
-                        color: _tab == i ? R1Theme.line : Colors.transparent),
-                  ),
-                  child: Text(
-                    tabs[i],
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: _tab == i ? R1Theme.pri : R1Theme.sub,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
 
-  // ---- tab 内容 ----
-  Widget _tabContent() {
-    switch (_tab) {
-      case 1:
-        return _basicList();
-      case 2:
-        return _apList();
-      default:
-        return _quickList();
-    }
-  }
 
   /// 当前模块硬件版本（0xA0 设备信息帧 byte0；未知为 0，官方视为全支持）
   int get _hwVer {
@@ -461,6 +401,8 @@ class _ParameterPageState extends State<ParameterPage> {
           f.group == 'AP辅助参数设置' &&
           A3Settings.visibleInSettings(f, labOn: _labOn, hwVer: _hwVer))
       .toList();
+
+  Widget _section(String title) => R1Section(title);
 
   Widget _quickList() => Card(
         child: Column(

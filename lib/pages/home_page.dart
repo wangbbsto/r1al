@@ -7,6 +7,7 @@ import '../core/ui.dart';
 
 import '../app.dart';
 import '../core/flavor.dart';
+import '../core/proto/battery.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
 import 'ap_settings_page.dart';
@@ -15,12 +16,11 @@ import 'parameter_page.dart';
 import 'vehicle_state_page.dart';
 import 'gauge_page.dart';
 import 'shortcut_page.dart';
-import 'tpms_page.dart';
 import 'vehicle_control_page.dart';
 
 /// 首页（对齐官方 `pages/index`）：
-/// 快捷 4 项（前爆闪/后爆闪/脉冲喇叭/领航模式）+
-/// 常用功能宫格（车辆控制/辅助驾驶/模块设置 → 快捷指令/高级功能 → 仪表盘/电池预热/TPMS）。
+/// 快捷 5 项（前爆闪/后爆闪/脉冲喇叭/领航模式/电池预热）+
+/// 常用功能宫格（车辆控制/辅助驾驶/模块设置 → 快捷指令/高级功能 → 仪表盘）。
 ///
 /// 快捷项状态不再只靠本地记忆：优先读 0xA0 设备信息帧的 on/fxp 位
 /// （官方 `applyDeviceState`），读不到才退回本地乐观状态。
@@ -40,12 +40,17 @@ class _HomePageState extends State<HomePage> {
   /// 防连点：上一条快捷指令未发完时忽略新点击（官方 quickBusyId）
   bool _busy = false;
 
+  /// 电池总览（0xD0）：首页顶部右侧 电压/电流/温度 + 电池预热实时状态
+  BatteryOverview? _bms;
+  Timer? _bmsTimer;
+
   /// 官方 index 页快捷项：id → 标签、toggle 功能码
   static const _quick = <(String, String, int)>[
     ('frontStrobe', '前爆闪', FunCmd.highBeamStrobeToggle),
     ('rearStrobe', '后爆闪', FunCmd.rearFogStrobeToggle),
     ('pulseHorn', '脉冲喇叭', FunCmd.pulseHornToggle),
     ('rearFog', '领航模式', FunCmd.rearFogLeadToggle),
+    ('batteryHeat', '电池预热', FunCmd.battHeatOn),
   ];
 
   /// 展示的快捷项（Tlssc 已移除，不再随包体差异）
@@ -59,12 +64,18 @@ class _HomePageState extends State<HomePage> {
 
     // 首页常驻订阅 0xB0：供顶部电量公里数模块实时显示
     unawaited(ble.ble.acquireGauge());
+    // 顶部右侧 电压/电流/温度 来自 0xD0 BMS 总览帧（官方 3s 轮询）
+    _startBms();
   }
 
   @override
   void dispose() {
     ble.ble.connected.removeListener(_onConn);
     _rxSub?.cancel();
+    _bmsTimer?.cancel();
+    if (ble.ble.isConnected) {
+      unawaited(ble.ble.send(Op.gaugeDisp, const [0]));
+    }
     unawaited(ble.ble.releaseGauge());
     super.dispose();
   }
@@ -77,7 +88,20 @@ class _HomePageState extends State<HomePage> {
     }
     // 0xB0 订阅补启动由 ble_service 在认证成功时统一处理，
     // 这里只负责界面刷新（避免重复 acquire 破坏引用计数）
+    if (ble.ble.connected.value) _startBms();
     if (mounted) setState(() {});
+  }
+
+  void _startBms() {
+    _bmsTimer?.cancel();
+    if (!ble.ble.isConnected) return;
+    _pollBms();
+    _bmsTimer = Timer.periodic(const Duration(seconds: 3), (_) => _pollBms());
+  }
+
+  void _pollBms() {
+    if (!ble.ble.isConnected) return;
+    unawaited(ble.ble.send(Op.gaugeDisp, const [2]));
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
@@ -94,6 +118,12 @@ class _HomePageState extends State<HomePage> {
       if (mounted) setState(() {});
     } else if (f.type == Op.gaugeSub && f.data.length >= 4) {
       if (mounted) setState(() {});
+    } else if (f.type == Op.gaugeDisp && f.data.length >= 4) {
+      final o = BatteryCodec.parse(f.data);
+      if (o != null) {
+        _bms = o;
+        if (mounted) setState(() {});
+      }
     }
   }
 
@@ -137,6 +167,7 @@ class _HomePageState extends State<HomePage> {
     // 乐观优先：点击后立即点亮（模块可能不回传 0xA0 帧）；
     // 设备帧到位时由 _onFrame 用设备位校准
     if (_optimistic.containsKey(id)) return _optimistic[id]!;
+    if (id == 'batteryHeat') return _bms?.heating ?? false;
     return _devState(id);
   }
 
@@ -166,6 +197,37 @@ class _HomePageState extends State<HomePage> {
     _busy = true;
     final (id, label, code) = _quicks[i];
     final next = !_quickState(id);
+    if (id == 'batteryHeat') {
+      if (next) {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('开启电池预热'),
+            content: const Text('确定要开启电池预热吗？'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('取消')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('开启')),
+            ],
+          ),
+        );
+        if (ok != true) {
+          _busy = false;
+          return;
+        }
+      }
+      if (!mounted) return;
+      setState(() => _optimistic[id] = next);
+      // 官方非 toggle：开 29 / 关 28
+      await _sendFun(next ? FunCmd.battHeatOn : FunCmd.battHeatOff);
+      _busy = false;
+      if (!mounted) return;
+      _toast(next ? '电池预热已开启' : '电池预热已关闭');
+      return;
+    }
     setState(() => _optimistic[id] = next);
     await _sendFun(code); // 官方用 toggle 码，不区分开/关
     _busy = false;
@@ -358,14 +420,52 @@ class _HomePageState extends State<HomePage> {
                           fontWeight: FontWeight.w800,
                           color: R1Theme.main)),
                   const SizedBox(height: 6),
-                  Text('时速 $speed $unit · 挡位 $gear',
-                      style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text('时速 $speed $unit · 挡位 $gear',
+                        style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                  ),
+                ],
+              ),
+            ),
+            // 右侧：0xD0 BMS 总览（电压/电流/电池温度），无帧显示 --
+            const SizedBox(width: 6),
+            Container(width: 1, height: 74, color: R1Theme.line2),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 72,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _bmsCell('电压', _bms?.voltage ?? '--'),
+                  const SizedBox(height: 7),
+                  _bmsCell('电流', _bms?.current ?? '--'),
+                  const SizedBox(height: 7),
+                  _bmsCell('电池温度', _bms?.temp ?? '--'),
                 ],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _bmsCell(String label, String value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: TextStyle(fontSize: 10, color: R1Theme.sub)),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+              fontSize: 13, fontWeight: FontWeight.w800, color: R1Theme.main),
+        ),
+      ],
     );
   }
 
@@ -390,8 +490,8 @@ class _HomePageState extends State<HomePage> {
   /// 宫格：正式版 3+2+3（8 格）；精简版 3+2+2（7 格，无「高级功能」）
   Widget _featGrid() {
     final defs = _featDefs;
-    final groups =
-        kLite ? const [(0, 3), (3, 2), (5, 2)] : const [(0, 3), (3, 2), (5, 3)];
+    // 正式版 6 格 3+3；精简版 5 格 3+2（无「高级功能」）
+    final groups = kLite ? const [(0, 3), (3, 2)] : const [(0, 3), (3, 3)];
     return Column(
       children: [
         for (var g = 0; g < groups.length; g++) ...[
@@ -429,7 +529,7 @@ class _HomePageState extends State<HomePage> {
         const Color(0xFFF43F5E), // rose
         const Color(0xFFF59E0B), // amber
         const Color(0xFFD946EF), // fuchsia
-        const Color(0xFF0891B2), // cyan（模块开关）
+        const Color(0xFFF97316), // orange（电池预热）
       ][i];
 
   /// 快捷按钮（5 个统一风格）：常态浅底彩字彩框，**按钮本身不随开关变色**，
@@ -446,9 +546,11 @@ class _HomePageState extends State<HomePage> {
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
         decoration: BoxDecoration(
-          color: R1Theme.card,
+          // 开启态：整块淡主题色底 + 主题色描边；关闭态：白底 + 浅灰描边
+          color: on ? tone.withValues(alpha: 0.10) : R1Theme.card,
           borderRadius: BorderRadius.circular(R1Theme.radius),
-          border: Border.all(color: tone.withValues(alpha: 0.55)),
+          border: Border.all(
+              color: on ? tone.withValues(alpha: 0.55) : R1Theme.line2),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -459,7 +561,7 @@ class _HomePageState extends State<HomePage> {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
-                color: tone,
+                color: on ? tone : R1Theme.sub,
               ),
             ),
             const SizedBox(height: 6),
@@ -496,8 +598,6 @@ class _HomePageState extends State<HomePage> {
       ('快捷指令', '绑定按键和功能', Icons.keyboard_alt_outlined),
       ('高级功能', '模块高级功能', Icons.bolt_outlined),
       ('仪表盘', '实时数据监控', Icons.speed),
-      ('电池预热', '快速升温', Icons.local_fire_department_outlined),
-      ('TPMS 胎压', '四轮胎压与温度', Icons.radar),
     ];
     return kLite ? all.where((d) => d.$1 != '高级功能').toList() : all;
   }
@@ -551,25 +651,9 @@ class _HomePageState extends State<HomePage> {
         // 仪表盘 → 官方 gauge 仪表盘显示页（横屏实时数据）
         Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const GaugePage()));
-      case '电池预热':
-        _toggleBattHeat();
-      case 'TPMS 胎压':
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const TpmsPage()));
     }
   }
 
-  Future<void> _toggleBattHeat() async {
-    if (!ble.ble.isConnected) {
-      _toast('先连接蓝牙');
-      return;
-    }
-    final next = !(_optimistic['battHeat'] ?? false);
-    setState(() => _optimistic['battHeat'] = next);
-    await _sendFun(FunCmd.battHeatToggle);
-    if (!mounted) return;
-    _toast('电池预热 ${next ? '开启' : '关闭'} 已发送');
-  }
 }
 
 /// 连接状态呼吸点

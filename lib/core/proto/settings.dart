@@ -148,7 +148,8 @@ class A3Settings {
     required bool labOn,
     required int hwVer,
   }) {
-    if (f.hideInSettings) return false;
+    // 座舱便利（空调烘干/副驾便利进出）按用户要求回到参数设置页
+    if (f.hideInSettings && f.section != '座舱便利') return false;
     if (f.labOnly && !labOn) return false;
     if (!supportedByHardware(f, hwVer)) return false;
     return true;

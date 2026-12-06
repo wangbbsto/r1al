@@ -34,11 +34,46 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     }
   }
 
+  /// 危险动作：关闭前/后电机、开/关漂移 → 必须 P 挡 + 二次确认
+  Future<bool> _dangerGuard(int cmd, String label) async {
+    const danger = {
+      VehicleCmd.offFrontMotor,
+      VehicleCmd.offRearMotor,
+      VehicleCmd.driftOn,
+      VehicleCmd.driftOff,
+    };
+    if (!danger.contains(cmd)) return true;
+    final gear = ble.ble.lastGauge?.gear ?? -1;
+    if (gear != 1) {
+      _toast('请先挂 P 挡再操作「$label」', err: true);
+      return false;
+    }
+    if (!mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(label),
+        content: const Text('该操作会影响车辆动力输出，请在安全环境下确认执行。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   Future<void> _sendVehicle(int cmd, String label) async {
     if (!ble.ble.isConnected) {
       _toast('先连接蓝牙');
       return;
     }
+    if (!await _dangerGuard(cmd, label)) return;
+    if (!mounted) return;
     try {
       await ble.ble.vehicleCtrl(cmd);
       _toast('$label 已发送');
@@ -52,7 +87,8 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     _sendFun(on ? onCode : offCode, label);
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg, {bool err = false}) =>
+      R1Toast.show(context, msg, err: err);
 
   @override
   Widget build(BuildContext context) {

@@ -3,15 +3,13 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../core/ui.dart';
-
 import '../app.dart';
+
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
+import '../core/ui.dart';
 
-/// 模块开关（对齐官方 pages/moduleSwitch）
-/// 状态：0xA0 [] 回包 byte28 bit3（0=启用 1=停用）
-/// 切换：0xBB [252] 启用 / [251] 停用 → 回读确认
+/// 模块开关：只有一个总开关（0xA0 byte28 bit3 读，0xBB 251/252 写）
 class ModuleSwitchPage extends StatefulWidget {
   const ModuleSwitchPage({super.key});
 
@@ -20,10 +18,8 @@ class ModuleSwitchPage extends StatefulWidget {
 }
 
 class _ModuleSwitchPageState extends State<ModuleSwitchPage> {
-  bool? _enabled; // null = 未知
-  String _stateText = '状态未知';
-  String _lastRead = '暂无';
-  String _lastAction = '暂无动作';
+  bool? _enabled;
+  String _lastRead = '--';
   bool _busy = false;
   StreamSubscription? _rxSub;
   Timer? _readTimer;
@@ -49,7 +45,6 @@ class _ModuleSwitchPageState extends State<ModuleSwitchPage> {
       if (!mounted) return;
       setState(() {
         _enabled = en;
-        _stateText = en ? '已启用' : '已停用';
         _lastRead = _now();
       });
     }
@@ -57,15 +52,12 @@ class _ModuleSwitchPageState extends State<ModuleSwitchPage> {
 
   Future<void> _readState() async {
     if (!ble.ble.isConnected) {
-      setState(() {
-        _enabled = null;
-        _stateText = '未连接';
-      });
+      if (mounted) setState(() => _enabled = null);
       return;
     }
     _readTimer?.cancel();
     _readTimer = Timer(const Duration(seconds: 6), () {
-      if (mounted) setState(() => _stateText = '读取超时，请重试');
+      if (mounted) R1Toast.show(context, '读取超时，请重试', err: true);
     });
     try {
       await ble.ble.send(Op.queryInfo, const []);
@@ -74,127 +66,102 @@ class _ModuleSwitchPageState extends State<ModuleSwitchPage> {
 
   Future<void> _toggle(bool enable) async {
     if (!ble.ble.isConnected) {
-      _toast('先连接蓝牙');
+      R1Toast.show(context, '先连接蓝牙', err: true);
       return;
     }
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      // 启用 → 0xBB [252]；停用 → 0xBB [251]
       await ble.ble.send(Op.shortcutTest, [enable ? 252 : 251]);
-      // 回读确认
       await Future.delayed(const Duration(milliseconds: 400));
       await ble.ble.send(Op.queryInfo, const []);
       if (!mounted) return;
-      setState(() {
-        _lastAction = '${enable ? '启用' : '停用'}指令已发送 · 等待回读';
-      });
-      _toast(enable ? '模块启用指令已发送' : '模块停用指令已发送');
+      R1Toast.show(context, enable ? '已开启模块总开关' : '已关闭模块总开关');
+      _readState();
     } catch (e) {
-      _toast('发送失败：$e');
+      if (mounted) R1Toast.show(context, '发送失败：$e', err: true);
     }
-    setState(() => _busy = false);
+    if (mounted) setState(() => _busy = false);
   }
 
-  String _now() {    final t = DateTime.now();
-    return '${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} '
-        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  String _now() {
+    final t = DateTime.now();
+    return '${t.hour.toString().padLeft(2, '0')}:'
+        '${t.minute.toString().padLeft(2, '0')}:'
+        '${t.second.toString().padLeft(2, '0')}';
   }
-
-  void _toast(String m) { R1Toast.show(context, m); }
 
   @override
   Widget build(BuildContext context) {
+    final on = _enabled ?? false;
     return Scaffold(
       backgroundColor: R1Theme.bg,
-      appBar: AppBar(
-        backgroundColor: R1Theme.bg,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        title: const Text('模块开关',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-      ),
+      appBar: AppBar(title: const Text('模块开关')),
       body: SafeArea(
         child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text('模块总开关（0xA0 状态 · 0xBB 251/252 切换）',
-              style: TextStyle(color: Colors.grey, fontSize: 13)),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('总开关',
+                              style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: R1Theme.main)),
+                          const SizedBox(height: 2),
+                          Text('关闭后模块停止执行全部控制指令',
+                              style: TextStyle(
+                                  fontSize: 11.5, color: R1Theme.sub)),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: on,
+                      onChanged: (_busy || _enabled == null)
+                          ? null
+                          : (v) => _toggle(v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Card(
               child: Column(
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        _enabled == null
-                            ? Icons.help_outline
-                            : (_enabled! ? Icons.check_circle : Icons.cancel),
-                        color: _enabled == null
-                            ? Colors.grey
-                            : (_enabled! ? const Color(0xFF3CBE7E) : Colors.redAccent),
-                        size: 28,
-                      ),
-                      const SizedBox(width: 10),
-                      Text(_stateText,
-                          style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              color: _enabled == null
-                                  ? Colors.grey
-                                  : (_enabled!
-                                      ? const Color(0xFF3CBE7E)
-                                      : Colors.redAccent))),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text('上次读取：$_lastRead',
-                      style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: _busy || (_enabled ?? false) ? null : () => _toggle(true),
-                          child: const Text('启用模块'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.redAccent,
-                          ),
-                          onPressed: _busy || !(_enabled ?? true) ? null : () => _toggle(false),
-                          child: const Text('停用模块'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(_lastAction,
-                      style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                  _row('当前状态',
+                      _enabled == null ? '未知' : (on ? '已开启' : '已关闭')),
+                  Divider(
+                      height: 1, indent: 16, endIndent: 16, color: R1Theme.line),
+                  _row('最近同步', _lastRead),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: _readState,
-            icon: const Icon(Icons.refresh),
-            label: const Text('重新读取状态'),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            '说明：状态来自模块参数表 byte28 bit3（0=启用）。切换通过 0xBB 执行内建槽 251/252，发送后自动回读确认。',
-            style: TextStyle(color: Colors.grey, fontSize: 12, height: 1.6),
-          ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
   }
+
+  Widget _row(String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        child: Row(
+          children: [
+            Expanded(
+                child: Text(label,
+                    style: TextStyle(fontSize: 14, color: R1Theme.sub))),
+            Text(value,
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: R1Theme.main)),
+          ],
+        ),
+      );
 }
