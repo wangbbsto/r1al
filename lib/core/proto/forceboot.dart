@@ -1,15 +1,15 @@
 import 'package:flutter/services.dart';
 
-/// 强制升级模式（救砖）：手机模拟 FFKJ-BOOT 外设广播（serviceUuid 62B5）。
+/// 强制升级模式（救砖）：手机模拟 TSL-BOOT 外设广播（serviceUuid 62B5）。
 ///
 /// 对齐官方 `B0813077…`（forceBoot）模块：
-/// - `start()`：断开当前连接 → 手机切外设广播（deviceName FFKJ-BOOT + 62B5）→
+/// - `start()`：断开当前连接 → 手机切外设广播（deviceName TSL-BOOT + 62B5）→
 ///   active=true；modeActive 先置位并通知监听者（官方 l() 顺序）。
 /// - `stop()`：停止广播恢复中心模式；`exit()`：退出强制升级模式（modeActive=false）。
 /// - 广播期间蓝牙扫描应被拒绝（"强制升级模式中，请先退出该模式再扫描"）。
 ///
 /// Android 平台限制：BluetoothLeAdvertiser 只能广播系统蓝牙名称（无法自定义
-/// "FFKJ-BOOT" 设备名）；关键触发条件为 serviceUuid 62B5（官方错误映射同样
+/// "TSL-BOOT" 设备名）；关键触发条件为 serviceUuid 62B5（官方错误映射同样
 /// 以 62b5 为识别依据）。
 class ForceBoot {
   static const MethodChannel _ch = MethodChannel('real_tsl/peripheral');

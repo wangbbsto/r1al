@@ -180,7 +180,7 @@ class BleService {
       final scan = await Permission.bluetoothScan.status;
       final conn = await Permission.bluetoothConnect.status;
       // 广播权限（Android 12+ 独立运行时权限）：强制升级模式要用
-      // BluetoothLeAdvertiser 模拟 FFKJ-BOOT，不申请的话原生侧只会回
+      // BluetoothLeAdvertiser 模拟 TSL-BOOT，不申请的话原生侧只会回
       // 'location' 错误，永远开不起来（v1.78 补）。
       final adv = await Permission.bluetoothAdvertise.status;
       if (!scan.isGranted || !conn.isGranted || !adv.isGranted) {
@@ -380,7 +380,17 @@ class BleService {
         // 由页面按长度可用性解析（官方 76B/178B 帧；短帧显示部分字段），
         // 放宽条件避免"仅 18~59B 帧时 configBytes 缺失、我的页全 --"。
         if (f.data.length >= 18) {
-          configBytes = Uint8List.fromList(f.data);
+          // 只缓存「有效」配置帧：认证前设备会先推一帧配置区（byte18 起）全零的
+          // 0xA0，如果拿它覆盖已经认证过、带真实配置的那帧，之后所有字段都变回零，
+          // 表现为「连上了但信息全空 / 型号识别失败」。全零帧仍在无有效帧时接受，
+          // 保证首帧能拿到 UID。
+          final tailAllZero = f.data.skip(18).every((b) => b == 0);
+          final hasRealTail = configBytes != null &&
+              configBytes!.length > 18 &&
+              configBytes!.skip(18).any((b) => b != 0);
+          if (!(tailAllZero && hasRealTail)) {
+            configBytes = Uint8List.fromList(f.data);
+          }
           if (!authenticated.value) {
             authenticated.value = true;
             _maybeStartGauge(); // 认证通过：首页/仪表盘 0xB0 订阅补启动

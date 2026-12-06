@@ -7,6 +7,7 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
@@ -22,18 +23,27 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.UUID
 
 /**
- * 强制升级模式（救砖）外设广播：模拟官方小程序 forceBoot（FFKJ-BOOT / serviceUuid 62B5）。
+ * 强制升级模式（救砖）外设广播：模拟官方小程序 forceBoot（TSL-BOOT / serviceUuid 62B5）。
  *
- * 平台差异说明：微信小程序可用 BLE Peripheral API 自定义广播设备名 "FFKJ-BOOT"；
- * Android 原生 BluetoothLeAdvertiser 只能广播系统蓝牙名称（setIncludeDeviceName），
- * 关键触发条件是 serviceUuid 62B5（官方错误映射 f() 同样以 62b5 为识别依据）。
- * 模块检测到 62B5 广播即强制重启进入升级模式。
+ * 定名依据：旧版小程序 bootModeInto 写死 deviceName:"TSL-BOOT"（app-service.js:11999）；
+ * 新版 22.zip 主包改成了 "FFKJ-BOOT"。本项目按实测可用的 TSL-BOOT 执行。
+ *
+ * 平台差异说明：微信小程序可用 BLE Peripheral API 自定义广播设备名；
+ * Android 公开 API 只有 setIncludeDeviceName（播系统名），没有「本次广播用别的名字」。
+ * 因此这里采用：临时把系统蓝牙名改成 TSL-BOOT → 广播 → 退出时恢复原名。
+ * 原名备份在 SharedPreferences，进程被杀也会在下次启动自检里恢复。
  */
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "real_tsl/peripheral"
         private const val TAG = "R1alPeripheral"
         private val SERVICE_62B5 = UUID.fromString("000062b5-0000-1000-8000-00805f9b34fb")
+
+        /** 广播期间使用的系统蓝牙名（模块靠这个名字识别进升级模式） */
+        private const val ADV_NAME = "TSL-BOOT"
+        private const val PREFS = "r1al_bt_name"
+        private const val KEY_ORIG = "orig_name"
+        private const val KEY_DIRTY = "dirty"
     }
 
     private var channel: MethodChannel? = null
@@ -50,6 +60,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         flutterEngine?.let { bindChannel(it) }
+        // 自检：上次广播后进程被杀，系统蓝牙名会一直停在 TSL-BOOT，这里恢复
+        restoreBtNameIfDirty()
     }
 
     override fun onPostResume() {
@@ -115,8 +127,16 @@ class MainActivity : FlutterActivity() {
             result.error("not_available", "请先开启手机蓝牙", null)
             return
         }
-        val leAdvertiser = adapter.bluetoothLeAdvertiser
+        // 先把系统蓝牙名改成 TSL-BOOT（模块只认这个名字，播系统名它不认）
+        val nameErr = saveAndSetAdvName(adapter)
+        if (nameErr != null) {
+            result.error("name_rejected", nameErr, null)
+            return
+        }
+        // 改名会让适配器重配，advertiser 需要重新取（短暂重试）
+        val leAdvertiser = waitAdvertiser(adapter)
         if (leAdvertiser == null) {
+            restoreBtName()
             result.error("peripheral", "当前系统不支持外设广播模式", null)
             return
         }
@@ -136,7 +156,7 @@ class MainActivity : FlutterActivity() {
                     override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
                         advertising = true
                         advertiser = leAdvertiser
-                        Log.i(TAG, "FFKJ-BOOT 广播已开启（62B5）")
+                        Log.i(TAG, "TSL-BOOT 广播已开启（62B5）")
                         runOnUiThread { result.success(true) }
                     }
 
@@ -168,6 +188,81 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 Log.w(TAG, "停止广播异常: ${e.message}")
             }
+        }
+        // 退出广播即恢复原系统名
+        restoreBtName()
+    }
+
+    /**
+     * 备份原系统蓝牙名并把名字改成 ADV_NAME。
+     * @return null=成功；非 null=给用户看的错误文案（不静默降级）
+     */
+    private fun saveAndSetAdvName(adapter: BluetoothAdapter): String? {
+        val sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!sp.getBoolean(KEY_DIRTY, false)) {
+            val cur = try {
+                adapter.name
+            } catch (e: SecurityException) {
+                null
+            }
+            if (cur.isNullOrEmpty()) {
+                return "读取手机蓝牙名称失败（缺少蓝牙权限）。\n\n" +
+                    "请到系统设置里允许本应用使用「附近的设备」权限后重试。"
+            }
+            sp.edit().putString(KEY_ORIG, cur).putBoolean(KEY_DIRTY, true).apply()
+        }
+        val ok = try {
+            adapter.setName(ADV_NAME)
+        } catch (e: SecurityException) {
+            false
+        }
+        if (!ok) {
+            // 改名失败：回滚标记，避免下次启动去做无意义的恢复
+            sp.edit().putBoolean(KEY_DIRTY, false).apply()
+            return "手机系统拒绝修改蓝牙名称。\n\n" +
+                "请到 设置→蓝牙 把本机名称手动改为 $ADV_NAME 后重试。"
+        }
+        Log.i(TAG, "系统蓝牙名已改为 $ADV_NAME")
+        return null
+    }
+
+    /** 改名后适配器重配，advertiser 可能短暂为 null */
+    private fun waitAdvertiser(adapter: BluetoothAdapter): BluetoothLeAdvertiser? {
+        repeat(8) {
+            val a = adapter.bluetoothLeAdvertiser
+            if (a != null) return a
+            try {
+                Thread.sleep(100)
+            } catch (e: InterruptedException) {
+                return null
+            }
+        }
+        return null
+    }
+
+    /** 恢复广播前备份的系统蓝牙名 */
+    private fun restoreBtName() {
+        val sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!sp.getBoolean(KEY_DIRTY, false)) return
+        val orig = sp.getString(KEY_ORIG, null)
+        if (!orig.isNullOrEmpty()) {
+            try {
+                val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+                adapter?.setName(orig)
+                Log.i(TAG, "系统蓝牙名已恢复为 $orig")
+            } catch (e: Exception) {
+                Log.w(TAG, "恢复蓝牙名失败: ${e.message}")
+            }
+        }
+        sp.edit().putBoolean(KEY_DIRTY, false).apply()
+    }
+
+    /** 启动自检：上次异常退出导致名字还停在 ADV_NAME 时恢复 */
+    private fun restoreBtNameIfDirty() {
+        try {
+            restoreBtName()
+        } catch (e: Exception) {
+            Log.w(TAG, "启动自检恢复蓝牙名异常: ${e.message}")
         }
     }
 

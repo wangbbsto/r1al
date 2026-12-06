@@ -150,7 +150,7 @@ class _DebugPageState extends State<DebugPage>
       await ble.ble.custom(bytes);
       await Future<void>.delayed(const Duration(milliseconds: 150));
       await ble.ble.closeDebugChannel();
-      _pushLog('TX $input');
+      _pushLog('${_txLine(bytes)}\n   (CAN 帧 $input)');
     } catch (e) {
       _toast('发送失败: $e');
     }
@@ -163,21 +163,21 @@ class _DebugPageState extends State<DebugPage>
     }
     final s = _rawCtrl.text.trim();
     if (s.isEmpty) {
-      _toast('请输入 hex（空格分隔，如 D9 33 01 01 02 01 00 E9）');
+      _toast('请输入 hex（如 55 7F A0 00 00 A0）');
       return;
     }
-    final bytes = <int>[];
-    for (final t in s.split(RegExp(r'[\s,，]'))) {
-      final v = int.tryParse(t, radix: 16);
-      if (v == null || v > 0xFF) {
-        _toast('非法字节: $t');
-        return;
-      }
-      bytes.add(v);
+    final pr = parseHexTolerant(s);
+    if (pr.err != null) {
+      _toast(pr.err!);
+      return;
+    }
+    if (pr.bytes.isEmpty) {
+      _toast('没有解析出任何字节');
+      return;
     }
     try {
-      await ble.ble.sendRaw(Uint8List.fromList(bytes));
-      _pushLog('RAW TX [$s]');
+      await ble.ble.sendRaw(Uint8List.fromList(pr.bytes));
+      _pushLog(_txLine(pr.bytes));
     } catch (e) {
       _toast('发送失败: $e');
     }
@@ -209,8 +209,8 @@ class _DebugPageState extends State<DebugPage>
             isScrollable: true,
             tabAlignment: TabAlignment.start,
             tabs: const [
-              Tab(text: '数据调试'),
-              Tab(text: 'hex直发'),
+              Tab(text: 'CAN 数据'),
+              Tab(text: '裸帧 hex'),
             ],
           ),
           Expanded(
@@ -320,11 +320,24 @@ class _DebugPageState extends State<DebugPage>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.blue.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Text(
+              '裸帧模式：输入什么就原样写进通道，不加任何包头、不限 8 字节。\n'
+              '支持 `55 7F A0 00 00 A0`、`0x55,0x7F`、`550FA00000A0`、多行粘贴。',
+              style: TextStyle(fontSize: 11, height: 1.6)),
+        ),
+        const SizedBox(height: 12),
         TextField(
           controller: _rawCtrl,
           maxLines: 3,
           decoration: const InputDecoration(
             labelText: '裸帧 hex',
+            hintText: '55 7F A0 00 00 A0',
             border: OutlineInputBorder(),
           ),
         ),
@@ -336,5 +349,47 @@ class _DebugPageState extends State<DebugPage>
         ),
       ],
     );
+  }
+
+  /// 宽容 hex 解析：剥 0x / 去逗号换行横线 / 连续串按 2 字符切
+  static ({List<int> bytes, String? err}) parseHexTolerant(String raw) {
+    final cleaned = raw
+        .replaceAll(RegExp(r'0[xX]'), ' ')
+        .replaceAll(RegExp(r'[\s,，;；\-|]'), ' ');
+    final parts = cleaned
+        .trim()
+        .split(' ')
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final out = <int>[];
+    for (final p in parts) {
+      if (p.length > 2) {
+        if (p.length.isOdd) {
+          return (bytes: const <int>[], err: '这一段长度是奇数：$p');
+        }
+        for (var i = 0; i < p.length; i += 2) {
+          final piece = p.substring(i, i + 2);
+          final v = int.tryParse(piece, radix: 16);
+          if (v == null) {
+            return (bytes: const <int>[], err: '非法字符：$piece（在 $p 第 ${i + 1} 个字符）');
+          }
+          out.add(v);
+        }
+      } else {
+        final v = int.tryParse(p, radix: 16);
+        if (v == null) return (bytes: const <int>[], err: '非法字节：$p');
+        out.add(v);
+      }
+    }
+    return (bytes: out, err: null);
+  }
+
+  /// TX 回显：字节 + 校验和 + 分包（无回执通道也能确认到底发出去了什么）
+  static String _txLine(List<int> bytes) {
+    final hex = bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+        .join(' ');
+    final sum = bytes.fold<int>(0, (a, b) => (a + b) & 0xFF);
+    return 'TX ${bytes.length}B: $hex | sum=${sum.toRadixString(16).padLeft(2, '0').toUpperCase()}';
   }
 }

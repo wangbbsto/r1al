@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import '../core/ui.dart';
@@ -144,8 +145,9 @@ class _MorePageState extends State<MorePage> {
         }
       }
     } catch (_) {}
-    // 内置已知版本兜底（该模块实测，个人离线工具场景）
-    return _versionText(isFw ? 0x4106 : 0x1000); // 主控 V4.1.6 / BOOT V1.0.0
+    // 设备没上报、本地也没记录 → 不编造版本号（官方离线同样拿不到，只能显示「未上报」）。
+    // 历史上这里硬编码 0x4106 / 0x1000，导致无论刷了什么版本，界面永远是 V4.1.6 / V1.0.0。
+    return '未上报';
   }
 
   /// 官方 0xA0 配置帧 VIN 解析（对齐 app.js dispatchPacket）：
@@ -280,22 +282,26 @@ class _MorePageState extends State<MorePage> {
                   children: [
                     _infoCell('主控固件', _fwVer),
                     _infoCell('BOOT固件', _btVer),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('设备MAC',
-                              style: TextStyle(
-                                  fontSize: 11, color: R1Theme.sub)),
-                          const SizedBox(height: 2),
-                          Text(_mac,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: R1Theme.main)),
-                        ],
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('设备MAC',
+                        style: TextStyle(fontSize: 11, color: R1Theme.sub)),
+                    const SizedBox(height: 2),
+                    // 独占整行 + 等宽字体：MAC 17 字符在三分之一栏里必被 ellipsis 截成
+                    // 「54:6c:50:75:83…」，这里改为整行显示并可长按复制。
+                    SelectableText(
+                      _mac,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: R1Theme.main,
+                        fontFamily: 'monospace',
+                        letterSpacing: 0.6,
                       ),
                     ),
                   ],
@@ -543,13 +549,76 @@ class _BuiltinModule {
   const _BuiltinModule(this.name, this.fw, this.bt);
 }
 
-const List<_BuiltinModule> _builtinModules = [
-  _BuiltinModule('TSL6-7',
-      ['4.1.0.br', '4.1.0(修复).br', '4.1.6.br', '4.1.7.br'], ['1.2.bin']),
-  _BuiltinModule('TSL8',
-      ['4.1.0.br', '4.1.4.br', '4.1.4(修复).br', '4.1.6.br'], ['1.2.bin']),
-  _BuiltinModule('TSL9', ['4.1.60.br'], []),
+/// 内置固件兜底表：与官方小程序分包 packageFirmware/Bin 严格对齐（8 个裸 bin）。
+/// 运行时以 assets/firmware/ 实际扫到的文件为准，本表只在扫目录失败时兜底。
+const List<_BuiltinModule> _builtinFallback = [
+  _BuiltinModule('TSL6-7', ['MAIN_4.1.7.bin'], ['BOOT_1.2.bin']),
+  _BuiltinModule('TSL8', ['MAIN_4.3.1.bin', 'MAIN_4.1.6.bin'], ['BOOT_1.2.bin']),
+  _BuiltinModule('TSL9', ['MAIN_4.3.1.bin', 'MAIN_4.1.6.bin'], ['BOOT_1.2.bin']),
 ];
+
+/// 运行时内置固件表：由 [_scanBuiltinModules] 覆盖（官方 initBuiltinFirmware 等价物）
+List<_BuiltinModule> _builtinModules = _builtinFallback;
+
+const String _kFwRoot = 'assets/firmware';
+
+/// 从文件名取版本号：MAIN_4.3.1.bin → [4,3,1] / BOOT_1.2.bin → [1,2]
+List<int> _verOf(String file) {
+  final m = RegExp(r'(\d+(?:\.\d+)*)').firstMatch(file);
+  if (m == null) return const [];
+  return m.group(1)!.split('.').map(int.tryParse).whereType<int>().toList();
+}
+
+/// 版本倒序（新在前），同版本按文件名稳定
+int _cmpVerDesc(String a, String b) {
+  final va = _verOf(a), vb = _verOf(b);
+  for (var i = 0; i < va.length && i < vb.length; i++) {
+    if (va[i] != vb[i]) return vb[i] - va[i];
+  }
+  if (va.length != vb.length) return vb.length - va.length;
+  return a.compareTo(b);
+}
+
+/// 官方 initBuiltinFirmware 等价实现：扫 assets/firmware/<模块>/ → 合并兜底表去重 → 版本倒序。
+/// 目录里丢新文件即可出现在列表里，不用改代码。
+Future<List<_BuiltinModule>> _scanBuiltinModules() async {
+  final found = <String, List<String>>{};
+  try {
+    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    for (final key in manifest.listAssets()) {
+      if (!key.startsWith('$_kFwRoot/')) continue;
+      final rest = key.substring(_kFwRoot.length + 1);
+      final slash = rest.indexOf('/');
+      if (slash <= 0) continue;
+      final mod = rest.substring(0, slash);
+      final file = rest.substring(slash + 1);
+      if (!file.toLowerCase().endsWith('.bin')) continue;
+      (found[mod] ??= <String>[]).add(file);
+    }
+  } catch (_) {
+    // 资源清单读不到（极老 SDK / 打包异常）：直接走兜底表
+  }
+  final names = <String>{
+    ..._builtinFallback.map((m) => m.name),
+    ...found.keys,
+  }.toList()
+    ..sort();
+  final out = <_BuiltinModule>[];
+  for (final name in names) {
+    final fb = _builtinFallback.where((m) => m.name == name);
+    final files = <String>{
+      ...?found[name],
+      if (fb.isNotEmpty) ...fb.first.fw,
+      if (fb.isNotEmpty) ...fb.first.bt,
+    }.toList();
+    final fw = files.where((f) => f.toUpperCase().startsWith('MAIN')).toList()
+      ..sort(_cmpVerDesc);
+    final bt = files.where((f) => f.toUpperCase().startsWith('BOOT')).toList()
+      ..sort(_cmpVerDesc);
+    out.add(_BuiltinModule(name, fw, bt));
+  }
+  return out.isEmpty ? _builtinFallback : out;
+}
 
 class _OtaPageState extends State<OtaPage> {
   static const int _kPageSize = OtaBuilder.fixedPageSize; // 1026（官方固定）
@@ -594,7 +663,9 @@ class _OtaPageState extends State<OtaPage> {
 
   // 强制升级模式（官方 forceBootMode）
   bool _forceBootBusy = false;
-  Timer? _forceBootTimer;
+
+  /// 扫描到的「-BOOT」广播名（设备停在升级模式时唯一可靠的型号来源）
+  String _bootAdvName = '';
 
   // 固件读取 dump（官方 dump 状态机）
   bool _dumpVisible = true; // 固件提取默认展开（本次起不隐藏）
@@ -627,12 +698,30 @@ class _OtaPageState extends State<OtaPage> {
       _ctrl?.onRx(f.type, f.data);
     });
     ble.ble.connected.addListener(_onConn);
+    ble.ble.deviceName.addListener(_onDevName);
+    _loadBuiltinModules();
     _loadVersions();
     _autoSelectModule();
     _promptResumeIfAny();
     _refreshServerInfo();
     _probePeripheral();
   }
+
+  /// 扫内置固件目录（官方 initBuiltinFirmware）→ 刷新列表并夹紧索引
+  Future<void> _loadBuiltinModules() async {
+    final mods = await _scanBuiltinModules();
+    if (!mounted) return;
+    setState(() {
+      _builtinModules = mods;
+      _mainModuleIdx = _clampIdx(_mainModuleIdx, mods.length);
+      _btModuleIdx = _clampIdx(_btModuleIdx, mods.length);
+      _mainFwIdx = _clampIdx(_mainFwIdx, mods[_mainModuleIdx].fw.length);
+      _btFwIdx = _clampIdx(_btFwIdx, mods[_btModuleIdx].bt.length);
+    });
+  }
+
+  static int _clampIdx(int i, int len) =>
+      len <= 0 ? 0 : (i < 0 ? 0 : (i >= len ? len - 1 : i));
 
   Future<void> _probePeripheral() async {
     final ok = await ForceBoot.probe();
@@ -644,8 +733,8 @@ class _OtaPageState extends State<OtaPage> {
   void dispose() {
     _otaSub?.cancel();
     ble.ble.connected.removeListener(_onConn);
+    ble.ble.deviceName.removeListener(_onDevName);
     _btHoldTimer?.cancel();
-    _forceBootTimer?.cancel();
     _dumpEpoch++; // 停止 dump 请求
     // 兜底：若页面被非 PopScope 路径销毁（如系统根导航），中止状态机并恢复 gauge，
     // 避免重试定时器孤儿化持续发帧、gauge 一直暂停。
@@ -659,8 +748,53 @@ class _OtaPageState extends State<OtaPage> {
 
   void _onConn() {
     if (!mounted) return;
+    final name = ble.ble.deviceName.value;
+    if (name.toUpperCase().endsWith('-BOOT')) _bootAdvName = name;
     _loadVersions();
     _autoSelectModule();
+  }
+
+  void _onDevName() {
+    if (!mounted) return;
+    final name = ble.ble.deviceName.value;
+    final boot = name.toUpperCase().endsWith('-BOOT');
+    if (boot != (_bootAdvName.isNotEmpty) || (boot && name != _bootAdvName)) {
+      setState(() => _bootAdvName = boot ? name : '');
+    }
+  }
+
+  /// 设备是否处于升级模式（Boot）
+  ///   判据一：扫描/连接的广播名带 `-BOOT`（连接前即可判定，最可靠）
+  ///   判据二：0xA0 帧 byte3 bit0 == 0（已连接时二次确认；0 是无效帧，排除）
+  bool get _deviceInBoot {
+    if (_bootAdvName.isNotEmpty) return true;
+    final cfg = ble.ble.configBytes;
+    if (!ble.ble.isConnected || cfg == null || cfg.length < 4) return false;
+    return cfg[3] != 0 && (cfg[3] & 1) == 0;
+  }
+
+  /// 刷完运行固件后设备会自己重启进 Boot：3 秒内重扫，看到 -BOOT 立刻提示
+  Future<void> _watchBootAfterFlash() async {
+    for (var i = 0; i < 3; i++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (!mounted) return;
+      try {
+        await ble.ble.startScan();
+        await Future<void>.delayed(const Duration(seconds: 2));
+        await ble.ble.stopScan();
+      } catch (_) {
+        continue;
+      }
+      if (!mounted) return;
+      final hit = ble.ble.scanResults.value
+          .where((d) => d.name.toUpperCase().endsWith('-BOOT'))
+          .toList();
+      if (hit.isNotEmpty) {
+        setState(() => _bootAdvName = hit.first.name);
+        _toast('设备已进入升级模式（${hit.first.name}）');
+        return;
+      }
+    }
   }
 
   /// 官方 autoSelectModule：hw 19→9、7→6；按模块名 TSL\d 匹配自动选中
@@ -746,7 +880,8 @@ class _OtaPageState extends State<OtaPage> {
         }
       }
     } catch (_) {}
-    return _versionText(isFw ? 0x4106 : 0x1000); // 主控 V4.1.6 / BOOT V1.0.0
+    // 设备没上报、本地也没记录 → 不编造版本号，显示「未上报」（同 _MorePageState）
+    return '未上报';
   }
 
   /// 官方 getinfo 新版本提示（fw_ver_new / bt_ver_new）。离线失败静默。
@@ -904,13 +1039,19 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   /// 刷入内置固件（isMain=true 运行固件 / false BOOT 引导）
-  Future<void> _flashBuiltin(bool isMain) async {
+  Future<void> _flashBuiltin(bool isMain, {int? moduleIdx}) async {
     if (!await _guardUpgrade()) return;
     if (!mounted) return;
-    final mod = _builtinModules[isMain ? _mainModuleIdx : _btModuleIdx];
+    if (_builtinModules.isEmpty) {
+      _toast('内置固件目录为空，请重新安装完整包');
+      return;
+    }
+    final idx = _clampIdx(moduleIdx ?? (isMain ? _mainModuleIdx : _btModuleIdx),
+        _builtinModules.length);
+    final mod = _builtinModules[idx];
     final file = isMain
-        ? mod.fw[_mainFwIdx]
-        : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
+        ? (mod.fw.isEmpty ? null : mod.fw[moduleIdx == null ? _clampIdx(_mainFwIdx, mod.fw.length) : 0])
+        : (mod.bt.isEmpty ? null : mod.bt[moduleIdx == null ? _clampIdx(_btFwIdx, mod.bt.length) : 0]);
     if (file == null) {
       _toast('该模块文件夹内没有可刷入的固件');
       return;
@@ -1143,7 +1284,7 @@ class _OtaPageState extends State<OtaPage> {
     }
   }
 
-  /// 强制升级模式（救砖）：手机模拟 FFKJ-BOOT 外设广播（官方 B0813077）。
+  /// 强制升级模式（救砖）：手机模拟 TSL-BOOT 外设广播（官方 B0813077）。
   /// 确认 → 断开连接 → 原生外设广播（62B5）→ 5 秒后自动退出并跳蓝牙页。
   Future<void> _forceBoot() async {
     if (_running || _downloading) {
@@ -1170,14 +1311,17 @@ class _OtaPageState extends State<OtaPage> {
       );
       if (ok != true || !mounted) return;
       await ForceBoot.exit();
-      if (mounted) _toast('已退出强制升级模式');
+      if (mounted) {
+        setState(() {});
+        _toast('已退出强制升级模式');
+      }
       return;
     }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('强制升级模式'),
-        content: const Text('强制升级模式将模拟 FFKJ-BOOT 广播\r\n'
+        content: const Text('强制升级模式将模拟 TSL-BOOT 广播\r\n'
             '设备检测到后强制重启进入升级模式\r\n\r\n'
             '确定进入吗?'),
         actions: [
@@ -1205,17 +1349,13 @@ class _OtaPageState extends State<OtaPage> {
         _toast('开启强制升级模式失败');
         return;
       }
-      _log('强制升级模式已开启（FFKJ-BOOT 广播中）\n'
-          '模块检测到后将强制重启进入升级模式\n'
-          '5 秒后自动退出广播并返回蓝牙页');
-      _forceBootTimer?.cancel();
-      _forceBootTimer = Timer(const Duration(seconds: 5), () async {
-        // 官方 forceBootMode done 后 exit + 跳蓝牙页
-        await ForceBoot.exit();
-        if (!mounted) return;
-        rootTab.value = 1; // 蓝牙页
-        Navigator.of(context).popUntil((r) => r.isFirst);
-      });
+      _log('强制升级模式已开启（广播中）\n'
+          '模块检测到后将强制重启进入升级模式（约 10 秒）\n'
+          '广播不会自动停止，确认后手动点击「退出强制升级模式」');
+      // 官方 forceBoot 无超时：广播一直保持，直到用户手动退出或离开页面。
+      // 早期版本这里有个 5 秒定时器，模块重启还没走完广播就撤了，
+      // 结果"设备重启了但没进升级模式"——已删除，勿再加回。
+      setState(() {}); // 让按钮立即切换为「退出」
     } on MissingPluginException catch (_) {
       // 原生侧没注册 real_tsl/peripheral：只可能是安装包不含该实现
       // （旧包 / 其他 flavour 包）。直接给出可执行的结论，不再抛一串异常名。
@@ -1246,14 +1386,32 @@ class _OtaPageState extends State<OtaPage> {
     final m = RegExp(r'TSL(\d)').firstMatch(tag);
     if (m == null) return null;
     final r = int.parse(m.group(1)!);
-    // 模块在 0xA0 帧 byte0 上报硬件号；实测部分固件该字节为 0（未上报），
-    // 此时退回本机记录（刷写成功后按固件型号写入），仍未知则不做匹配判断——
-    // 绝不能把「未知」当成 TSL_0 去报不匹配。
+    final rHw = _hwFromTag(tag); // 固件型号 → 硬件码（TSL9→19），与设备侧同量纲
+    final hw = _resolveHw();
+    if (hw <= 0) return null;
+    // 量纲修正：以前拿型号数字 9 直接比硬件码 19，导致每次刷 TSL9 都误报「不匹配」
+    return (match: rHw == hw || (r == 6 && hw == 7), r: r, i: hw);
+  }
+
+  /// 设备硬件码（官方口径：只认「确认过的型号」）
+  /// 优先级：0xA0 帧 byte0 上报 > 广播名（TSL9-BOOT → 19）> 刷写成功后写入的缓存。
+  /// 本代模块 byte0 恒为 0，不进 Boot 时不广播型号，所以缓存是常态来源。
+  int _resolveHw() {
     final cfg = ble.ble.configBytes;
     final raw = (cfg != null && cfg.isNotEmpty) ? cfg[0] : 0;
-    final hw = raw > 0 ? raw : _hwCached;
-    if (hw <= 0) return null;
-    return (match: r == hw || (r == 6 && hw == 7), r: r, i: hw);
+    if (raw > 0) return raw;
+    final byName = _hwFromName(ble.ble.deviceName.value);
+    if (byName > 0) return byName;
+    return _hwCached;
+  }
+
+  /// 广播名 → 硬件码（TSL9-BOOT / TSL9 → 19；非 TSL 系不参与型号判定）
+  static int _hwFromName(String? name) {
+    if (name == null) return 0;
+    final m = RegExp(r'^TSL\s*(\d)').firstMatch(name.trim().toUpperCase());
+    if (m == null) return 0;
+    final d = int.parse(m.group(1)!);
+    return d == 9 ? 19 : d;
   }
 
   /// 固件型号 → 硬件号（官方映射：TSL9=19，其余同数字）
@@ -1264,10 +1422,81 @@ class _OtaPageState extends State<OtaPage> {
     return d == 9 ? 19 : d;
   }
 
-  /// 官方 update()/flashBuiltin() 确认弹窗文案 + ne() 硬件匹配
-  Future<bool?> _confirmFlash(String tag, bool isBoot) {
+  /// 官方 120 条指纹表（assets/registry/firmware_sha256.json），一次加载常驻
+  static Map<String, Map<String, dynamic>>? _fwRegistry;
+
+  /// 按 SHA256 查官方发布序列；返回 null = 不在表内
+  Future<Map<String, dynamic>?> _lookupFirmware(Uint8List bin) async {
+    if (_fwRegistry == null) {
+      try {
+        final raw =
+            await rootBundle.loadString('assets/registry/firmware_sha256.json');
+        final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+        _fwRegistry = {for (final e in list) (e['s'] as String): e};
+      } catch (_) {
+        _fwRegistry = const {};
+      }
+    }
+    if (_fwRegistry!.isEmpty) return null;
+    final digest = sha256.convert(bin).toString();
+    return _fwRegistry![digest];
+  }
+
+  /// 官方 update()/flashBuiltin() 确认弹窗文案 + ne() 硬件匹配 + 指纹校验
+  Future<bool?> _confirmFlash(String tag, bool isBoot,
+      {Uint8List? bin}) async {
     final kind = isBoot ? 'BOOT引导' : '运行';
     final hw = _hardwareMatch(tag);
+    // 刷前指纹校验（官方 firmware-registry：命中则显示版本/日期/页数）
+    Map<String, dynamic>? reg;
+    if (bin != null) reg = await _lookupFirmware(bin);
+    if (!mounted) return null; // 异步查表后可能已经离开页面
+    if (bin != null && reg == null) {
+      // 未命中：官方同样允许刷，但要明确告诉用户「这不是官方发布的镜像」
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('未在官方发布序列'),
+          content: Text('这个镜像的 SHA256 不在官方 120 条指纹表里。\r\n\r\n'
+              '型号：$tag\r\n'
+              '大小：${(bin.length / 1024).toStringAsFixed(1)} KB\r\n'
+              'SHA256：${sha256.convert(bin).toString().substring(0, 12)}…\r\n\r\n'
+              '可能是自制/修改版镜像。刷入失败会进 Boot，可再用官方固件救回，\r\n'
+              '但自行确认风险。'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('仍然继续')),
+          ],
+        ),
+      );
+      if (go != true) return false;
+      if (!mounted) return false;
+    }
+    // BOOT 区写坏即变砖（只能 CH340+WCHISPStudio 重烧），不允许跨型号「确认继续」
+    if (isBoot && hw != null && !hw.match) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('已阻止刷写'),
+          content: Text('BOOT 引导固件与硬件不匹配\r\n\r\n'
+              '固件：TSL_${hw.r}\r\n'
+              '硬件：TSL_${hw.i}\r\n\r\n'
+              'BOOT 区写坏后 App 无法恢复，\r\n'
+              '只能拆机用 CH340 + WCHISPStudio 重烧。\r\n\r\n'
+              '运行固件可跨型号试刷，BOOT 不可以。'),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('知道了')),
+          ],
+        ),
+      );
+      return false;
+    }
     if (hw != null && !hw.match) {
       // 官方：识别到固件与硬件不匹配 → 警告弹窗（仍允许确认）
       return showDialog<bool>(
@@ -1333,7 +1562,7 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     // 官方 update()/flashBuiltin()：升级前确认（含 ne() 硬件匹配）
-    final confirmed = await _confirmFlash(tag, isBoot);
+    final confirmed = await _confirmFlash(tag, isBoot, bin: bin);
     if (confirmed != true || !mounted) return;
 
     // 暂停 gauge 保活，避免 0xB0 帧在写页期间插入（尤其刷 BOOT 时 BLE 不断）
@@ -1378,6 +1607,7 @@ class _OtaPageState extends State<OtaPage> {
       hwVer: hwVer,
       onFinished: (ok, msg) async {
         if (ok) {
+          unawaited(_watchBootAfterFlash()); // 刷完可能已进升级模式，2–5 秒内提示
           await _clearSession(await SharedPreferences.getInstance());
           // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本
           await _recordFlashVersion();
@@ -1532,7 +1762,9 @@ class _OtaPageState extends State<OtaPage> {
         _ctrl?.resumeAfterReconnect();
       } else {
         _log('${kOtaAwaitA0TimeoutMs ~/ 1000}s 内未发现模块重新广播，升级中止。\n'
-            '若模块已停在 Boot，可长按解锁后从「BOOT升级」用 1.2.bin 恢复');
+            '模块若停在 Boot 模式，官方只允许刷「运行固件」：\n'
+            '重新连接后请用「运行固件」板块刷主程序固件恢复，\n'
+            '不要在 Boot 模式下刷 BOOT 固件（会被模块拒绝）。');
         _ctrl?.abort();
       }
     } catch (e) {
@@ -1850,12 +2082,15 @@ class _OtaPageState extends State<OtaPage> {
     _dumpLog('已暂停，进度已保留（可点「继续读取」）');
   }
 
-  /// 官方 dumpGen：hw 8→8、9/19→9、其他 6
+  /// 官方 dumpGen：hw 8→8、9/19→9、其他 6。
+  /// 以前只读 0xA0 帧 byte0（本代恒 0）→ 恒 return 6，所有备份都叫 TSL6_rd_…
+  /// 现走 _resolveHw()：帧上报 → 广播名 → 刷写后缓存；真未知返回 0（文件名用 UNKNOWN）。
   int _dumpGen() {
-    final hw = ble.ble.configBytes?.isEmpty == false ? ble.ble.configBytes![0] : 0;
+    final hw = _resolveHw();
     if (hw == 8) return 8;
     if (hw == 9 || hw == 19) return 9;
-    return 6;
+    if (hw == 6 || hw == 7) return 6;
+    return 0;
   }
 
   /// 官方 stamp()：时间戳文件名兜底
@@ -1872,7 +2107,8 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     final n = _dumpStartInt;
-    final name = 'TSL${_dumpGen()}_rd_${n.toRadixString(16).padLeft(5, '0')}-'
+    final gen = _dumpGen();
+    final name = '${gen > 0 ? 'TSL$gen' : 'UNKNOWN'}_rd_${n.toRadixString(16).padLeft(5, '0')}-'
         '${(n + _dumpPos).toRadixString(16).padLeft(5, '0')}_${_stamp()}.bin';
     final data = _dumpPos == _dumpBuf!.length ? _dumpBuf! : Uint8List.sublistView(_dumpBuf!, 0, _dumpPos);
     if (!mounted) return;
@@ -1910,6 +2146,10 @@ class _OtaPageState extends State<OtaPage> {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (_deviceInBoot) ...[
+              _buildBootBanner(),
+              const SizedBox(height: 12),
+            ],
             _buildStatusBar(),
             const SizedBox(height: 12),
             _buildMainCard(),
@@ -2034,6 +2274,113 @@ class _OtaPageState extends State<OtaPage> {
     }
   }
 
+  /// 升级模式识别按钮：按广播名挑出对应模块（TSL9-BOOT → TSL9 目录）
+  int _moduleIdxForBoot() {
+    final hw = _hwFromName(_bootAdvName.isEmpty ? ble.ble.deviceName.value : _bootAdvName);
+    final want = hw == 19 ? 9 : hw;
+    if (want > 0) {
+      for (var i = 0; i < _builtinModules.length; i++) {
+        if (_builtinModules[i].name.contains('$want')) return i;
+      }
+    }
+    return _clampIdx(_mainModuleIdx, _builtinModules.length);
+  }
+
+  /// 升级模式横幅：型号用广播名，直接给「继续升级 / 退出升级模式」
+  Widget _buildBootBanner() {
+    final label = _bootAdvName.isEmpty ? '设备处于升级模式' : '设备处于升级模式（$_bootAdvName）';
+    final busy = _running || _downloading;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.orange.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.system_update_alt,
+                  size: 16, color: Colors.orange),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(label,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+              '模块已重启进引导区。此时只能刷「运行固件」，BOOT 引导区不可写。',
+              style: TextStyle(fontSize: 11, height: 1.5)),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  onPressed: busy ? null : () => _flashBuiltin(true, moduleIdx: _moduleIdxForBoot()),
+                  style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 10)),
+                  child: const Text('继续升级', style: TextStyle(fontSize: 13)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: busy ? null : _exitBootMode,
+                  style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 10)),
+                  child: const Text('退出升级模式',
+                      style: TextStyle(fontSize: 13)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 退出升级模式：先退手机广播；否则发 0xA5 让模块重启回运行态
+  Future<void> _exitBootMode() async {
+    if (ForceBoot.isModeActive()) {
+      await ForceBoot.exit();
+      if (!mounted) return;
+      setState(() => _forceBootActive = false);
+      _toast('已退出强制升级模式');
+      return;
+    }
+    final uid = ble.uid;
+    if (uid == null || uid.length < 14) {
+      _toast('未获取到设备 UID，请重新连接模块后再试');
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('退出升级模式'),
+        content: const Text('将向模块发送重启命令（0xA5），让它回到运行态。\r\n\r\n'
+            '若 30 秒内没有回到运行态，说明引导区不支持该命令，\r\n'
+            '请改用「继续升级」刷入运行固件退出。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('发送重启')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ble.ble.reboot(Uint8List.fromList(uid));
+    _toast('已发送重启命令；若无反应请用「继续升级」刷运行固件');
+  }
+
   Widget _buildBootCard() {
     final verNew = _btVerNew.isNotEmpty ? ' · 新版本 $_btVerNew' : '';
     return Card(
@@ -2087,13 +2434,32 @@ class _OtaPageState extends State<OtaPage> {
             const SizedBox(height: 8),
             Text('BOOT 引导固件 · 当前 $_btVer$verNew',
                 style: const TextStyle(color: Colors.grey, fontSize: 12)),
+            if (_deviceInBoot) ...[
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border:
+                      Border.all(color: Colors.orange.withValues(alpha: 0.35)),
+                ),
+                child: const Text(
+                    '设备处于升级模式：Boot 态下无法写引导区。\n'
+                    '请先用上方「继续升级」刷运行固件退出升级模式。',
+                    style: TextStyle(fontSize: 11, height: 1.6)),
+              ),
+            ],
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: (_running || _downloading || !_btUnlocked)
-                    ? null
-                    : _localUpgrade,
+                onPressed:
+                    (_running || _downloading || !_btUnlocked || _deviceInBoot)
+                        ? null
+                        : _localUpgrade,
                 icon: const Icon(Icons.folder_open),
                 label: const Text('选择本地 BOOT 固件刷写'),
               ),
@@ -2137,7 +2503,7 @@ class _OtaPageState extends State<OtaPage> {
                     : _forceBoot,
                 icon: Icon(isForceBoot ? Icons.stop_circle : Icons.radio_button_checked,
                     color: isForceBoot ? Colors.redAccent : Colors.orange),
-                label: Text(isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 FFKJ-BOOT 广播）',
+                label: Text(isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 TSL-BOOT 广播）',
                     style: const TextStyle(fontSize: 13)),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 12),
@@ -2146,6 +2512,24 @@ class _OtaPageState extends State<OtaPage> {
                 ),
               ),
             ),
+            if (isForceBoot) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                      color: Colors.redAccent.withValues(alpha: 0.35)),
+                ),
+                child: const Text(
+                    '广播中，不会自动停止。\n'
+                    '请等待模块重启（约 10 秒）并确认是否进入升级模式，\n'
+                    '再手动点上方按钮退出。',
+                    style: TextStyle(fontSize: 11, height: 1.6)),
+              ),
+            ],
             const SizedBox(height: 6),
             Row(
               children: [
@@ -2294,6 +2678,10 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   void _btHoldStart() {
+    if (_deviceInBoot) {
+      _toast('设备处于升级模式，BOOT 引导区不可写');
+      return;
+    }
     if (_btUnlocked || _running || _downloading) return;
     _btHoldTimer?.cancel();
     _btHoldLeft = _btHoldSec;
