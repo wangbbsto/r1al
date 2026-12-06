@@ -10,6 +10,10 @@ import '../app.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/settings.dart';
 import '../core/theme.dart';
+import 'blebtn_page.dart';
+import 'blehost_page.dart';
+import 'maintenance_page.dart';
+import 'rgb_page.dart';
 
 /// 控制页（官方 4.0.2 set 页布局，用户验收稿）：
 /// 3 个子 tab（快捷功能 / AP辅助 / 基础参数）+ 公共区
@@ -287,6 +291,8 @@ class _ParameterPageState extends State<ParameterPage> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
               children: [
                 if (!_canWrite) _lockBanner(),
+                _toolsCard(),
+                _pwdTile(),
                 if (_rxDiag.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 6),
@@ -403,6 +409,209 @@ class _ParameterPageState extends State<ParameterPage> {
       .toList();
 
   Widget _section(String title) => R1Section(title);
+
+  /// 顶部模块工具入口（从「我的」收进来）
+  Widget _toolsCard() {
+    Widget item(IconData icon, String label, VoidCallback onTap) => Expanded(
+          child: R1Pressable(
+            onTap: onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+              child: Column(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: R1Theme.cardSoft,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(icon, size: 19, color: R1Theme.pri),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: R1Theme.main)),
+                ],
+              ),
+            ),
+          ),
+        );
+
+    void go(Widget page) => Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => page));
+
+    return Card(
+      margin: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        child: Row(
+          children: [
+            item(Icons.keyboard_alt_outlined, '蓝牙按钮配对',
+                () => go(const BleBtnPage())),
+            item(Icons.bluetooth_connected, '蓝牙按钮',
+                () => go(const BleHostPage())),
+            item(Icons.lightbulb_outline, '氛围灯', () => go(const RgbPage())),
+            item(Icons.handyman_outlined, '维护模式',
+                () => go(const MaintenancePage())),
+            item(Icons.power_settings_new, '重启模块', _rebootModule),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pwdTile() => Card(
+        child: R1Pressable(
+          onTap: _changePassword,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            child: Row(
+              children: [
+                Icon(Icons.password, size: 19, color: R1Theme.pri),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('修改密码',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: R1Theme.main)),
+                ),
+                Icon(Icons.chevron_right, size: 18, color: R1Theme.sub),
+              ],
+            ),
+          ),
+        ),
+      );
+
+  Future<void> _rebootModule() async {
+    final uid = ble.uid;
+    if (!ble.ble.isConnected || uid == null) {
+      R1Toast.show(context, '先连接模块', err: true);
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重启模块'),
+        content: const Text('重启期间蓝牙会断开，需要重新连接。确定重启吗？'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('重启')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ble.ble.reboot(uid);
+      if (mounted) R1Toast.show(context, '重启指令已发送');
+    } catch (e) {
+      if (mounted) R1Toast.show(context, '发送失败：$e', err: true);
+    }
+  }
+
+  /// 修改密码（0xA9：deviceInfo[0..17] + 旧4位 + 新4位，共 26B）
+  Future<void> _changePassword() async {
+    final info = ble.ble.deviceInfoFrame;
+    if (info == null || info.length < 18) {
+      R1Toast.show(context, '先连接模块读取设备信息', err: true);
+      return;
+    }
+    final oldCtl = TextEditingController();
+    final newCtl = TextEditingController();
+    final againCtl = TextEditingController();
+    String? err;
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
+        Widget field(String label, TextEditingController c) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: TextField(
+                controller: c,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                obscureText: true,
+                decoration: InputDecoration(labelText: label, counterText: ''),
+              ),
+            );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+              16, 16, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('修改模块密码',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: R1Theme.main)),
+              const SizedBox(height: 4),
+              Text('4 位数字，修改后需用新密码重新连接',
+                  style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+              const SizedBox(height: 12),
+              field('原密码', oldCtl),
+              field('新密码', newCtl),
+              field('确认新密码', againCtl),
+              if (err != null)
+                Text(err!,
+                    style: TextStyle(fontSize: 12, color: R1Theme.danger)),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消')),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () {
+                        final o = oldCtl.text, n = newCtl.text, a = againCtl.text;
+                        if (o.length != 4 || n.length != 4 || a.length != 4) {
+                          setSheet(() => err = '密码必须是 4 位数字');
+                          return;
+                        }
+                        if (n != a) {
+                          setSheet(() => err = '两次输入的新密码不一致');
+                          return;
+                        }
+                        Navigator.pop(ctx, true);
+                      },
+                      child: const Text('确定'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      }),
+    );
+    if (ok != true || !mounted) return;
+    final payload = <int>[
+      ...info.sublist(0, 18),
+      ...oldCtl.text.codeUnits,
+      ...newCtl.text.codeUnits,
+    ];
+    try {
+      await ble.ble.send(Op.legacyWl4, payload);
+      if (mounted) R1Toast.show(context, '修改密码指令已发送');
+    } catch (e) {
+      if (mounted) R1Toast.show(context, '发送失败：$e', err: true);
+    }
+  }
 
   Widget _quickList() => Card(
         child: Column(

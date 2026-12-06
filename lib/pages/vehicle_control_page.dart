@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -6,7 +7,10 @@ import '../core/ui.dart';
 
 import '../app.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../core/proto/opcodes.dart';
+import '../core/proto/settings.dart';
 import '../core/theme.dart';
 
 /// 车辆控制全屏子页（首页「车辆控制」入口；官方 vehicle 页结构）：
@@ -20,6 +24,69 @@ class VehicleControlPage extends StatefulWidget {
 
 class _VehicleControlPageState extends State<VehicleControlPage> {
   final Map<String, bool> _sw = {};
+  int _wheelSide = 0; // 0=左 1=右
+  String _nameD = '主驾座椅';
+  String _nameP = '副驾座椅';
+  Uint8List? _paramBuf;
+
+  StreamSubscription? _rxSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    _loadNames();
+    final cached = ble.ble.configBytes;
+    if (cached != null) _paramBuf = cached;
+    if (ble.ble.isConnected) unawaited(ble.ble.queryInfo());
+  }
+
+  void _onFrame(({int type, Uint8List data}) f) {
+    if (f.type == Op.queryInfo && f.data.length >= 60) {
+      if (mounted) setState(() => _paramBuf = Uint8List.fromList(f.data));
+    }
+  }
+
+  @override
+  void dispose() {
+    _rxSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadNames() async {
+    final p = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _nameD = p.getString('seatNameD') ?? '主驾座椅';
+      _nameP = p.getString('seatNameP') ?? '副驾座椅';
+    });
+  }
+
+  Future<void> _renameSeat(bool driver) async {
+    final ctl = TextEditingController(text: driver ? _nameD : _nameP);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名座椅'),
+        content: TextField(
+            controller: ctl,
+            autofocus: true,
+            maxLength: 6,
+            decoration: const InputDecoration(hintText: '最多 6 个字')),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty || !mounted) return;
+    final p = await SharedPreferences.getInstance();
+    await p.setString(driver ? 'seatNameD' : 'seatNameP', name);
+    if (mounted) setState(() => driver ? _nameD = name : _nameP = name);
+  }
 
   Future<void> _sendFun(int code, String label) async {
     if (!ble.ble.isConnected) {
@@ -99,9 +166,9 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
           children: [
-            // 顶部：座椅记忆 + 车门/前备箱/后备箱（用户指定置顶）
-            const R1Section('座椅记忆（点击=恢复，长按=保存）'),
-            _memoryCard(),
+            // 顶部：座椅与记忆（主驾/副驾两张卡，按摩开关在卡内右上角）
+            const R1Section('座椅与记忆'),
+            _seatSection(),
             const R1Section('车门 / 前备箱 / 后备箱'),
             _doorCard(),
             const R1Section('灯光喇叭'),
@@ -133,15 +200,10 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
               ('开启漂移', VehicleCmd.driftOn),
               ('关闭漂移', VehicleCmd.driftOff),
             ], viaVehicle: true),
-            const R1Section('座椅按摩'),
-            _swCard(const [
-              ('主驾按摩', VehicleCmd.massageDriverOn, VehicleCmd.massageDriverOff),
-              ('副驾按摩', VehicleCmd.massagePassengerOn, VehicleCmd.massagePassengerOff),
-            ]),
-            const R1Section('座椅调节（按住=调节，松开=停止）'),
-            _seatCard(),
-            const R1Section('模拟滚轮（0xBB 功能码）'),
+            const R1Section('模拟滚轮'),
             _wheelCard(),
+            const R1Section('座舱便利'),
+            _cabinCard(),
           ],
         ),
       ),
@@ -482,70 +544,380 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     } catch (_) {}
   }
 
-  Widget _wheelCard() {
-    // 左/右滚轮两块并排，每块一个小五向面板（按钮缩小）
-    Widget cell(String label, int code, {bool accent = false, bool flex = true}) {
-      final inner = R1Pressable(
-        onTap: () => _sendWheel(code, label),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          decoration: BoxDecoration(
-            color: R1Theme.cardSoft,
-            borderRadius: BorderRadius.circular(7),
-            border: Border.all(color: R1Theme.line2),
-          ),
-          child: Center(
-            child: Text(label,
-                style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: accent ? R1Theme.pri : R1Theme.main)),
-          ),
-        ),
-      );
-      return flex ? Expanded(child: inner) : inner;
-    }
 
-    Widget panel(String title, List<(int, String)> keys) {
-      final k = keys; // 0=中 1=上 2=下 3=左 4=右
-      return Expanded(
+  // ---------------- 座椅与记忆（主驾/副驾两卡） ----------------
+
+  Widget _seatSection() => Column(
+        children: [
+          _seatCardNew(true),
+          const SizedBox(height: 12),
+          _seatCardNew(false),
+        ],
+      );
+
+  Widget _seatCardNew(bool driver) {
+    final name = driver ? _nameD : _nameP;
+    final massKey = driver ? 'massageD' : 'massageP';
+    final dirs = driver
+        ? const [
+            (VehicleCmd.seatFrontDriver, '前移'),
+            (VehicleCmd.seatRearDriver, '后移'),
+            (VehicleCmd.seatFrontDriver + 2, '靠背前'),
+            (VehicleCmd.seatRearDriver + 2, '靠背后'),
+          ]
+        : const [
+            (VehicleCmd.seatFrontPassenger, '前移'),
+            (VehicleCmd.seatRearPassenger, '后移'),
+            (VehicleCmd.seatFrontPassenger + 2, '靠背前'),
+            (VehicleCmd.seatRearPassenger + 2, '靠背后'),
+          ];
+    final mems = driver
+        ? const [
+            (VehicleCmd.memoryDriver1, '记忆1'),
+            (VehicleCmd.memoryDriver2, '记忆2'),
+            (VehicleCmd.memoryDriver3, '记忆3'),
+            (VehicleCmd.memoryDriverQueen, '女王'),
+            (VehicleCmd.memoryDriverCamp, '露营'),
+          ]
+        : const [
+            (VehicleCmd.memoryPassenger1, '记忆1'),
+            (VehicleCmd.memoryPassenger2, '记忆2'),
+            (VehicleCmd.memoryPassenger3, '记忆3'),
+            (VehicleCmd.memoryPassengerQueen, '女王'),
+            (VehicleCmd.memoryPassengerCamp, '露营'),
+          ];
+    final massageOn = _sw[massKey] ?? false;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title,
-                style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: R1Theme.main)),
-            const SizedBox(height: 6),
-            cell(k[1].$2, k[1].$1, flex: false),
-            const SizedBox(height: 5),
             Row(
               children: [
-                cell(k[3].$2, k[3].$1),
-                const SizedBox(width: 5),
-                // 中间键统一显示 OK（保留原功能码：左=播放/暂停、右=最高限速）
-                cell('OK', k[0].$1, accent: true),
-                const SizedBox(width: 5),
-                cell(k[4].$2, k[4].$1),
+                Text(name,
+                    style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: R1Theme.main)),
+                const SizedBox(width: 6),
+                R1Pressable(
+                  onTap: () => _renameSeat(driver),
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                        color: R1Theme.cardSoft,
+                        borderRadius: BorderRadius.circular(8)),
+                    child: Icon(Icons.edit_outlined,
+                        size: 15, color: R1Theme.pri),
+                  ),
+                ),
+                const Spacer(),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(driver ? '主驾按摩' : '副驾按摩',
+                        style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: R1Theme.pri)),
+                    SizedBox(
+                      height: 30,
+                      child: FittedBox(
+                        fit: BoxFit.contain,
+                        child: Switch(
+                          value: massageOn,
+                          onChanged: (_) => _toggle(
+                              massKey,
+                              driver ? '主驾按摩' : '副驾按摩',
+                              driver
+                                  ? VehicleCmd.massageDriverOn
+                                  : VehicleCmd.massagePassengerOn,
+                              driver
+                                  ? VehicleCmd.massageDriverOff
+                                  : VehicleCmd.massagePassengerOff),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
-            const SizedBox(height: 5),
-            cell(k[2].$2, k[2].$1, flex: false),
+            Text(driver ? '点按记忆恢复，长按保存' : '含副驾按摩与记忆控制',
+                style: TextStyle(fontSize: 11.5, color: R1Theme.sub)),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                for (var i = 0; i < dirs.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: _HoldPad(
+                      cmd: dirs[i].$1,
+                      label: dirs[i].$2,
+                      onSend: (c) => _sendVehicle(c, dirs[i].$2),
+                      onStop: () =>
+                          _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (var i = 0; i < mems.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: R1Pressable(
+                      onTap: () => _restoreMemory(mems[i].$1, mems[i].$2),
+                      onLongPress: () => _saveMemory(mems[i].$1, mems[i].$2),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        decoration: BoxDecoration(
+                          color: R1Theme.cardSoft,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: R1Theme.line2),
+                        ),
+                        child: Center(
+                          child: Text(mems[i].$2,
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: R1Theme.main)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restoreMemory(int cmd, String label) async {
+    if (!ble.ble.isConnected) {
+      _toast('先连接蓝牙');
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('恢复$label'),
+        content: Text('确定把座椅恢复到「$label」的位置吗？'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('恢复')),
+        ],
+      ),
+    );
+    if (ok == true) await _sendVehicle(cmd, '恢复$label');
+  }
+
+  // ---------------- 座舱便利 ----------------
+
+  Widget _cabinCard() {
+    Widget row(SettingsField f) {
+      final v = _paramBuf == null
+          ? f.defaultValue
+          : A3Settings.decodeField(_paramBuf!, f);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(f.name,
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: R1Theme.main)),
+            const SizedBox(height: 2),
+            Text(f.desc, style: TextStyle(fontSize: 11, color: R1Theme.sub)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final (val, name) in f.options)
+                  R1Pressable(
+                    onTap: () => _setParam(f, val),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: v == val
+                            ? R1Theme.pri.withValues(alpha: .14)
+                            : Colors.transparent,
+                        border: Border.all(
+                            color: v == val ? R1Theme.pri : R1Theme.line),
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                      child: Text(name,
+                          style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: v == val
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                              color: v == val ? R1Theme.pri : R1Theme.main)),
+                    ),
+                  ),
+              ],
+            ),
           ],
         ),
       );
     }
 
+    final fields = A3Settings.fields
+        .where((f) => f.section == '座舱便利')
+        .toList();
+    return Card(
+      child: Column(
+        children: [
+          for (var i = 0; i < fields.length; i++) ...[
+            if (i > 0)
+              Divider(height: 1, indent: 14, endIndent: 14, color: R1Theme.line),
+            row(fields[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _setParam(SettingsField f, int val) async {
+    final base = _paramBuf ?? ble.ble.configBytes;
+    if (!ble.ble.isConnected || base == null) {
+      _toast('先连接模块读取参数', err: true);
+      return;
+    }
+    try {
+      final out = A3Settings.merge(base, {f.id: val});
+      await ble.ble.writeParams(out);
+      if (!mounted) return;
+      setState(() => _paramBuf = out);
+      _toast('「${f.name}」已设置');
+    } catch (e) {
+      _toast('发送失败：$e', err: true);
+    }
+  }
+
+  // ---------------- 模拟滚轮 ----------------
+
+  Widget _wheelCard() {
+    final keys = _wheelSide == 0 ? _wheelLeftKeys : _wheelRightKeys;
+    Widget key(String label, int code, {bool center = false}) => R1Pressable(
+          onTap: () => _sendWheel(code, label),
+          child: Container(
+            width: center ? 62 : 60,
+            height: center ? 62 : 50,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: R1Theme.card,
+              borderRadius: BorderRadius.circular(center ? 31 : 12),
+              border: Border.all(color: R1Theme.line2),
+              boxShadow: [
+                BoxShadow(
+                    color: const Color(0xFF0F172A).withValues(alpha: .06),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2)),
+              ],
+            ),
+            child: Text(label,
+                style: TextStyle(
+                    fontSize: center ? 13 : 12,
+                    fontWeight: FontWeight.w700,
+                    color: R1Theme.main)),
+          ),
+        );
+
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+        child: Column(
           children: [
-            panel('左滚轮', _wheelLeftKeys),
-            const SizedBox(width: 12),
-            panel('右滚轮', _wheelRightKeys),
+            Row(
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('模拟滚轮',
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: R1Theme.main)),
+                    const SizedBox(height: 3),
+                    Text('当前操作 · ${_wheelSide == 0 ? '左滚轮' : '右滚轮'}',
+                        style:
+                            TextStyle(fontSize: 12, color: R1Theme.sub)),
+                  ],
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF3F4759),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < 2; i++)
+                        R1Pressable(
+                          onTap: () => setState(() => _wheelSide = i),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: _wheelSide == i
+                                  ? const Color(0xFF22D3EE)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            child: Text(i == 0 ? '左滚轮' : '右滚轮',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: _wheelSide == i
+                                        ? const Color(0xFF062A33)
+                                        : Colors.white70)),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Center(
+              child: Container(
+                width: 232,
+                height: 232,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFEAF4FB),
+                  shape: BoxShape.circle,
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Align(alignment: const Alignment(0, -0.66),
+                        child: key(keys[1].$2, keys[1].$1)),
+                    Align(alignment: const Alignment(0, 0.66),
+                        child: key(keys[2].$2, keys[2].$1)),
+                    Align(alignment: const Alignment(-0.66, 0),
+                        child: key(keys[3].$2, keys[3].$1, center: false)),
+                    Align(alignment: const Alignment(0.66, 0),
+                        child: key(keys[4].$2, keys[4].$1, center: false)),
+                    key('确认', keys[0].$1, center: true),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -629,4 +1001,5 @@ class _HoldPadState extends State<_HoldPad> {
       ),
     );
   }
+
 }
