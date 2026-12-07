@@ -377,6 +377,142 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 顶部电量公里数模块（复用仪表盘圆形 SOC 环，尺寸适中；0xB0 订阅驱动）
+
+  // ---------- 车型 / CAN 总线（官方 pages/index 同款） ----------
+  /// 官方 0xA0 VIN 解析：178B 帧 byte46..62；其余帧 byte40==1 时 byte41..57
+  static String _parseVin(Uint8List cfg) {
+    final len = cfg.length;
+    if (len < 58) return '';
+    List<int> slice;
+    if (len == 178) {
+      if (cfg[46] == 255) return '';
+      slice = cfg.sublist(46, 63);
+    } else {
+      if (len <= 40 || cfg[40] != 1) return '';
+      slice = cfg.sublist(41, 58);
+    }
+    final sb = StringBuffer();
+    for (final b in slice) {
+      if (b == 0 || b == 255) break;
+      if (b < 32 || b > 126) return '';
+      sb.writeCharCode(b);
+    }
+    return sb.toString();
+  }
+
+  /// VIN 第 4 位 → 车型（官方 VehicleIdentity 同款）
+  static String? _vinModel(String vin) {
+    if (vin.isEmpty || vin.length < 4) return null;
+    switch (vin[3].toUpperCase()) {
+      case '3':
+        return '特斯拉 Model 3';
+      case 'Y':
+        return '特斯拉 Model Y';
+      case 'S':
+        return '特斯拉 Model S';
+      case 'X':
+        return '特斯拉 Model X';
+    }
+    return null;
+  }
+
+  /// 官方 getVehicleType：dat0 低 5 位查表 + 子型号 + 'P' 后缀
+  static String _vehicleType(int hw, int dat0, int esp) {
+    const subtypes = ['', '老款3', '老款Y', '普通3', '普通Y', '焕新3', '焕新Y',
+      '新S', '新X', '焕新YL', '其它'];
+    const hw5Table = ['未识别', '特斯拉普通3Y', '特斯拉焕新3Y', '特斯拉老SX',
+      '特斯拉新SX', '小鹏P7', '小鹏', '理想', '阿维塔', '奔驰', '小米SU7',
+      '小米YU7', '智界R7/S7', '小鹏M03老款', '岚图-梦想家', '岚图-知音/FREE', '其它'];
+    const defTable = ['未识别', '特斯拉', '问界M5新款', '问界M7老款', '问界M7新款',
+      '问界/享界/尊界/尚界', '问界M5-ADS4.0+', '其它'];
+    final i = dat0 & 31;
+    final table = hw == 5 ? hw5Table : defTable;
+    var l = i < table.length ? table[i] : '其它';
+    if ((hw == 6 || hw == 8 || hw == 19) && i == 1) {
+      final a = (esp >> 4) & 15;
+      l += a < subtypes.length ? subtypes[a] : '其它';
+      if (((dat0 >> 7) & 1) == 1) l += 'P';
+    }
+    return l;
+  }
+
+  /// 当前车型名（VIN 优先，回退 dat0 表；未连接/无帧为空）
+  String get _modelName {
+    final cfg = ble.ble.configBytes;
+    if (cfg == null || cfg.length < 3) return '';
+    final byVin = _vinModel(_parseVin(cfg));
+    if (byVin != null) return byVin;
+    final t = _vehicleType(cfg[0], cfg.length > 22 ? cfg[22] : 0,
+        cfg.length > 3 ? cfg[3] : 0);
+    return t == '未识别' ? '' : t;
+  }
+
+  /// CAN 总线状态位（官方 byte23：bit0 CAN1、bit1 CAN2、bit2 CAN3、bit3 新车型）
+  int get _canBits {
+    final cfg = ble.ble.configBytes;
+    if (cfg == null || cfg.length < 24) return 0;
+    return cfg[23];
+  }
+
+  /// 首页底部一行：车型 + CAN1/2/3 连接点（D 稿；不显示 VIN）
+  Widget _modelCanRow() {
+    final model = _modelName;
+    final bits = _canBits;
+    Widget dot(int mask, String label) {
+      final on = (bits & mask) != 0;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: on ? R1Theme.green : const Color(0xFFCBD5E1),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(label,
+              style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: on ? R1Theme.green : R1Theme.sub)),
+        ],
+      );
+    }
+
+    return Column(
+      children: [
+        Container(height: 1, color: R1Theme.line2),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  ble.ble.isConnected
+                      ? (model.isEmpty ? '车型未识别' : model)
+                      : '未连接模块',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: R1Theme.main),
+                ),
+              ),
+              dot(1, 'CAN1'),
+              const SizedBox(width: 10),
+              dot(2, 'CAN2'),
+              const SizedBox(width: 10),
+              dot(4, 'CAN3'),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _socCard() {
     final g = ble.ble.lastGauge;
     final pctStr = g?.batteryPercent ?? '--';
@@ -386,7 +522,10 @@ class _HomePageState extends State<HomePage> {
     final gear = g?.gearLabel ?? '-';
     final unit = g?.unit ?? 'KM/H';
     return Card(
-      child: Padding(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
@@ -454,6 +593,9 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+          ),
+          _modelCanRow(),
+        ],
       ),
     );
   }

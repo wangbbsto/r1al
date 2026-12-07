@@ -41,7 +41,8 @@ android {
     productFlavors {
         create("full") {
             dimension = "mode"
-            versionName = "1.84"
+            // 版本号统一由 pubspec.yaml 提供（旧实现硬编码 1.84 会覆盖 pubspec）
+            versionName = flutter.versionName
         }
         create("lite") {
             dimension = "mode"

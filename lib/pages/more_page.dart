@@ -99,7 +99,7 @@ class _MorePageState extends State<MorePage> {
     });
     if (ble.ble.isConnected && cfg != null && cfg.length >= 18) {
       uid = _fmtUid(cfg.sublist(4, 16));
-      _loadVersionCached((cfg[2] << 8) | (cfg.length > 58 ? cfg[58] : 0), uid, true).then((v) {
+      _loadVersionCached(_fwWord(cfg), uid, true).then((v) {
         if (mounted) setState(() => _fwVer = v);
       });
       _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
@@ -875,7 +875,7 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     final uid = ble.uid;
-    _loadVersionCached((cfg[2] << 8) | (cfg.length > 58 ? cfg[58] : 0), uid, true).then((v) {
+    _loadVersionCached(_fwWord(cfg), uid, true).then((v) {
       if (mounted) setState(() => _fwVer = v);
     });
     _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
@@ -1200,14 +1200,12 @@ class _OtaPageState extends State<OtaPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                    matched
-                        ? '已自动匹配：硬件 ${hw == 19 ? 'TSL9' : (hw == 0 ? '未识别' : 'TSL$hw')} · 目录 ${mod.name}'
-                        : '未匹配到硬件，请手动选择模块与固件',
-                    style: TextStyle(
-                        fontSize: 12,
-                        color: matched ? R1Theme.sub : R1Theme.warn)),
-                const SizedBox(height: 10),
+                // 匹配成功不打扰（不显示「已自动匹配」），只在未匹配时提示手动选
+                if (!matched) ...[
+                  Text('未匹配到硬件，请手动选择模块与固件',
+                      style: TextStyle(fontSize: 12, color: R1Theme.warn)),
+                  const SizedBox(height: 10),
+                ],
                 Text('硬件模块',
                     style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                 const SizedBox(height: 6),
@@ -2988,4 +2986,20 @@ class _OtaPageState extends State<OtaPage> {
       ],
     );
   }
+}
+
+/// 主控/BOOT 版本字：byte2 为高字节，byte58 为低字节。
+/// ⚠️ 178B 长帧里 byte46..62 是 VIN，byte58 已被 VIN 第 13 位占用，
+/// 不能再当版本低字节（否则 VIN 里的 "3" 会把 4.1.x 显示成 4.1.33 / 1.0.33）。
+/// 该长度下只取高字节（版本显示为 X.Y.0），与官方「版本未知」判定一致。
+int _fwWord(Uint8List cfg) {
+  final hi = cfg[2] << 8;
+  if (cfg.length == 178) return hi;
+  return hi | (cfg.length > 58 ? cfg[58] : 0);
+}
+
+int _btWord(Uint8List cfg) {
+  final hi = cfg[1] << 8;
+  if (cfg.length == 178) return hi;
+  return hi | (cfg.length > 58 ? cfg[58] : 0);
 }
