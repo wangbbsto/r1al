@@ -101,21 +101,18 @@ class _RootPageState extends State<RootPage> {
     R1Toast.show(context, '检测到设备变更，请重新解锁', ok: false);
   }
   bool _prompting = false;
-  bool _actChecked = false;
+  bool _actPrompting = false;
   DateTime? _lastPwdAutoAt; // 自动用缓存密码验证的节流时间
-  String _actPromptedAddr = ''; // 已弹过「未激活」的设备，防重连后重复弹
+  DateTime? _lastActPromptAt; // 未激活弹窗节流（官方 3s）
+  String _actPromptedAddr = ''; // 同一设备每次连接只提示一次
 
-  /// 连接状态变化：每次连接重置一次性检查标记，连上 4s 后自检激活状态
+  /// 连接状态变化：断开则允许下次重新提示；连上 7s 仍未认证 → 弹密码框
   void _onConnChanged() {
     if (!mounted) return;
-    _actChecked = false;
-    if (!ble.ble.connected.value) return;
-    Future<void>.delayed(const Duration(seconds: 4), () {
-      if (!mounted || !ble.ble.connected.value) return;
-      unawaited(_checkActivation());
-    });
-    // 7s 仍未认证（典型：模块恢复出厂后旧密码失效）→ 主动弹密码框，
-    // 不让页面永远停在「等待密码验证」
+    if (!ble.ble.connected.value) {
+      _actPromptedAddr = '';
+      return;
+    }
     Future<void>.delayed(const Duration(seconds: 7), () {
       if (!mounted || !ble.ble.connected.value) return;
       if (ble.ble.authenticated.value) return;
@@ -123,81 +120,71 @@ class _RootPageState extends State<RootPage> {
     });
   }
 
-  /// 连上后自检模块激活状态：02 = 未激活 → 询问是否立即激活
-  Future<void> _checkActivation() async {
-    if (_actChecked || !mounted || !ble.ble.connected.value) return;
-    // 刷写/强制升级模式期间绝不能插 0xAF 帧
-    if (otaActive.value || ForceBoot.isModeActive()) return;
-    _actChecked = true;
-    final uid = ble.ble.uid;
-    if (uid == null || uid.length < 12) {
-      _actChecked = false;
-      return;
-    }
-    final st = await ble.ble.probeActivation();
+  /// 对齐官方小程序：模块主动上报 0xAF=02 才提示「是否现在激活」，
+  /// 不是 App 发 FF FF 自检问出来的。3s 节流 + 同设备每次连接只提示一次。
+  void _onActivateStatus() {
     if (!mounted) return;
-    if (st == null) {
-      _actChecked = false; // 无响应（模块忙/OTA），下次连接再试
+    if (ble.ble.activateStatus.value != 2) return;
+    if (otaActive.value || ForceBoot.isModeActive()) return;
+    if (_actPrompting) return;
+    final now = DateTime.now();
+    if (_lastActPromptAt != null &&
+        now.difference(_lastActPromptAt!) < const Duration(seconds: 3)) {
       return;
     }
-    if (st != 2) return; // 0/1 = 已激活或母版，不打扰
     final addr = ble.ble.deviceAddress.value;
-    if (_actPromptedAddr == addr) return; // 同一设备本轮只提示一次
+    if (_actPromptedAddr == addr) return;
+    _lastActPromptAt = now;
     _actPromptedAddr = addr;
+    unawaited(_promptActivation());
+  }
+
+  Future<void> _promptActivation() async {
+    _actPrompting = true;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('模块未激活'),
-        content: const Text('检测到当前模块尚未激活，激活后才能正常读写参数。\n是否立即激活？'),
+        title: const Text('提示'),
+        content: const Text('设备未激活\n\n是否现在激活?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('稍后'),
+            child: const Text('取消'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('立即激活'),
+            child: const Text('激活'),
           ),
         ],
       ),
     );
-    if (go != true || !mounted) return;
-    final code = await _runActivation(uid);
-    if (!mounted) return;
-    if (code == 1) {
-      _actPromptedAddr = '';
-      R1Toast.show(context, '模块已激活');
-      unawaited(ble.ble.queryInfo());
-    } else if (code == 2) {
-      R1Toast.show(context, '激活未成功：模块仍未激活', ok: false);
-    } else {
-      R1Toast.show(context, '激活失败，请到「模块管理 → 激活设备」手动激活',
-          ok: false);
-    }
+    _actPrompting = false;
+    if (go == true) await _activateDevice();
   }
 
-  /// 官方候选链：UID 12 位移各算一码，逐帧尝试，命中即停
-  Future<int> _runActivation(List<int> uid) async {
-    final probe = await ble.ble.sendActivation(const [0xFF, 0xFF],
+  /// 对齐官方 activateDevice：只发单个 uidToKey(UID 前 12B)，
+  /// 不再跑 12 位移候选链（官方源码就是单码）
+  Future<void> _activateDevice() async {
+    final uid = ble.ble.uid;
+    if (uid == null || uid.length < 12) {
+      R1Toast.show(context, '未获取到有效设备 UID，请先连接模块', ok: false);
+      return;
+    }
+    final key = uidToKey(uid.take(12).toList());
+    final r = await ble.ble.sendActivation([(key >> 8) & 0xFF, key & 0xFF],
         wait: const Duration(milliseconds: 2000));
-    if (probe == 1) return 1; // 恒放行母版
-    final base = uid.take(12).toList();
-    final cands = <int>[];
-    for (var sh = 0; sh < 12; sh++) {
-      cands.add(uidToKey(List<int>.generate(12, (i) => base[(i + sh) % 12])));
+    if (!mounted) return;
+    if (r == 1) {
+      _actPromptedAddr = '';
+      R1Toast.show(context, '激活成功');
+      unawaited(ble.ble.queryInfo());
+    } else if (r == 2) {
+      R1Toast.show(context, '模块仍未激活', ok: false);
+    } else if (r == 0) {
+      R1Toast.show(context, '激活失败：授权码错误', ok: false);
+    } else {
+      R1Toast.show(context, '未收到模块确认', ok: false);
     }
-    var saw02 = false;
-    var sawAny = false;
-    for (final k in cands) {
-      final r = await ble.ble.sendActivation([(k >> 8) & 0xFF, k & 0xFF]);
-      if (r == 1) return 1;
-      if (r == 0) sawAny = true;
-      if (r == 2) {
-        saw02 = true;
-        sawAny = true;
-      }
-    }
-    return saw02 ? 2 : (sawAny ? 0 : 255);
   }
 
 
@@ -216,6 +203,7 @@ class _RootPageState extends State<RootPage> {
     // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
     _authSub = ble.ble.authEvents.listen(_onAuthEvent);
     ble.ble.connected.addListener(_onConnChanged);
+    ble.ble.activateStatus.addListener(_onActivateStatus);
   }
 
   @override
@@ -223,6 +211,7 @@ class _RootPageState extends State<RootPage> {
     _vinGuard?.cancel();
     _authSub?.cancel();
     ble.ble.connected.removeListener(_onConnChanged);
+    ble.ble.activateStatus.removeListener(_onActivateStatus);
     rootTab.removeListener(_onTabChange);
     super.dispose();
   }

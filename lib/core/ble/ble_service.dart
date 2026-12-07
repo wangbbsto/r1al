@@ -152,6 +152,11 @@ class BleService {
   /// 0xAF 激活指令的回包等待（null = 无人等）
   Completer<int>? _actWait;
 
+  /// 最近一次 0xAF 激活状态（1 成功 / 0 校验失败 / 2 未激活）。
+  /// 模块会主动上报 0xAF=02 告知未激活（官方小程序据此弹窗），
+  /// 因此不能只在有人等待回包时才处理。
+  final ValueNotifier<int?> activateStatus = ValueNotifier<int?>(null);
+
   /// verifyPassword 互斥锁：认证重连期间拒绝再次进入，
   /// 防「254/255 → 自动验证 → 断开重连 → 再 254/255」并发/递归死循环（iOS 实测）。
   bool _verifying = false;
@@ -362,8 +367,10 @@ class BleService {
     for (final f in frames) {
       if (f.type == Op.activate && f.data.isNotEmpty) {
         // 0xAF 激活回包：01 成功 / 00 校验失败 / 02 未激活
+        final st = f.data[0];
+        activateStatus.value = st;
         final w = _actWait;
-        if (w != null && !w.isCompleted) w.complete(f.data[0]);
+        if (w != null && !w.isCompleted) w.complete(st);
       }
       if (f.type == Op.bleKey) {
         // 0xA8 密码校验响应：1=正确 0=错误 254/255=需要密码
@@ -847,12 +854,6 @@ class BleService {
     }
   }
 
-  /// 激活状态自检（官方自检帧 FF FF）：
-  /// 1 = 恒放行母版，0 = 已激活（真校验），2 = 未激活，null = 无响应
-  Future<int?> probeActivation(
-          {Duration wait = const Duration(milliseconds: 2000)}) =>
-      sendActivation(const [0xFF, 0xFF], wait: wait);
-
   /// 把最近一次设备信息帧存到本地。
   /// 官方这部分数据来自服务器（`fun=getinfo`），本工程断网运行，
   /// 因此把「仅用于展示/激活」的设备信息在本地留一份，重开 App 也能看到 UID。
@@ -1018,6 +1019,7 @@ class BleService {
     _gaugeKeepAlive = null;
     authenticated.value = false;
     connected.value = false;
+    activateStatus.value = null;
     state.value = BleState.disconnected;
     lastGauge = null;
     // 断开即清配置缓存：未连接不显示设备信息（用户定制）
@@ -1039,6 +1041,7 @@ class BleService {
     _gaugeKeepAlive = null;
     authenticated.value = false;
     connected.value = false;
+    activateStatus.value = null;
     state.value = BleState.disconnected;
     lastGauge = null;
   }
