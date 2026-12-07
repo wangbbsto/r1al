@@ -216,8 +216,9 @@ class _BlePageState extends State<BlePage> {
       _promptPassword();
     } else if (r == 1) {
       // 自动验证成功：无需动作
-    } else if (ble.ble.userHandsOn) {
-      // 用户手动连接会话：验证失败需要用户介入，弹框（密码已预填）
+    } else if (ble.ble.userHandsOn || r == 255) {
+      // 手动连接，或模块明确回「需要密码」（如恢复出厂后旧密码失效）：
+      // 必须让用户重输，不能静默停在「验证中」
       _prompting = true;
       _promptPassword();
     }
@@ -442,7 +443,7 @@ class _BlePageState extends State<BlePage> {
                               fontSize: 17, fontWeight: FontWeight.w700),
                         ),
                       ),
-                      Text(authed ? '已连接 · 设备信息验证通过' : '验证中…',
+                      Text(authed ? '已连接 · 设备信息验证通过' : '已连接 · 等待密码验证',
                           style:
                               TextStyle(fontSize: 12, color: R1Theme.textSub)),
                     ],
@@ -462,6 +463,28 @@ class _BlePageState extends State<BlePage> {
                 ),
               ],
             ),
+            if (!authed) ...[
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    if (_prompting) return;
+                    _prompting = true;
+                    _promptPassword();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: R1Theme.pri,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(R1Theme.radius),
+                    ),
+                  ),
+                  icon: const Icon(Icons.lock_outline_rounded, size: 18),
+                  label: const Text('输入蓝牙密码'),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
             const SizedBox(height: 14),
             // 断开连接：全宽红色描边按钮，破坏性操作一目了然
             SizedBox(

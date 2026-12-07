@@ -9,6 +9,7 @@ import 'core/ble/ble_controller.dart';
 import 'core/ble/ble_service.dart';
 import 'core/flavor.dart';
 import 'core/license.dart';
+import 'core/proto/activation.dart';
 import 'core/theme.dart';
 import 'core/ui.dart';
 import 'pages/home_page.dart';
@@ -98,6 +99,99 @@ class _RootPageState extends State<RootPage> {
     R1Toast.show(context, '检测到设备变更，请重新解锁', ok: false);
   }
   bool _prompting = false;
+  bool _actChecked = false;
+  bool _pwdAutoTried = false;
+
+  /// 连接状态变化：每次连接重置一次性检查标记，连上 4s 后自检激活状态
+  void _onConnChanged() {
+    if (!mounted) return;
+    _actChecked = false;
+    _pwdAutoTried = false;
+    if (!ble.ble.connected.value) return;
+    Future<void>.delayed(const Duration(seconds: 4), () {
+      if (!mounted || !ble.ble.connected.value) return;
+      unawaited(_checkActivation());
+    });
+    // 7s 仍未认证（典型：模块恢复出厂后旧密码失效）→ 主动弹密码框，
+    // 不让页面永远停在「等待密码验证」
+    Future<void>.delayed(const Duration(seconds: 7), () {
+      if (!mounted || !ble.ble.connected.value) return;
+      if (ble.ble.authenticated.value) return;
+      unawaited(_maybePromptPassword());
+    });
+  }
+
+  /// 连上后自检模块激活状态：02 = 未激活 → 询问是否立即激活
+  Future<void> _checkActivation() async {
+    if (_actChecked || !mounted || !ble.ble.connected.value) return;
+    _actChecked = true;
+    final uid = ble.ble.uid;
+    if (uid == null || uid.length < 12) {
+      _actChecked = false;
+      return;
+    }
+    final st = await ble.ble.probeActivation();
+    if (!mounted) return;
+    if (st == null) {
+      _actChecked = false; // 无响应（模块忙/OTA），下次连接再试
+      return;
+    }
+    if (st != 2) return; // 0/1 = 已激活或母版，不打扰
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('模块未激活'),
+        content: const Text('检测到当前模块尚未激活，激活后才能正常读写参数。\n是否立即激活？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('立即激活'),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final code = await _runActivation(uid);
+    if (!mounted) return;
+    if (code == 1) {
+      R1Toast.show(context, '模块已激活');
+      unawaited(ble.ble.queryInfo());
+    } else if (code == 2) {
+      R1Toast.show(context, '激活未成功：模块仍未激活', ok: false);
+    } else {
+      R1Toast.show(context, '激活失败，请到「模块管理 → 激活设备」手动激活',
+          ok: false);
+    }
+  }
+
+  /// 官方候选链：UID 12 位移各算一码，逐帧尝试，命中即停
+  Future<int> _runActivation(List<int> uid) async {
+    final probe = await ble.ble.sendActivation(const [0xFF, 0xFF],
+        wait: const Duration(milliseconds: 2000));
+    if (probe == 1) return 1; // 恒放行母版
+    final base = uid.take(12).toList();
+    final cands = <int>[];
+    for (var sh = 0; sh < 12; sh++) {
+      cands.add(uidToKey(List<int>.generate(12, (i) => base[(i + sh) % 12])));
+    }
+    var saw02 = false;
+    var sawAny = false;
+    for (final k in cands) {
+      final r = await ble.ble.sendActivation([(k >> 8) & 0xFF, k & 0xFF]);
+      if (r == 1) return 1;
+      if (r == 0) sawAny = true;
+      if (r == 2) {
+        saw02 = true;
+        sawAny = true;
+      }
+    }
+    return saw02 ? 2 : (sawAny ? 0 : 255);
+  }
+
 
   @override
   void initState() {
@@ -113,12 +207,14 @@ class _RootPageState extends State<RootPage> {
     }
     // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
     _authSub = ble.ble.authEvents.listen(_onAuthEvent);
+    ble.ble.connected.addListener(_onConnChanged);
   }
 
   @override
   void dispose() {
     _vinGuard?.cancel();
     _authSub?.cancel();
+    ble.ble.connected.removeListener(_onConnChanged);
     rootTab.removeListener(_onTabChange);
     super.dispose();
   }
@@ -178,10 +274,19 @@ class _RootPageState extends State<RootPage> {
 
   Future<void> _maybePromptPassword() async {
     if (_prompting || !mounted) return;
-    if (await BleService.hasSavedPassword()) return;
-    if (!mounted) return;
+    final saved = await BleService.loadPassword();
+    if (saved.isNotEmpty) {
+      // 有缓存密码也不再直接跳过：先自动验证一次，失败（模块被重置/改密）
+      // 继续走下面的弹框，让用户重新输入
+      if (_pwdAutoTried) return;
+      _pwdAutoTried = true;
+      final r = await ble.ble.verifyPassword(saved);
+      if (!mounted) return;
+      if (r == 1) return;
+    }
     _prompting = true;
     final controller = TextEditingController();
+    if (saved.isNotEmpty) controller.text = saved;
     final code = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -190,7 +295,7 @@ class _RootPageState extends State<RootPage> {
           controller: controller,
           keyboardType: TextInputType.text,
           maxLength: 4,
-          decoration: const InputDecoration(hintText: '4 位模块密码（字母或数字）'),
+          decoration: const InputDecoration(hintText: '4 位模块密码（模块重置后默认 1234）'),
         ),
         actions: [
           TextButton(

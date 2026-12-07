@@ -149,6 +149,9 @@ class BleService {
   /// 最近一次 0xA8 响应的状态（verifyPassword 重连后等待认证结果用）
   int? _lastBleKeyStatus;
 
+  /// 0xAF 激活指令的回包等待（null = 无人等）
+  Completer<int>? _actWait;
+
   /// verifyPassword 互斥锁：认证重连期间拒绝再次进入，
   /// 防「254/255 → 自动验证 → 断开重连 → 再 254/255」并发/递归死循环（iOS 实测）。
   bool _verifying = false;
@@ -357,6 +360,11 @@ class BleService {
     _rawFrames.add(bytes);
     final frames = _acc.push(bytes);
     for (final f in frames) {
+      if (f.type == Op.activate && f.data.isNotEmpty) {
+        // 0xAF 激活回包：01 成功 / 00 校验失败 / 02 未激活
+        final w = _actWait;
+        if (w != null && !w.isCompleted) w.complete(f.data[0]);
+      }
       if (f.type == Op.bleKey) {
         // 0xA8 密码校验响应：1=正确 0=错误 254/255=需要密码
         final status = f.data.isEmpty ? 255 : f.data[0];
@@ -540,6 +548,9 @@ class BleService {
         address.toLowerCase()) {
       await prefs.remove('last_device_mac');
       await prefs.remove('last_device_name');
+      // 移除的是最近设备：连同保存的蓝牙密码一起忘掉，
+      // 下次连接必须重新输入，不会再用旧密码自动握手
+      await clearPassword();
     }
   }
 
@@ -814,6 +825,33 @@ class BleService {
 
   /// 查询设备信息（0xA0）
   Future<void> queryInfo() => send(Op.queryInfo, const []);
+
+  /// 发一帧 0xAF 并等回包（null = 超时/未连接）
+  Future<int?> sendActivation(List<int> payload,
+      {Duration wait = const Duration(milliseconds: 600)}) async {
+    if (!connected.value) return null;
+    final c = Completer<int>();
+    _actWait = c;
+    try {
+      await send(Op.activate, payload);
+    } catch (_) {
+      _actWait = null;
+      return null;
+    }
+    try {
+      return await c.future.timeout(wait);
+    } on TimeoutException {
+      return null;
+    } finally {
+      if (identical(_actWait, c)) _actWait = null;
+    }
+  }
+
+  /// 激活状态自检（官方自检帧 FF FF）：
+  /// 1 = 恒放行母版，0 = 已激活（真校验），2 = 未激活，null = 无响应
+  Future<int?> probeActivation(
+          {Duration wait = const Duration(milliseconds: 2000)}) =>
+      sendActivation(const [0xFF, 0xFF], wait: wait);
 
   /// 把最近一次设备信息帧存到本地。
   /// 官方这部分数据来自服务器（`fun=getinfo`），本工程断网运行，
