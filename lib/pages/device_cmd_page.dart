@@ -42,9 +42,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
         final w = _actWait;
         if (w != null && !w.isCompleted) {
           w.complete(f.data[0]);
-        } else {
-          _toast(_actMsg(f.data[0]));
         }
+        // 非本页发起的 0xAF（如连上时的自动激活自检）不再弹 toast
       }
       if (f.type == Op.deactivate) _toast('模块已确认反激活');
     });

@@ -10,6 +10,8 @@ import 'core/ble/ble_service.dart';
 import 'core/flavor.dart';
 import 'core/license.dart';
 import 'core/proto/activation.dart';
+import 'core/proto/forceboot.dart';
+import 'core/proto/ota.dart';
 import 'core/theme.dart';
 import 'core/ui.dart';
 import 'pages/home_page.dart';
@@ -124,6 +126,8 @@ class _RootPageState extends State<RootPage> {
   /// 连上后自检模块激活状态：02 = 未激活 → 询问是否立即激活
   Future<void> _checkActivation() async {
     if (_actChecked || !mounted || !ble.ble.connected.value) return;
+    // 刷写/强制升级模式期间绝不能插 0xAF 帧
+    if (otaActive.value || ForceBoot.isModeActive()) return;
     _actChecked = true;
     final uid = ble.ble.uid;
     if (uid == null || uid.length < 12) {
@@ -274,6 +278,7 @@ class _RootPageState extends State<RootPage> {
 
   Future<void> _maybePromptPassword() async {
     if (_prompting || !mounted) return;
+    if (otaActive.value || ForceBoot.isModeActive()) return;
     final saved = await BleService.loadPassword();
     if (saved.isNotEmpty) {
       // 有缓存密码也不再直接跳过：先自动验证一次，失败（模块被重置/改密）

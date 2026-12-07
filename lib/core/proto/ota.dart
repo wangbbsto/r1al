@@ -22,6 +22,8 @@ import 'dart:async';
 
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
 import 'opcodes.dart';
 
 /// 官方常量（与小程序 OTA 模块一致）
@@ -134,6 +136,10 @@ class OtaBuilder {
 }
 
 /// OTA 状态机（发送侧）。回调 [onSend] 发送业务帧（0x55 0x7F 封装由上层完成）。
+/// 全局 OTA 进行中标志：连上设备的自动自检/密码弹窗必须避开刷写，
+/// 否则会往刷写帧流里插 0xAF 帧。
+final ValueNotifier<bool> otaActive = ValueNotifier<bool>(false);
+
 class OtaController {
   final OtaBuilder builder;
   final void Function(int type, Uint8List data) onSend;
@@ -183,6 +189,7 @@ class OtaController {
   }) : _skipPrepare = skipPrepare;
 
   void start(Uint8List bin) {
+    otaActive.value = true;
     _pages = builder.buildPages(bin);
     _index = -1;
     _retry = 0;
@@ -440,6 +447,7 @@ class OtaController {
       case OpOta.done:
         // 必须收到结束 ACK 才算成功
         _ing = false;
+        otaActive.value = false;
         _retryTimer?.cancel();
         onLog('OTA 完成（已收到结束确认）');
         onProgress(1.0);
@@ -537,6 +545,7 @@ class OtaController {
 
   void _fail(String msg) {
     _ing = false;
+    otaActive.value = false;
     _bootWindow = false;
     _retryTimer?.cancel();
     _bootTimer?.cancel();
