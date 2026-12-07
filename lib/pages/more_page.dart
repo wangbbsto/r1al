@@ -99,10 +99,10 @@ class _MorePageState extends State<MorePage> {
     });
     if (ble.ble.isConnected && cfg != null && cfg.length >= 18) {
       uid = _fmtUid(cfg.sublist(4, 16));
-      _loadVersionCached(cfg[2], uid, true).then((v) {
+      _loadVersionCached((cfg[2] << 8) | (cfg.length > 58 ? cfg[58] : 0), uid, true).then((v) {
         if (mounted) setState(() => _fwVer = v);
       });
-      _loadVersionCached(cfg[1], uid, false).then((v) {
+      _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
         if (mounted) setState(() => _btVer = v);
       });
     }
@@ -129,26 +129,76 @@ class _MorePageState extends State<MorePage> {
   ///    0x1000 与官方"未知标志"同值，官方同样无法区分）
   static Future<String> _loadVersionCached(
       int frameByte, String uid, bool isFw) async {
-    if (frameByte != 0x10) {
-      return _versionText((frameByte << 8) & 0xFFFF);
+    // 官方 i!==4096 分支：原始值 != 0x10xx 的未知标志就直接显示
+    // 官方「4096 = 版本未知」判定；其余一律按模块上报值显示
+    if (frameByte != 0x1000) {
+      return _versionText(frameByte);
     }
     if (uid.isEmpty || uid == '--') return '--';
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('tsl_fwvers');
-      if (raw != null && raw.isNotEmpty) {
-        final map = jsonDecode(raw) as Map<String, dynamic>;
-        final e = map[uid];
-        if (e is Map<String, dynamic>) {
-          final v = e[isFw ? 'fw' : 'bt'];
-          if (v is num && v > 0) return _versionText(v.toInt());
-        }
-      }
-    } catch (_) {}
+    final cached = await _readCachedVer(uid, isFw);
+    if (cached > 0) return _versionText(cached);
+    // 官方 fetchDeviceInfo 兜底：云端 getinfo 的 fw_ver / bt_ver（离线静默）
+    final cloud = await _cloudVer(uid, isFw);
+    if (cloud > 0) {
+      await _writeCachedVer(uid, isFw, cloud);
+      return _versionText(cloud);
+    }
     // BOOT 1.0.0 的编码 0x1000 与官方“未知”标志同值，只能固定显示 V1.0.0；
     // 主控未知不编造，保持「未上报」。
     if (!isFw) return 'V1.0.0';
     return '未上报';
+  }
+
+  /// 读本地刷写版本缓存（tsl_fwvers）
+  static Future<int> _readCachedVer(String uid, bool isFw) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('tsl_fwvers');
+      if (raw == null || raw.isEmpty) return 0;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final e = map[uid];
+      if (e is Map<String, dynamic>) {
+        final v = e[isFw ? 'fw' : 'bt'];
+        if (v is num && v > 0) return v.toInt();
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  static Future<void> _writeCachedVer(String uid, bool isFw, int ver) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> map;
+      try {
+        map = jsonDecode(prefs.getString('tsl_fwvers') ?? '{}')
+            as Map<String, dynamic>;
+      } catch (_) {
+        map = <String, dynamic>{};
+      }
+      final e = (map[uid] as Map<String, dynamic>?) ?? <String, dynamic>{};
+      e[isFw ? 'fw' : 'bt'] = ver;
+      map[uid] = e;
+      await prefs.setString('tsl_fwvers', jsonEncode(map));
+    } catch (_) {}
+  }
+
+  /// 云端版本（官方 getinfo：fw_ver / bt_ver，兼容 *_new）
+  static Future<int> _cloudVer(String uid, bool isFw) async {
+    try {
+      final info = await OtaServer.fetchDeviceInfo(id: uid);
+      final keys = isFw
+          ? ['fw_ver', 'fwVer', 'fw_ver_new', 'fwVerNew']
+          : ['bt_ver', 'btVer', 'bt_ver_new', 'btVerNew'];
+      for (final k in keys) {
+        final v = info[k];
+        if (v is num && v.toInt() > 0 && v.toInt() != 0x1000) return v.toInt();
+        if (v is String) {
+          final n = int.tryParse(v);
+          if (n != null && n > 0 && n != 0x1000) return n;
+        }
+      }
+    } catch (_) {}
+    return 0;
   }
 
   /// 官方 0xA0 配置帧 VIN 解析（对齐 app.js dispatchPacket）：
@@ -825,10 +875,10 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     final uid = ble.uid;
-    _loadVersionCached(cfg[2], uid, true).then((v) {
+    _loadVersionCached((cfg[2] << 8) | (cfg.length > 58 ? cfg[58] : 0), uid, true).then((v) {
       if (mounted) setState(() => _fwVer = v);
     });
-    _loadVersionCached(cfg[1], uid, false).then((v) {
+    _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
       if (mounted) setState(() => _btVer = v);
     });
   }
@@ -847,30 +897,76 @@ class _OtaPageState extends State<OtaPage> {
   /// “未知标志”同值，官方同样无法区分）。
   static Future<String> _loadVersionCached(
       int frameByte, Uint8List? uid, bool isFw) async {
-    if (frameByte != 0x10) {
-      return _versionText((frameByte << 8) & 0xFFFF);
+    // 官方「4096 = 版本未知」判定；其余一律按模块上报值显示
+    if (frameByte != 0x1000) {
+      return _versionText(frameByte);
     }
     if (uid == null || uid.length < 12) return '--';
     final uidHex = uid
         .sublist(0, 12)
         .map((x) => x.toRadixString(16).padLeft(2, '0'))
         .join();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('tsl_fwvers');
-      if (raw != null && raw.isNotEmpty) {
-        final map = jsonDecode(raw) as Map<String, dynamic>;
-        final e = map[uidHex];
-        if (e is Map<String, dynamic>) {
-          final v = e[isFw ? 'fw' : 'bt'];
-          if (v is num && v > 0) return _versionText(v.toInt());
-        }
-      }
-    } catch (_) {}
+    final cached = await _readCachedVer(uidHex, isFw);
+    if (cached > 0) return _versionText(cached);
+    final cloud = await _cloudVer(uidHex, isFw);
+    if (cloud > 0) {
+      await _writeCachedVer(uidHex, isFw, cloud);
+      return _versionText(cloud);
+    }
     // BOOT 1.0.0 编码 0x1000 与官方“未知”同值 → 固定 V1.0.0；主控保持「未上报」
     if (!isFw) return 'V1.0.0';
     return '未上报';
   }
+  static Future<int> _readCachedVer(String uid, bool isFw) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('tsl_fwvers');
+      if (raw == null || raw.isEmpty) return 0;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final e = map[uid];
+      if (e is Map<String, dynamic>) {
+        final v = e[isFw ? 'fw' : 'bt'];
+        if (v is num && v > 0) return v.toInt();
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  static Future<void> _writeCachedVer(String uid, bool isFw, int ver) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> map;
+      try {
+        map = jsonDecode(prefs.getString('tsl_fwvers') ?? '{}')
+            as Map<String, dynamic>;
+      } catch (_) {
+        map = <String, dynamic>{};
+      }
+      final e = (map[uid] as Map<String, dynamic>?) ?? <String, dynamic>{};
+      e[isFw ? 'fw' : 'bt'] = ver;
+      map[uid] = e;
+      await prefs.setString('tsl_fwvers', jsonEncode(map));
+    } catch (_) {}
+  }
+
+  static Future<int> _cloudVer(String uid, bool isFw) async {
+    try {
+      final info = await OtaServer.fetchDeviceInfo(id: uid);
+      final keys = isFw
+          ? ['fw_ver', 'fwVer', 'fw_ver_new', 'fwVerNew']
+          : ['bt_ver', 'btVer', 'bt_ver_new', 'btVerNew'];
+      for (final k in keys) {
+        final v = info[k];
+        if (v is num && v.toInt() > 0 && v.toInt() != 0x1000) return v.toInt();
+        if (v is String) {
+          final n = int.tryParse(v);
+          if (n != null && n > 0 && n != 0x1000) return n;
+        }
+      }
+    } catch (_) {}
+    return 0;
+  }
+
 
   /// 官方 getinfo 新版本提示（fw_ver_new / bt_ver_new）。离线失败静默。
   Future<void> _refreshServerInfo() async {

@@ -95,8 +95,13 @@ class _HomePageState extends State<HomePage> {
   void _startBms() {
     _bmsTimer?.cancel();
     if (!ble.ble.isConnected) return;
+    // 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：
+    //   ① 先发 0xD0 [1] 启动模块侧快照，否则孤立 [2] 常被忽略；
+    //   ② 之后每 500ms 发 0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）；
+    //   ③ 离开首页发 0xD0 [0] 停止。
+    unawaited(ble.ble.send(Op.gaugeDisp, const [1]));
     _pollBms();
-    _bmsTimer = Timer.periodic(const Duration(seconds: 3), (_) => _pollBms());
+    _bmsTimer = Timer.periodic(const Duration(milliseconds: 500), (_) => _pollBms());
   }
 
   void _pollBms() {
