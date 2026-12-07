@@ -166,44 +166,14 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
           children: [
-            // 顶部：座椅与记忆（主驾/副驾两张卡，按摩开关在卡内右上角）
+            // 官方 vehicleControl 页结构：车身控制 → 座椅与记忆 → 座舱便利 → 模拟滚轮
+            _bodyCard(),
             const R1Section('座椅与记忆'),
             _seatSection(),
-            const R1Section('车门 / 前备箱 / 后备箱'),
-            _doorCard(),
-            const R1Section('灯光喇叭'),
-            _swCard(const [
-              // 仅保留雾灯爆闪（与首页 5 开关不重复；前爆闪/后爆闪/领航/脉冲喇叭已上首页）
-              ('前雾灯爆闪', FunCmd.frontFogStrobeOn, FunCmd.frontFogStrobeOff),
-              ('后雾灯爆闪', FunCmd.rearFogStrobeOn, FunCmd.rearFogStrobeOff),
-            ]),
-            const R1Section('电池充电'),
-            _btnCard(const [
-              ('电池预热开', FunCmd.battHeatOn),
-              ('电池预热关', FunCmd.battHeatOff),
-              ('充电盖板开', FunCmd.chargeDoorOn),
-              ('充电盖板关', FunCmd.chargeDoorOff),
-              ('解锁充电枪', FunCmd.chargeGunUnlock),
-            ]),
-            const R1Section('上锁解锁'),
-            _btnCard(const [
-              ('锁车', FunCmd.lockCar),
-              ('解锁', FunCmd.unlockCar),
-            ]),
-            const R1Section('电机'),
-            _btnCard(const [
-              ('关闭前电机', VehicleCmd.offFrontMotor),
-              ('关闭后电机', VehicleCmd.offRearMotor),
-            ], viaVehicle: true),
-            const R1Section('漂移模式（需先挂 P 挡）'),
-            _btnCard(const [
-              ('开启漂移', VehicleCmd.driftOn),
-              ('关闭漂移', VehicleCmd.driftOff),
-            ], viaVehicle: true),
-            const R1Section('模拟滚轮'),
-            _wheelCard(),
             const R1Section('座舱便利'),
             _cabinCard(),
+            const R1Section('模拟滚轮'),
+            _wheelCard(),
           ],
         ),
       ),
@@ -544,6 +514,243 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     } catch (_) {}
   }
 
+
+  // ---------------- 车身控制（官方 body-car 热区图） ----------------
+
+  /// 车身热区：500×270 设计稿等比缩放到卡片宽度
+  Widget _bodyCard() {
+    Widget part({
+      required String label,
+      required int code,
+      double? left,
+      double? top,
+      double? width,
+      double? height,
+      BorderRadius? radius,
+      bool big = false,
+    }) {
+      return Positioned(
+        left: left,
+        top: top,
+        width: width,
+        height: height,
+        child: R1Pressable(
+          onTap: () => _sendVehicle(code, label),
+          child: Container(
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: R1Theme.card.withValues(alpha: .92),
+              borderRadius: radius ?? BorderRadius.circular(10),
+              border: Border.all(color: R1Theme.line2),
+              boxShadow: [
+                BoxShadow(
+                    color: const Color(0xFF0F172A).withValues(alpha: .06),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2)),
+              ],
+            ),
+            child: Text(label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: big ? 12.5 : 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: R1Theme.main)),
+          ),
+        ),
+      );
+    }
+
+    Widget lockBtn(String label, int code, {required bool unlock}) {
+      return R1Pressable(
+        onTap: () => _sendVehicle(code, label),
+        child: Container(
+          width: 56,
+          height: 56,
+          decoration: BoxDecoration(
+            color: unlock
+                ? R1Theme.pri.withValues(alpha: .12)
+                : R1Theme.card.withValues(alpha: .92),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: unlock ? R1Theme.pri : R1Theme.line2),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(unlock ? Icons.lock_open : Icons.lock,
+                  size: 18,
+                  color: unlock ? R1Theme.pri : R1Theme.sub),
+              const SizedBox(height: 2),
+              Text(unlock ? '解锁' : '锁定',
+                  style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      color: unlock ? R1Theme.pri : R1Theme.sub)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('车身控制',
+                style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: R1Theme.main)),
+            const SizedBox(height: 2),
+            Text('点击车身部位切换开合 · 中控锁支持解锁/锁定',
+                style: TextStyle(fontSize: 10.5, color: R1Theme.sub)),
+            const SizedBox(height: 6),
+            Center(
+              child: SizedBox(
+                width: 300,
+                height: 430,
+                child: Stack(
+                  children: [
+                    // 车身底座（车头朝上：上圆角大 = 车头）
+                    Positioned(
+                      left: 42,
+                      top: 14,
+                      width: 216,
+                      height: 402,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Color(0xFFF7FBFF), Color(0xFFD8E4F3)],
+                          ),
+                          borderRadius: const BorderRadius.only(
+                            topLeft: Radius.circular(60),
+                            topRight: Radius.circular(60),
+                            bottomLeft: Radius.circular(42),
+                            bottomRight: Radius.circular(42),
+                          ),
+                          border: Border.all(
+                              color: const Color(0xFF38BDF8)
+                                  .withValues(alpha: .55),
+                              width: 2),
+                        ),
+                      ),
+                    ),
+                    // 座舱（浅色内圈）
+                    Positioned(
+                      left: 86,
+                      top: 108,
+                      width: 128,
+                      height: 244,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Color(0xFFE2ECF8), Color(0xFFCFE0F2)],
+                          ),
+                          borderRadius: BorderRadius.circular(46),
+                          border: Border.all(
+                              color: const Color(0xFF38BDF8)
+                                  .withValues(alpha: .4)),
+                        ),
+                      ),
+                    ),
+                    // 前备箱（车头）
+                    part(
+                        label: '前备箱',
+                        code: 8,
+                        left: 86,
+                        top: 30,
+                        width: 128,
+                        height: 70,
+                        radius: const BorderRadius.only(
+                          topLeft: Radius.circular(26),
+                          topRight: Radius.circular(26),
+                          bottomLeft: Radius.circular(10),
+                          bottomRight: Radius.circular(10),
+                        )),
+                    // 后备箱（车尾）
+                    part(
+                        label: '后备箱',
+                        code: 9,
+                        left: 86,
+                        top: 334,
+                        width: 128,
+                        height: 66,
+                        radius: const BorderRadius.only(
+                          topLeft: Radius.circular(10),
+                          topRight: Radius.circular(10),
+                          bottomLeft: Radius.circular(26),
+                          bottomRight: Radius.circular(26),
+                        )),
+                    // 左侧两门
+                    part(
+                        label: '左前门',
+                        code: VehicleCmd.doorFrontLeft,
+                        left: 38,
+                        top: 126,
+                        width: 56,
+                        height: 80,
+                        big: true),
+                    part(
+                        label: '左后门',
+                        code: VehicleCmd.doorRearLeft,
+                        left: 38,
+                        top: 216,
+                        width: 56,
+                        height: 80,
+                        big: true),
+                    // 右侧两门
+                    part(
+                        label: '右前门',
+                        code: VehicleCmd.doorFrontRight,
+                        left: 206,
+                        top: 126,
+                        width: 56,
+                        height: 80,
+                        big: true),
+                    part(
+                        label: '右后门',
+                        code: VehicleCmd.doorRearRight,
+                        left: 206,
+                        top: 216,
+                        width: 56,
+                        height: 80,
+                        big: true),
+                    // 后视镜（官方 11 左 / 12 右）
+                    part(
+                        label: '后视镜',
+                        code: 11,
+                        left: 30,
+                        top: 92,
+                        width: 44,
+                        height: 26,
+                        radius: BorderRadius.circular(8)),
+                    part(
+                        label: '后视镜',
+                        code: 12,
+                        left: 226,
+                        top: 92,
+                        width: 44,
+                        height: 26,
+                        radius: BorderRadius.circular(8)),
+                    Positioned(
+                        left: 88, top: 186, child: lockBtn('解锁', VehicleCmd.unlock, unlock: true)),
+                    Positioned(
+                        left: 152, top: 186, child: lockBtn('锁定', VehicleCmd.lock, unlock: false)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   // ---------------- 座椅与记忆（主驾/副驾两卡） ----------------
 

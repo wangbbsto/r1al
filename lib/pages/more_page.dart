@@ -376,12 +376,6 @@ class _MorePageState extends State<MorePage> {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const DebugPage()));
               }),
-              _entry('模块开关', '总开关',
-                  Icons.power,
-                  [const Color(0xFFF59E0B), const Color(0xFFF43F5E)],
-                  () => Navigator.push(context,
-                      MaterialPageRoute(
-                          builder: (_) => const ModuleSwitchPage()))),
               _entry('电池状态', 'BMS 总览',
                   Icons.battery_charging_full,
                   [const Color(0xFF0EA5E9), const Color(0xFF22C55E)],

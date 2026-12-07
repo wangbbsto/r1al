@@ -625,7 +625,7 @@ class _HomePageState extends State<HomePage> {
         Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => Scaffold(
             backgroundColor: R1Theme.bg,
-            appBar: AppBar(title: const Text('参数设置')),
+            appBar: AppBar(title: const Text('模块设置')),
             body: const ParameterPage(),
           ),
         ));

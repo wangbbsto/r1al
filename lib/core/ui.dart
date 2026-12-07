@@ -38,12 +38,12 @@ class R1Toast {
     String message, {
     bool ok = false,
     String? subtitle,
-    /// 失败类提示给 1500ms，成功类 1000ms（官方 1200ms，界面更利落）
+    /// 失败类 950ms、成功类 700ms（更利落，一眼即收）
     bool err = false,
     Duration? duration,
   }) {
     final d = duration ??
-        Duration(milliseconds: err ? 1500 : 1000);
+        Duration(milliseconds: err ? 950 : 700);
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
     // 同内容防抖：2s 内重复触发同一提示直接忽略，
@@ -96,10 +96,10 @@ class R1Toast {
 
 /// 曲线 / 尺寸 / 颜色常量区（复用到其他页面时整块复制）
 const Curve _kToastCurve = Cubic(0.18, 1.6, 0.42, 1.0);
-const int _kScaleMs = 400;
-const int _kTickMs = 480;
+const int _kScaleMs = 320;
+const int _kTickMs = 380;
 const int _kTickDelayMs = 80;
-const int _kBarMs = 1550;
+const int _kBarMs = 1100;
 const double _kToastMinW = 168;
 const double _kToastMaxW = 300;
 
@@ -193,7 +193,10 @@ class _ToastHostState extends State<_ToastHost>
     // 因此在 show() 时把调用方样式整份带下来（见 _ToastHost.baseStyle），
     // 保证字体族与页面完全一致（否则测试环境/部分机型回退成方块）。
 
-    final cardBg = dark ? const Color(0xFF14181F) : const Color(0xFFFFFFFF);
+    // 半透明提示卡（玻璃感）：深色 92%、浅色 88%
+    final cardBg = dark
+        ? const Color(0xFF14181F).withValues(alpha: 0.92)
+        : const Color(0xFFFFFFFF).withValues(alpha: 0.88);
     final titleC = dark ? const Color(0xFFF2F4F8) : const Color(0xFF14171D);
     final subC = dark ? const Color(0xFF9AA2AE) : const Color(0xFF868C97);
     final ringBg = widget.ok

@@ -12,7 +12,7 @@ import '../core/proto/settings.dart';
 import '../core/theme.dart';
 import 'blebtn_page.dart';
 import 'blehost_page.dart';
-import 'maintenance_page.dart';
+import 'module_switch_page.dart';
 import 'rgb_page.dart';
 
 /// 控制页（官方 4.0.2 set 页布局，用户验收稿）：
@@ -35,10 +35,8 @@ class _ParameterPageState extends State<ParameterPage> {
   StreamSubscription? _rxSub;
 
   // ---- FSD 本地状态（uiOnly）----
-  final Map<String, dynamic> _fsd = {};
 
   // ---- 实验室功能（官方 labToggle，纯本地）----
-  bool _labOn = false;
 
   /// 防连点：整帧回写较慢，避免连续点击产生多帧乱序
   bool _writing = false;
@@ -48,22 +46,8 @@ class _ParameterPageState extends State<ParameterPage> {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     _load();
-    _loadFsd();
-    _loadLab();
   }
 
-  Future<void> _loadLab() async {
-    final p = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() => _labOn = p.getBool('lab_enabled') ?? false);
-  }
-
-  @override
-  void dispose() {
-    _rxSub?.cancel();
-    _scroll.dispose();
-    super.dispose();
-  }
 
   void _onFrame(({int type, Uint8List data}) f) {
     if (f.type == Op.queryInfo && f.data.length >= 60) {
@@ -156,39 +140,10 @@ class _ParameterPageState extends State<ParameterPage> {
   }
 
   // ---- FSD（uiOnly，本地持久化）----
-  Future<void> _loadFsd() async {
-    const defaults = <String, dynamic>{
-      'fsdMod': false, 'fsdChinaMode': false, 'fsdHwMode': 0,
-      'fsdSuppressIsa': false, 'fsdSuppressNag': false, 'fsdSpeedOffset': 0,
-      'fsdSpeedSrc': 0, 'fsdSpeedProf': 0,
-    };
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      for (final e in defaults.entries) {
-        _fsd[e.key] = prefs.get(e.key) ?? e.value;
-      }
-    });
-  }
-
-  Future<void> _saveFsd(String key, dynamic v) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (v is bool) {
-      await prefs.setBool(key, v);
-    } else if (v is int) {
-      await prefs.setInt(key, v);
-    } else {
-      await prefs.setString(key, v.toString());
-    }
-  }
-
-  void _setFsd(String key, dynamic v) {
-    setState(() => _fsd[key] = v);
-    _saveFsd(key, v);
-  }
-
   // ---- 动作 ----
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg, {bool err = false}) {
+    R1Toast.show(context, msg, err: err);
+  }
 
   // ---------- 选择器 ----------
   Future<void> _pick(SettingsField f) async {
@@ -239,46 +194,6 @@ class _ParameterPageState extends State<ParameterPage> {
     await _writeField(f, idx);
   }
 
-  void _pickFsd(String id, List<(int, String)> options) {
-    showModalBottomSheet<int>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final (val, name) in options)
-                    ListTile(
-                      title: Text(name,
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: (_fsd[id] ?? 0) == val
-                                  ? R1Theme.pri
-                                  : R1Theme.main,
-                              fontWeight: (_fsd[id] ?? 0) == val
-                                  ? FontWeight.w700
-                                  : FontWeight.w400)),
-                      trailing: (_fsd[id] ?? 0) == val
-                          ?  Icon(Icons.check,
-                              color: R1Theme.pri, size: 20)
-                          : null,
-                      onTap: () => Navigator.pop(ctx, val),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    ).then((v) {
-      if (v != null && mounted) _setFsd(id, v);
-    });
-  }
-
-  // ---------- 构建 ----------
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -293,20 +208,17 @@ class _ParameterPageState extends State<ParameterPage> {
                 if (!_canWrite) _lockBanner(),
                 _toolsCard(),
                 _pwdTile(),
-                if (_rxDiag.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(_rxDiag,
-                        style: TextStyle(
-                            fontSize: 11, color: R1Theme.sub)),
-                  ),
-                _section('模块设置'),
-                _quickList(),
-                _section('基础参数'),
-                _basicList(),
-                _section('AP辅助参数'),
-                _apList(),
-                ..._commonSections(),
+                // 官方 set?scope=quick 分区顺序：
+                // 模块设置 → 驾驶偏好 → 灯光提醒 → 座舱便利 → 鸣笛联动 → 门盖联动 → 实验功能
+                for (final sec in _quickSectionOrder) ...[
+                  if (_fieldsOf(sec).isNotEmpty) ...[
+                    _section(sec),
+                    _secCard(_fieldsOf(sec),
+                        tail: sec == '驾驶偏好' ? _dangerRows() : const []),
+                  ],
+                ],
+                _section('实验功能'),
+                _labCard(),
               ],
             ),
           ),
@@ -396,16 +308,10 @@ class _ParameterPageState extends State<ParameterPage> {
   List<SettingsField> get _quickFields => A3Settings.fields
       .where((f) =>
           f.group == '快捷功能设置' &&
-          A3Settings.visibleInSettings(f, labOn: _labOn, hwVer: _hwVer) &&
+          A3Settings.visibleInSettings(f, labOn: true, hwVer: _hwVer) &&
           !f.labToggle && // 实验室功能单独一行，不混在字段里
           f.id != 'beep' &&
           f.id != 'led') // beep/led 归基础参数 tab
-      .toList();
-
-  List<SettingsField> get _apFields => A3Settings.fields
-      .where((f) =>
-          f.group == 'AP辅助参数设置' &&
-          A3Settings.visibleInSettings(f, labOn: _labOn, hwVer: _hwVer))
       .toList();
 
   Widget _section(String title) => R1Section(title);
@@ -449,16 +355,26 @@ class _ParameterPageState extends State<ParameterPage> {
       margin: const EdgeInsets.only(top: 8, bottom: 4),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        child: Row(
+        child: Column(
           children: [
-            item(Icons.keyboard_alt_outlined, '蓝牙按钮配对',
-                () => go(const BleBtnPage())),
-            item(Icons.bluetooth_connected, '蓝牙按钮',
-                () => go(const BleHostPage())),
-            item(Icons.lightbulb_outline, '氛围灯', () => go(const RgbPage())),
-            item(Icons.handyman_outlined, '维护模式',
-                () => go(const MaintenancePage())),
-            item(Icons.power_settings_new, '重启模块', _rebootModule),
+            Row(
+              children: [
+                item(Icons.keyboard_alt_outlined, '蓝牙按钮配对',
+                    () => go(const BleBtnPage())),
+                item(Icons.bluetooth_connected, '蓝牙按钮',
+                    () => go(const BleHostPage())),
+                item(Icons.lightbulb_outline, '氛围灯',
+                    () => go(const RgbPage())),
+              ],
+            ),
+            Row(
+              children: [
+                item(Icons.handyman_outlined, '维护模式', _goService),
+                item(Icons.toggle_on_outlined, '模块开关',
+                    () => go(const ModuleSwitchPage())),
+                item(Icons.power_settings_new, '重启模块', _rebootModule),
+              ],
+            ),
           ],
         ),
       ),
@@ -487,6 +403,36 @@ class _ParameterPageState extends State<ParameterPage> {
           ),
         ),
       );
+
+  /// 维护模式：确认后发 0xA7 / 255（官方 serviceMode），失败给出提示
+  Future<void> _goService() async {
+    if (!ble.ble.isConnected) {
+      R1Toast.show(context, '请先连接模块', err: true);
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('维护模式'),
+        content: const Text('车辆必须处于安全静止状态。确定进入维护模式吗？'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('进入')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await ble.ble.send(Op.vehicleCtrl, [VehicleCmd.goService]);
+      R1Toast.show(context, '维护模式指令已发送');
+    } catch (e) {
+      R1Toast.show(context, '发送失败：$e', err: true);
+    }
+  }
 
   Future<void> _rebootModule() async {
     final uid = ble.uid;
@@ -613,21 +559,40 @@ class _ParameterPageState extends State<ParameterPage> {
     }
   }
 
-  Widget _quickList() => Card(
-        child: Column(
-          children: [
-            for (var i = 0; i < _quickFields.length; i++) ...[
-              if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
-              _fieldRow(_quickFields[i]),
-            ],
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            _labRow(),
-          ],
-        ),
-      );
+  /// 官方「模块设置」页的分区顺序
+  static const _quickSectionOrder = [
+    '模块设置',
+    '驾驶偏好',
+    '灯光提醒',
+    '座舱便利',
+    '鸣笛联动',
+    '门盖联动',
+  ];
 
-  /// 实验室功能总开关（官方 labToggle：纯本地，不写 0xA3）
-  Widget _labRow() {
+  List<SettingsField> _fieldsOf(String section) => A3Settings.fields
+      .where((f) =>
+          f.group == '快捷功能设置' &&
+          f.section == section &&
+          !f.labOnly &&
+          !f.labToggle &&
+          A3Settings.visibleInSettings(f, labOn: true, hwVer: _hwVer))
+      .toList();
+
+  /// 危险项开关状态（本地乐观值，硬件无回读）
+  final Map<String, bool> _danger = {'drift': false, 'front': false, 'rear': false};
+
+  /// 官方「驾驶偏好」卡尾：漂移模式 / 关闭前电机 / 关闭后电机
+  /// 开启一律 P 挡前置 + 二次确认；关闭直接下发。
+  List<Widget> _dangerRows() => [
+        _dangerRow('drift', '漂移模式', '关闭 ESP 进入漂移模式，仅限封闭场地；开启前请挂入 P 挡',
+            VehicleCmd.driftOn, VehicleCmd.driftOff),
+        _dangerRow('front', '关闭前电机', '关闭前电机驱动；操作前请挂入 P 挡并确保车辆静止',
+            VehicleCmd.offFrontMotor, VehicleCmd.onFrontMotor),
+        _dangerRow('rear', '关闭后电机', '关闭后电机驱动；操作前请挂入 P 挡并确保车辆静止',
+            VehicleCmd.offRearMotor, VehicleCmd.onRearMotor),
+      ];
+
+  Widget _dangerRow(String id, String name, String desc, int onCmd, int offCmd) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
@@ -636,54 +601,101 @@ class _ParameterPageState extends State<ParameterPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('实验室功能',
+                Text(name,
                     style: TextStyle(
                         fontSize: 14,
                         color: R1Theme.main,
                         fontWeight: FontWeight.w600)),
                 const SizedBox(height: 2),
-                Text('开启后显示测试中的受控配置（仅本机）',
-                    style: TextStyle(fontSize: 11, color: R1Theme.sub)),
+                Text(desc, style: TextStyle(fontSize: 11, color: R1Theme.sub)),
               ],
             ),
           ),
           Switch(
-            value: _labOn,
+            value: _danger[id] ?? false,
             activeTrackColor: R1Theme.swon,
-            onChanged: (v) async {
-              final p = await SharedPreferences.getInstance();
-              await p.setBool('lab_enabled', v);
-              if (!mounted) return;
-              setState(() => _labOn = v);
-            },
+            onChanged: (v) => _toggleDanger(id, name, v, onCmd, offCmd),
           ),
         ],
       ),
     );
   }
 
-  Widget _apList() => Card(
+  Future<void> _toggleDanger(
+      String id, String name, bool on, int onCmd, int offCmd) async {
+    if (!_canWrite) {
+      _toast('未连接或参数未同步，暂不可操作', err: true);
+      return;
+    }
+    if (on) {
+      final gear = ble.ble.lastGauge?.gear ?? -1;
+      if (gear != 1) {
+        _toast('请先挂 P 挡再操作「$name」', err: true);
+        return;
+      }
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(name),
+          content: const Text('该操作会影响车辆动力输出，请在安全环境下确认执行。'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('确认')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    setState(() => _danger[id] = on);
+    try {
+      await ble.ble.vehicleCtrl(on ? onCmd : offCmd);
+      _toast('$name已${on ? '开启' : '关闭'}');
+    } catch (_) {
+      if (mounted) setState(() => _danger[id] = !on);
+      _toast('下发失败，请重试', err: true);
+    }
+  }
+
+  Widget _secCard(List<SettingsField> fs, {List<Widget> tail = const []}) =>
+      Card(
         child: Column(
           children: [
-            for (var i = 0; i < _apFields.length; i++) ...[
+            for (var i = 0; i < fs.length; i++) ...[
               if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
-              _fieldRow(_apFields[i]),
+              _fieldRow(fs[i]),
+            ],
+            for (final w in tail) ...[
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              w,
             ],
           ],
         ),
       );
 
-  Widget _basicList() => Card(
-        child: Column(
-          children: [
-            for (var i = 0; i < 2; i++) ...[
-              if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
-              _fieldRow(A3Settings.fields.firstWhere((f) =>
-                  f.id == (i == 0 ? 'beep' : 'led'))),
-            ],
+  /// 实验功能：实验室总开关 + 受控字段（安全带提醒 / 灯光实验）
+  Widget _labCard() {
+    final fs = A3Settings.fields
+        .where((f) =>
+            f.group == '快捷功能设置' &&
+            f.labOnly &&
+            A3Settings.visibleInSettings(f, labOn: true, hwVer: _hwVer))
+        .toList();
+    return Card(
+      child: Column(
+        children: [
+          for (var i = 0; i < fs.length; i++) ...[
+            if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
+            _fieldRow(fs[i]),
           ],
-        ),
-      );
+        ],
+      ),
+    );
+  }
 
   /// 开关 / 下拉 通用行（对齐官方：switch 用 Switch；多值用 ▾ 选择器）
   ///
@@ -764,194 +776,4 @@ class _ParameterPageState extends State<ParameterPage> {
   }
 
   // ---- 公共区（tab 之外固定显示）----
-  List<Widget> _commonSections() => [
-        const R1Section('EAP 设置'),
-        Card(
-          child: Column(
-            children: [
-              _fieldRow(A3Settings.fields
-                  .firstWhere((f) => f.id == 'fsd')),
-            ],
-          ),
-        ),
-        const R1Section('FSD 设置（需固件支持）'),
-        _fsdCard(),
-      ];
-
-  Widget _fsdCard() {
-    const hwMode = <(int, String)>[
-      (0, '自动检测'), (1, 'HW3'), (2, 'HW4'), (3, '旧版'),
-    ];
-    const speedSrc = <(int, String)>[
-      (0, '跟随拨杆'), (1, '自动限速'),
-    ];
-    const speedProf = <(int, String)>[
-      (0, '标准'), (1, '柔和'), (2, '激进'),
-    ];
-    return Card(
-      child: Column(
-        children: [
-          _fsdSwitch('fsdMod', 'FSD 改装', '开启 FSD 改装功能'),
-          _fsdSwitch('fsdChinaMode', '中国模式', '国行车型专属适配 (CN)'),
-          _fsdSelect('fsdHwMode', '硬件模式', '按车型硬件自动匹配', hwMode),
-          _fsdSwitch('fsdSuppressIsa', '抑制 ISA 提示音', 'HW4 车型关闭强制提示音'),
-          _fsdSwitch('fsdSuppressNag', '抑制转向提醒', '关闭方向盘手持提醒'),
-          _fsdNumber('fsdSpeedOffset', '速度偏移', 'FSD 巡航速度偏移量（-20 ~ +30 km/h）'),
-          _fsdSelect('fsdSpeedSrc', '速度来源', 'FSD 巡航速度的来源方式', speedSrc),
-          _fsdSelect('fsdSpeedProf', '速度档位', 'FSD 巡航速度风格', speedProf),
-        ],
-      ),
-    );
-  }
-
-  Widget _fsdSwitch(String id, String name, String desc) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name,
-                    style:  TextStyle(
-                        fontSize: 14,
-                        color: R1Theme.main,
-                        fontWeight: FontWeight.w600)),
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(desc,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                           TextStyle(fontSize: 11, color: R1Theme.sub)),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Switch(
-            value: _fsd[id] == true,
-            onChanged: (v) => _setFsd(id, v),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _fsdSelect(
-      String id, String name, String desc, List<(int, String)> options) {
-    final cur = (_fsd[id] ?? 0) as int;
-    final label = options.any((o) => o.$1 == cur)
-        ? options.firstWhere((o) => o.$1 == cur).$2
-        : options.first.$2;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name,
-                    style:  TextStyle(
-                        fontSize: 14,
-                        color: R1Theme.main,
-                        fontWeight: FontWeight.w600)),
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(desc,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                           TextStyle(fontSize: 11, color: R1Theme.sub)),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          R1Pressable(
-            onTap: () => _pickFsd(id, options),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: R1Theme.cardSoft,
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: R1Theme.line),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(label,
-                      style:  TextStyle(
-                          fontSize: 12,
-                          color: R1Theme.pri,
-                          fontWeight: FontWeight.w600)),
-                  const SizedBox(width: 4),
-                   Icon(Icons.arrow_drop_down,
-                      size: 16, color: R1Theme.pri),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _fsdNumber(String id, String name, String desc) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(name,
-                    style:  TextStyle(
-                        fontSize: 14,
-                        color: R1Theme.main,
-                        fontWeight: FontWeight.w600)),
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(desc,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                           TextStyle(fontSize: 11, color: R1Theme.sub)),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          SizedBox(
-            width: 96,
-            child: TextField(
-              keyboardType: TextInputType.number,
-              controller: TextEditingController(text: '${_fsd[id] ?? 0}'),
-              textAlign: TextAlign.center,
-              style:  TextStyle(fontSize: 13, color: R1Theme.main),
-              decoration: InputDecoration(
-                isDense: true,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                suffixText: 'km/h',
-                suffixStyle:
-                     TextStyle(fontSize: 10, color: R1Theme.sub),
-              ),
-              onSubmitted: (v) {
-                final n = int.tryParse(v.trim());
-                if (n == null) {
-                  _toast('请输入数字');
-                  return;
-                }
-                _setFsd(id, n.clamp(-20, 30));
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
