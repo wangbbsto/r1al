@@ -102,13 +102,13 @@ class _RootPageState extends State<RootPage> {
   }
   bool _prompting = false;
   bool _actChecked = false;
-  bool _pwdAutoTried = false;
+  DateTime? _lastPwdAutoAt; // 自动用缓存密码验证的节流时间
+  String _actPromptedAddr = ''; // 已弹过「未激活」的设备，防重连后重复弹
 
   /// 连接状态变化：每次连接重置一次性检查标记，连上 4s 后自检激活状态
   void _onConnChanged() {
     if (!mounted) return;
     _actChecked = false;
-    _pwdAutoTried = false;
     if (!ble.ble.connected.value) return;
     Future<void>.delayed(const Duration(seconds: 4), () {
       if (!mounted || !ble.ble.connected.value) return;
@@ -141,6 +141,9 @@ class _RootPageState extends State<RootPage> {
       return;
     }
     if (st != 2) return; // 0/1 = 已激活或母版，不打扰
+    final addr = ble.ble.deviceAddress.value;
+    if (_actPromptedAddr == addr) return; // 同一设备本轮只提示一次
+    _actPromptedAddr = addr;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -162,6 +165,7 @@ class _RootPageState extends State<RootPage> {
     final code = await _runActivation(uid);
     if (!mounted) return;
     if (code == 1) {
+      _actPromptedAddr = '';
       R1Toast.show(context, '模块已激活');
       unawaited(ble.ble.queryInfo());
     } else if (code == 2) {
@@ -282,9 +286,14 @@ class _RootPageState extends State<RootPage> {
     final saved = await BleService.loadPassword();
     if (saved.isNotEmpty) {
       // 有缓存密码也不再直接跳过：先自动验证一次，失败（模块被重置/改密）
-      // 继续走下面的弹框，让用户重新输入
-      if (_pwdAutoTried) return;
-      _pwdAutoTried = true;
+      // 继续走下面的弹框，让用户重新输入。
+      // verifyPassword 会断开重连，用 40s 节流防止反复握手。
+      final now = DateTime.now();
+      if (_lastPwdAutoAt != null &&
+          now.difference(_lastPwdAutoAt!) < const Duration(seconds: 40)) {
+        return;
+      }
+      _lastPwdAutoAt = now;
       final r = await ble.ble.verifyPassword(saved);
       if (!mounted) return;
       if (r == 1) return;
