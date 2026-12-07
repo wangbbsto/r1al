@@ -948,35 +948,63 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
             const SizedBox(height: 2),
             Text(f.desc, style: TextStyle(fontSize: 11, color: R1Theme.sub)),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final (val, name) in f.options)
-                  R1Pressable(
-                    onTap: () => _setParam(f, val),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 11, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: v == val
-                            ? R1Theme.pri.withValues(alpha: .14)
-                            : Colors.transparent,
-                        border: Border.all(
-                            color: v == val ? R1Theme.pri : R1Theme.line),
-                        borderRadius: BorderRadius.circular(15),
-                      ),
+            // 等宽网格：≤3 项一行均分，4 项两列两行均分（旧 Wrap 会排成 3+1，
+            // 末行只剩一个短按钮、右端留白，视觉上是歪的）
+            Builder(builder: (_) {
+              final n = f.options.length;
+              final cols = n <= 3 ? n : 2;
+              final rows = (n + cols - 1) ~/ cols;
+              Widget cell(int i) {
+                final (val, name) = f.options[i];
+                final on = v == val;
+                return R1Pressable(
+                  onTap: () => _setParam(f, val),
+                  child: Container(
+                    height: 34,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: BoxDecoration(
+                      color: on
+                          ? R1Theme.pri.withValues(alpha: .14)
+                          : Colors.transparent,
+                      border: Border.all(
+                          color: on ? R1Theme.pri : R1Theme.line),
+                      borderRadius: BorderRadius.circular(17),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
                       child: Text(name,
+                          maxLines: 1,
                           style: TextStyle(
                               fontSize: 11.5,
-                              fontWeight: v == val
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                              color: v == val ? R1Theme.pri : R1Theme.main)),
+                              fontWeight:
+                                  on ? FontWeight.w700 : FontWeight.w400,
+                              color: on ? R1Theme.pri : R1Theme.main)),
                     ),
                   ),
-              ],
-            ),
+                );
+              }
+
+              return Column(
+                children: [
+                  for (var r = 0; r < rows; r++) ...[
+                    if (r > 0) const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        for (var c = 0; c < cols; c++) ...[
+                          if (c > 0) const SizedBox(width: 6),
+                          Expanded(
+                            child: (r * cols + c) < n
+                                ? cell(r * cols + c)
+                                : const SizedBox(height: 34),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              );
+            }),
           ],
         ),
       );
