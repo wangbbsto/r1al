@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../core/ui.dart';
 
 import '../app.dart';
+import '../core/auth_dialog_gate.dart';
 import '../core/ble/ble_service.dart';
 import '../core/proto/forceboot.dart';
 import '../core/theme.dart';
@@ -22,7 +23,6 @@ enum _BlePhase { list, connecting, connected, error }
 class _BlePageState extends State<BlePage> {
   final _nameFilter = TextEditingController();
   List<BleDeviceInfo> _results = [];
-  Timer? _autoAuthTimer;
   StreamSubscription<int>? _authSub;
   bool _prompting = false;
   bool _scanning = false;
@@ -36,6 +36,10 @@ class _BlePageState extends State<BlePage> {
     super.initState();
     ble.ble.scanResults.addListener(_onScan);
     ble.ble.connected.addListener(_onConn);
+    ble.ble.authTimedOut.addListener(_onAuthTimeout);
+    // 认证事件与状态在进页即订阅：自动连接路径也要能收到 254/255
+    _authSub = ble.ble.authEvents.listen(_onAuth);
+    ble.ble.authenticated.addListener(_onAuthOk);
     // 主题切换/整树重建后按真实连接状态恢复，避免已连接却显示搜索列表；
     // 已连接时不再触发 autoConnect（防干扰现有连接）
     if (ble.ble.isConnected) {
@@ -138,29 +142,10 @@ class _BlePageState extends State<BlePage> {
       ble.ble.resetAutoAttempts();
       if (!mounted) return;
       setState(() => _phase = _BlePhase.connected);
-      _toast('已连接，正在验证蓝牙密码…');
+      _toast('已连接，正在验证设备信息…');
       unawaited(_loadCached());
-      await ble.ble.queryInfo();
-      _authSub?.cancel();
-      _authSub = ble.ble.authEvents.listen(_onAuth);
-      ble.ble.authenticated.addListener(_onAuthOk);
-      // v1.30 方案B 兜底：5s 未认证不重连循环；有配置帧=成功，无则弹框介入
-      _autoAuthTimer?.cancel();
-      _autoAuthTimer = Timer(const Duration(seconds: 5), () async {
-        if (!mounted ||
-            !ble.ble.connected.value ||
-            ble.ble.authenticated.value) {
-          return;
-        }
-        if (ble.ble.configBytes != null) {
-          ble.ble.authenticated.value = true;
-          // 连接成功静默：顶部状态条/首页已有"已连接"标识，不再弹居中提示
-        } else if (await BleService.hasSavedPassword()) {
-          _onAuth(255);
-        } else {
-          _onAuth(254);
-        }
-      });
+      // 握手（0xA0，必要时 0xA8）由 BleService 负责；认证事件已在 initState 订阅。
+      // 认证超时/失败都不再自动弹密码框：20s 后显示「验证超时」+ 手动入口。
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -172,17 +157,30 @@ class _BlePageState extends State<BlePage> {
     }
   }
 
+  void _onAuthTimeout() {
+    if (!mounted) return;
+    setState(() {});
+    if (ble.ble.authTimedOut.value && ble.ble.connected.value) {
+      _toast('设备信息验证超时，可手动输入密码重试');
+    }
+  }
+
   void _onAuthOk() {
-    // 连接成功静默：顶部状态条/首页已有"已连接"标识，不再弹居中提示
+    if (!mounted) return;
+    setState(() {});
   }
 
   Future<void> _onAuth(int status) async {
-    // 已认证成功（配置帧/0xA8=1）后，模块偶发的"需要密码"提示帧不再介入
+    // 只有蓝牙页可见时由本页处理；其他 tab 交给 App 全局弹窗，避免双弹
+    if (rootTab.value != 1) return;
+    // 已认证成功（2×0xA0 / 0xA8=1）后，模块偶发的"需要密码"提示帧不再介入
     if (ble.ble.authenticated.value) return;
     if (status == 1 || _prompting || !mounted) return;
+    if (AuthDialogGate.activationOpen) return; // 激活弹窗优先，密码框不叠加
     if (status == 0) {
-      BleService.clearPassword();
+      await BleService.clearPassword();
     } else if (status == 254 || status == 255) {
+      // 有存密码 → 自动验证；没有 → 直接弹框重输（不再静默试默认 1234）
       if (await BleService.hasSavedPassword()) {
         unawaited(_autoVerify());
         return;
@@ -227,6 +225,10 @@ class _BlePageState extends State<BlePage> {
   }
 
   Future<void> _promptPassword() async {
+    if (AuthDialogGate.activationOpen) {
+      _prompting = false;
+      return;
+    }
     final controller = TextEditingController();
     final key = await BleService.loadPassword();
     if (!mounted) return;
@@ -235,45 +237,49 @@ class _BlePageState extends State<BlePage> {
       controller.selection =
           TextSelection(baseOffset: 0, extentOffset: key.length);
     }
-    final input = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('请输入蓝牙密码'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 4,
-          keyboardType: TextInputType.text,
-          obscureText: true,
-          decoration: const InputDecoration(
-            hintText: '蓝牙密码（4位，默认 1234）',
-            counterText: '',
+    AuthDialogGate.passwordOpen = true;
+    String? input;
+    try {
+      input = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('请输入蓝牙密码'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLength: 4,
+            keyboardType: TextInputType.text,
+            obscureText: true,
+            decoration: const InputDecoration(
+              hintText: '蓝牙密码（4位，默认 1234）',
+              counterText: '',
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () {
+                if (controller.text.trim().length != 4) return;
+                Navigator.pop(ctx, controller.text);
+              },
+              child: const Text('验证'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, null),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () {
-              if (controller.text.trim().length != 4) return;
-              Navigator.pop(ctx, controller.text);
-            },
-            child: const Text('验证'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      AuthDialogGate.passwordOpen = false;
+    }
     _prompting = false;
     if (input == null || input.trim().isEmpty) {
-      if (input != null && mounted) {
-        _prompting = true;
-        _promptPassword();
-      }
       return;
     }
+    if (ble.ble.authenticated.value) return;
+    if (AuthDialogGate.activationOpen) return;
     _prompting = true;
     final status = await ble.ble.verifyPassword(input.trim());
     _prompting = false;
@@ -282,7 +288,7 @@ class _BlePageState extends State<BlePage> {
       _toast('蓝牙密码正确，已保存');
     } else if (status == 0) {
       _toast('蓝牙密码错误');
-      if (mounted) {
+      if (mounted && !AuthDialogGate.activationOpen) {
         _prompting = true;
         _promptPassword();
       }
@@ -298,8 +304,8 @@ class _BlePageState extends State<BlePage> {
   @override
   void dispose() {
     _authSub?.cancel();
-    _autoAuthTimer?.cancel();
     ble.ble.authenticated.removeListener(_onAuthOk);
+    ble.ble.authTimedOut.removeListener(_onAuthTimeout);
     ble.ble.scanResults.removeListener(_onScan);
     ble.ble.connected.removeListener(_onConn);
     super.dispose();
@@ -443,7 +449,12 @@ class _BlePageState extends State<BlePage> {
                               fontSize: 17, fontWeight: FontWeight.w700),
                         ),
                       ),
-                      Text(authed ? '已连接 · 设备信息验证通过' : '已连接 · 等待密码验证',
+                      Text(
+                          authed
+                              ? '已连接 · 设备信息验证通过'
+                              : (ble.ble.authTimedOut.value
+                                  ? '已连接 · 验证超时，可手动输入密码'
+                                  : '已连接 · 正在验证设备信息…'),
                           style:
                               TextStyle(fontSize: 12, color: R1Theme.textSub)),
                     ],
@@ -587,10 +598,18 @@ class _BlePageState extends State<BlePage> {
                         icon: const Icon(Icons.close, size: 16),
                         tooltip: '移出缓存',
                         onPressed: () async {
+                          // 删除缓存：若正在连这台，先断开；再清设备缓存 + 密码缓存。
+                          // 不加地址黑名单，重新连接需手动扫描并重新输入密码。
+                          if (ble.ble.isConnected &&
+                              ble.ble.deviceAddress.value
+                                      .toLowerCase() ==
+                                  _cached[i].address.toLowerCase()) {
+                            await ble.ble.disconnect();
+                          }
                           await BleService.removeCachedDevice(
                               _cached[i].address);
                           await _loadCached();
-                          _toast('已移出缓存');
+                          _toast('已移出缓存，下次需手动连接并输入密码');
                         },
                       ),
                     ],

@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
+import '../core/auth_dialog_gate.dart';
+import '../core/ble/ble_service.dart';
 import '../core/proto/activation.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
 import '../core/ui.dart';
+import 'widgets/activation_dialog.dart';
 
 /// 参数配置（官方 `pages/config` = 设备管理指令）
 ///
@@ -83,44 +86,18 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       _toast('未取得有效 UID，先连接查询');
       return;
     }
-    final ctrl = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('激活设备'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('UID：${_hexOf(uid)}\n'
-                '将先发自检帧，再按 12 种位移自动尝试激活码。'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              maxLength: 4,
-              textCapitalization: TextCapitalization.characters,
-              decoration: const InputDecoration(
-                labelText: '已知激活码（可选，4 位十六进制）',
-                hintText: '如 B762',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('激活')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
+    AuthDialogGate.activationOpen = true;
+    final input = await showActivationDialog(context, uidHex: _hexOf(uid));
+    AuthDialogGate.activationOpen = false;
+    if (input == null || !mounted) return;
 
-    final manual = ctrl.text.trim();
-    final r = await _activateFlow(uid, manual);
+    final r = await _activateFlow(uid, input);
     if (!mounted) return;
+    if (r == _ActResult.success) {
+      // App 发起的激活成功 → 模块密码回到默认 1234，自动缓存供下次连接
+      await BleService.savePassword('1234');
+      unawaited(ble.ble.rememberCurrentDevice());
+    }
     _showActResult(r);
   }
 
@@ -337,18 +314,32 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     return ok == true;
   }
 
-  /// 发完即报：不等待回包（模块反激活/复位后断连，回包基本收不到）
-  /// 返回 true = 帧已发出；断连异常也按「已发出并已断开」视为成功
-  Future<bool> _sendNoWait(int op, List<int> payload, String doneMsg) async {
+  /// 发完即报：不等待回包（模块反激活/复位后断连，回包基本收不到）。
+  /// 按用户口径，反激活/恢复默认都必须由 App 先断开，不等模块自己掉线。
+  Future<bool> _sendNoWait(
+    int op,
+    List<int> payload,
+    String doneMsg, {
+    bool forgetPassword = false,
+  }) async {
+    var sent = true;
     try {
       await ble.ble.send(op, payload);
-      return true;
     } catch (_) {
       // 写入瞬间断开：固件已收到并开始复位，视为成功
-      return true;
-    } finally {
-      if (mounted) _toast(doneMsg);
+      sent = true;
     }
+    try {
+      // 给固件 300ms 收帧/启动复位，再由 App 主动断开
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await ble.ble.disconnect();
+      if (forgetPassword) {
+        await BleService.clearPassword();
+        await BleService.removeCachedDevice(ble.ble.deviceAddress.value);
+      }
+    } catch (_) {}
+    if (mounted) _toast(doneMsg);
+    return sent;
   }
 
   /// 反激活（0xAD 带 14B UID）：发完即报
@@ -368,7 +359,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     )) {
       return;
     }
-    await _sendNoWait(Op.deactivate, uid, '反激活指令已发送，模块将重启');
+    await _sendNoWait(Op.deactivate, uid, '反激活指令已发送，模块将重启',
+        forgetPassword: true);
   }
 
   /// 恢复默认参数（0xA4 带 14B UID）：与反激活分开、独立二次确认

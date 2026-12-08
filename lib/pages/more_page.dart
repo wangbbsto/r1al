@@ -22,7 +22,6 @@ import 'debug_page.dart';
 import 'battery_page.dart';
 import 'module_switch_page.dart';
 import 'rgb_page.dart';
-import 'backup_page.dart';
 import 'scene_page.dart';
 
 /// 更多页（参考官方小程序「我的」页）：设备信息 + 维护操作 + 固件刷写/帮助/关于
@@ -245,13 +244,48 @@ class _MorePageState extends State<MorePage> {
   }
 
   static String _vehicleType(int hw, int dat0, int esp) {
-    const subtypes = ['', '老款3', '老款Y', '普通3', '普通Y', '焕新3', '焕新Y',
-      '新S', '新X', '焕新YL', '其它'];
-    const hw5Table = ['未识别', '特斯拉普通3Y', '特斯拉焕新3Y', '特斯拉老SX',
-      '特斯拉新SX', '小鹏P7', '小鹏', '理想', '阿维塔', '奔驰', '小米SU7',
-      '小米YU7', '智界R7/S7', '小鹏M03老款', '岚图-梦想家', '岚图-知音/FREE', '其它'];
-    const defTable = ['未识别', '特斯拉', '问界M5新款', '问界M7老款', '问界M7新款',
-      '问界/享界/尊界/尚界', '问界M5-ADS4.0+', '其它'];
+    const subtypes = [
+      '',
+      '老款3',
+      '老款Y',
+      '普通3',
+      '普通Y',
+      '焕新3',
+      '焕新Y',
+      '新S',
+      '新X',
+      '焕新YL',
+      '其它'
+    ];
+    const hw5Table = [
+      '未识别',
+      '特斯拉普通3Y',
+      '特斯拉焕新3Y',
+      '特斯拉老SX',
+      '特斯拉新SX',
+      '小鹏P7',
+      '小鹏',
+      '理想',
+      '阿维塔',
+      '奔驰',
+      '小米SU7',
+      '小米YU7',
+      '智界R7/S7',
+      '小鹏M03老款',
+      '岚图-梦想家',
+      '岚图-知音/FREE',
+      '其它'
+    ];
+    const defTable = [
+      '未识别',
+      '特斯拉',
+      '问界M5新款',
+      '问界M7老款',
+      '问界M7新款',
+      '问界/享界/尊界/尚界',
+      '问界M5-ADS4.0+',
+      '其它'
+    ];
     final i = dat0 & 31;
     final table = hw == 5 ? hw5Table : defTable;
     var l = i < table.length ? table[i] : '其它';
@@ -262,6 +296,7 @@ class _MorePageState extends State<MorePage> {
     }
     return l;
   }
+
   static String _fmtUid(Uint8List u) {
     final hex = u.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     return hex.isEmpty ? '--' : hex;
@@ -285,7 +320,9 @@ class _MorePageState extends State<MorePage> {
     }
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -317,8 +354,7 @@ class _MorePageState extends State<MorePage> {
                               fontWeight: FontWeight.w800,
                               color: R1Theme.main)),
                     ),
-                    _badge(
-                        ble.ble.isConnected ? '已连接' : '未连接',
+                    _badge(ble.ble.isConnected ? '已连接' : '未连接',
                         ble.ble.isConnected ? R1Theme.green : R1Theme.sub),
                   ],
                 ),
@@ -375,9 +411,8 @@ class _MorePageState extends State<MorePage> {
                         height: 8,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: ble.ble.isConnected
-                              ? R1Theme.green
-                              : R1Theme.sub,
+                          color:
+                              ble.ble.isConnected ? R1Theme.green : R1Theme.sub,
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -414,19 +449,20 @@ class _MorePageState extends State<MorePage> {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const OtaPage()));
               }),
-              _entry('备份恢复', '数据备份与恢复', Icons.backup_outlined,
-                  [const Color(0xFFF59E0B), const Color(0xFFF43F5E)], () {
-                Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const BackupPage()));
-              }),
-              _entry('清理缓存', '清理缓存并重启', Icons.cleaning_services_outlined,
-                  [const Color(0xFF0EA5E9), const Color(0xFF22C55E)], _clearCache),
+              _entry(
+                  '清理缓存',
+                  '清理缓存并重启',
+                  Icons.cleaning_services_outlined,
+                  [const Color(0xFF0EA5E9), const Color(0xFF22C55E)],
+                  _clearCache),
               _entry('调试模式', '模块与车辆的诊断', Icons.bug_report_outlined,
                   [const Color(0xFF8B5CF6), const Color(0xFFD946EF)], () {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const DebugPage()));
               }),
-              _entry('电池状态', 'BMS 总览',
+              _entry(
+                  '电池状态',
+                  'BMS 总览',
                   Icons.battery_charging_full,
                   [const Color(0xFF0EA5E9), const Color(0xFF22C55E)],
                   () => Navigator.push(context,
@@ -436,8 +472,12 @@ class _MorePageState extends State<MorePage> {
                 Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const ScenePage()));
               }),
-              _entry('关于', 'APP信息', Icons.info_outline,
-                  [const Color(0xFFD946EF), const Color(0xFFF59E0B)], _aboutTap),
+              _entry(
+                  '关于',
+                  'APP信息',
+                  Icons.info_outline,
+                  [const Color(0xFFD946EF), const Color(0xFFF59E0B)],
+                  _aboutTap),
             ],
           ),
         ],
@@ -453,17 +493,14 @@ class _MorePageState extends State<MorePage> {
         ),
         child: Text(text,
             style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: color)),
+                fontSize: 11, fontWeight: FontWeight.w700, color: color)),
       );
 
   Widget _infoCell(String label, String value) => Expanded(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label,
-                style: TextStyle(fontSize: 11, color: R1Theme.sub)),
+            Text(label, style: TextStyle(fontSize: 11, color: R1Theme.sub)),
             const SizedBox(height: 2),
             Text(value,
                 style: TextStyle(
@@ -474,8 +511,8 @@ class _MorePageState extends State<MorePage> {
         ),
       );
 
-  Widget _entry(String title, String desc, IconData icon,
-      List<Color> colors, VoidCallback onTap) {
+  Widget _entry(String title, String desc, IconData icon, List<Color> colors,
+      VoidCallback onTap) {
     return R1Pressable(
       onTap: onTap,
       child: Container(
@@ -537,10 +574,14 @@ class _MorePageState extends State<MorePage> {
       ),
     );
     if (ok != true || !mounted) return;
+    // 清理缓存：先断开蓝牙，再清偏好与运行时内存态，
+    // 避免连接还挂着、页面却已无设备信息。
+    await ble.ble.disconnect();
     final p = await SharedPreferences.getInstance();
     await p.clear();
+    await ble.ble.resetSession();
     if (!mounted) return;
-    _toast('缓存已清除');
+    _toast('缓存已清除，蓝牙已断开');
   }
 
   /// 关于：版本信息
@@ -552,8 +593,7 @@ class _MorePageState extends State<MorePage> {
         content: Text('$kAppName $kAppVerText'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('知道了')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
         ],
       ),
     );
@@ -590,8 +630,10 @@ class _BuiltinModule {
 /// 运行时以 assets/firmware/ 实际扫到的文件为准，本表只在扫目录失败时兜底。
 const List<_BuiltinModule> _builtinFallback = [
   _BuiltinModule('TSL6-7', ['MAIN_4.1.7.bin'], ['BOOT_1.2.bin']),
-  _BuiltinModule('TSL8', ['MAIN_4.3.1.bin', 'MAIN_4.1.6.bin'], ['BOOT_1.2.bin']),
-  _BuiltinModule('TSL9', ['MAIN_4.3.1.bin', 'MAIN_4.1.6.bin'], ['BOOT_1.2.bin']),
+  _BuiltinModule(
+      'TSL8', ['MAIN_4.3.1.bin', 'MAIN_4.1.6.bin'], ['BOOT_1.2.bin']),
+  _BuiltinModule(
+      'TSL9', ['MAIN_4.3.1.bin', 'MAIN_4.1.6.bin'], ['BOOT_1.2.bin']),
 ];
 
 /// 运行时内置固件表：由 [_scanBuiltinModules] 覆盖（官方 initBuiltinFirmware 等价物）
@@ -672,6 +714,7 @@ class _OtaPageState extends State<OtaPage> {
   bool _running = false;
   bool _downloading = false; // 官方 downloading：服务器下载中
   bool _forceBootActive = false;
+
   /// 原生外设广播通道自检：null=未探测/不可用，true=已注册可用
   bool? _peripheralReady;
   double _progress = 0;
@@ -917,6 +960,7 @@ class _OtaPageState extends State<OtaPage> {
     if (!isFw) return 'V1.0.0';
     return '未上报';
   }
+
   static Future<int> _readCachedVer(String uid, bool isFw) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -967,7 +1011,6 @@ class _OtaPageState extends State<OtaPage> {
     return 0;
   }
 
-
   /// 官方 getinfo 新版本提示（fw_ver_new / bt_ver_new）。离线失败静默。
   Future<void> _refreshServerInfo() async {
     final uid = ble.uid;
@@ -987,8 +1030,10 @@ class _OtaPageState extends State<OtaPage> {
         return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
       }
 
-      final fwNew = ver((info['fw_ver_new'] as num?) ?? (info['fwVerNew'] as num?));
-      final btNew = ver((info['bt_ver_new'] as num?) ?? (info['btVerNew'] as num?));
+      final fwNew =
+          ver((info['fw_ver_new'] as num?) ?? (info['fwVerNew'] as num?));
+      final btNew =
+          ver((info['bt_ver_new'] as num?) ?? (info['btVerNew'] as num?));
       setState(() {
         _fwVerNew = fwNew;
         _btVerNew = btNew;
@@ -1027,8 +1072,7 @@ class _OtaPageState extends State<OtaPage> {
               },
               child: const Text('放弃')),
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('继续升级')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('继续升级')),
         ],
       ),
     );
@@ -1115,8 +1159,7 @@ class _OtaPageState extends State<OtaPage> {
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(confirm)),
+              onPressed: () => Navigator.pop(ctx, true), child: Text(confirm)),
         ],
       ),
     );
@@ -1162,7 +1205,9 @@ class _OtaPageState extends State<OtaPage> {
 
   /// 硬件号 → 内置固件目录序号；-1 表示匹配不到
   int _idxForHw(int hw) {
-    final want = hw == 19 ? 'TSL9' : (hw == 8 ? 'TSL8' : ((hw == 6 || hw == 7) ? 'TSL6-7' : ''));
+    final want = hw == 19
+        ? 'TSL9'
+        : (hw == 8 ? 'TSL8' : ((hw == 6 || hw == 7) ? 'TSL6-7' : ''));
     if (want.isEmpty) return -1;
     for (var i = 0; i < _builtinModules.length; i++) {
       if (_builtinModules[i].name == want) return i;
@@ -1255,7 +1300,8 @@ class _OtaPageState extends State<OtaPage> {
                 onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('取消')),
             FilledButton(
-                onPressed: files.isEmpty ? null : () => Navigator.pop(ctx, true),
+                onPressed:
+                    files.isEmpty ? null : () => Navigator.pop(ctx, true),
                 child: const Text('确认升级')),
           ],
         );
@@ -1385,8 +1431,7 @@ class _OtaPageState extends State<OtaPage> {
         isapp: isApp,
         onProgress: (got, total) {
           if (mounted) {
-            setState(() =>
-                _status = '官方服务器下载 $got/$total 页…');
+            setState(() => _status = '官方服务器下载 $got/$total 页…');
           }
         },
       );
@@ -1423,9 +1468,8 @@ class _OtaPageState extends State<OtaPage> {
       final m416 = mod.fw.indexWhere((f) => f.startsWith('4.1.6'));
       if (m416 >= 0) fwIdx = m416;
     }
-    final file = isMain
-        ? mod.fw[fwIdx]
-        : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
+    final file =
+        isMain ? mod.fw[fwIdx] : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
     if (file == null) {
       _toast('该模块文件夹内没有可导出的固件');
       return;
@@ -1648,8 +1692,7 @@ class _OtaPageState extends State<OtaPage> {
   }
 
   /// 官方 update()/flashBuiltin() 确认弹窗文案 + ne() 硬件匹配 + 指纹校验
-  Future<bool?> _confirmFlash(String tag, bool isBoot,
-      {Uint8List? bin}) async {
+  Future<bool?> _confirmFlash(String tag, bool isBoot, {Uint8List? bin}) async {
     final kind = isBoot ? 'BOOT引导' : '运行';
     final hw = _hardwareMatch(tag);
     // 刷前指纹校验（官方 firmware-registry：命中则显示版本/日期/页数）
@@ -1695,8 +1738,7 @@ class _OtaPageState extends State<OtaPage> {
               '运行固件可跨型号试刷，BOOT 不可以。'),
           actions: [
             FilledButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('知道了')),
+                onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
           ],
         ),
       );
@@ -1753,17 +1795,18 @@ class _OtaPageState extends State<OtaPage> {
     _pendingTag = tag;
     final tagBoot = tag.endsWith('-BOOT');
     if (isBoot != tagBoot) {
-      _toast(tagBoot ? '这是 BOOT 引导固件，请用「BOOT升级」板块刷入'
-          : '这是主程序固件，请用「运行固件」板块刷入');
+      _toast(tagBoot ? '这是 BOOT 引导固件，请用「BOOT升级」板块刷入' : '这是主程序固件，请用「运行固件」板块刷入');
       return;
     }
     // 官方 te() 大小限制：A=4096, S=15360（BOOT 4-15KB）；y=20480, T=262144（运行 20-256KB）
     if (isBoot && (bin.length < 4096 || bin.length > 15360)) {
-      _toast('BOOT 固件大小应为 4KB~15KB（当前 ${(bin.length / 1024).toStringAsFixed(1)}KB）');
+      _toast(
+          'BOOT 固件大小应为 4KB~15KB（当前 ${(bin.length / 1024).toStringAsFixed(1)}KB）');
       return;
     }
     if (!isBoot && (bin.length < 20480 || bin.length > 262144)) {
-      _toast('运行固件大小应为 20KB~256KB（当前 ${(bin.length / 1024).toStringAsFixed(1)}KB）');
+      _toast(
+          '运行固件大小应为 20KB~256KB（当前 ${(bin.length / 1024).toStringAsFixed(1)}KB）');
       return;
     }
     // 官方 update()/flashBuiltin()：升级前确认（含 ne() 硬件匹配）
@@ -1845,8 +1888,7 @@ class _OtaPageState extends State<OtaPage> {
             content: Text(msg),
             actions: [
               TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('好')),
+                  onPressed: () => Navigator.pop(ctx), child: const Text('好')),
             ],
           ),
         );
@@ -1926,7 +1968,9 @@ class _OtaPageState extends State<OtaPage> {
       if (len < 4 || len > 12) continue;
       final start = i + marker.length + 2;
       if (start + len > bin.length) continue;
-      if (bin[start] != 0x54 || bin[start + 1] != 0x53 || bin[start + 2] != 0x4C) {
+      if (bin[start] != 0x54 ||
+          bin[start + 1] != 0x53 ||
+          bin[start + 2] != 0x4C) {
         continue; // 'TSL'
       }
       final sb = StringBuffer();
@@ -1986,8 +2030,7 @@ class _OtaPageState extends State<OtaPage> {
     final uid = ble.uid;
     if (uid == null || uid.length < 12) return;
     final name = _fileName;
-    final m =
-        RegExp(r'(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?').firstMatch(name);
+    final m = RegExp(r'(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?').firstMatch(name);
     if (m == null) return;
     int n(String g) {
       final v = int.tryParse(g) ?? 0;
@@ -2015,10 +2058,11 @@ class _OtaPageState extends State<OtaPage> {
       } catch (_) {
         map = <String, dynamic>{};
       }
-      final e = (map[uidHex] as Map<String, dynamic>?) ?? <String, dynamic>{
-        'fw': 0,
-        'bt': 0,
-      };
+      final e = (map[uidHex] as Map<String, dynamic>?) ??
+          <String, dynamic>{
+            'fw': 0,
+            'bt': 0,
+          };
       if (_status.contains('BOOT') || _fileName.endsWith('-BOOT')) {
         e['bt'] = ver; // BOOT 引导固件
       } else {
@@ -2089,7 +2133,8 @@ class _OtaPageState extends State<OtaPage> {
     for (var r = 0; r < 6; r++) {
       final w = Completer<Uint8List>();
       _dumpWait = w;
-      unawaited(ble.ble.send(op, Uint8List.fromList(payload)).catchError((_) {}));
+      unawaited(
+          ble.ble.send(op, Uint8List.fromList(payload)).catchError((_) {}));
       try {
         final res = await w.future.timeout(const Duration(milliseconds: 3000));
         _dumpWait = null;
@@ -2120,7 +2165,9 @@ class _OtaPageState extends State<OtaPage> {
     final uid = _dumpUid();
     if (uid.isEmpty) throw Exception('无设备 UID，请重连设备');
     final r = await _dumpRequest([(seq >> 8) & 0xFF, seq & 0xFF, ...uid], 0x52);
-    if (r.length != 1026 || r[0] != ((seq >> 8) & 0xFF) || r[1] != (seq & 0xFF)) {
+    if (r.length != 1026 ||
+        r[0] != ((seq >> 8) & 0xFF) ||
+        r[1] != (seq & 0xFF)) {
       throw Exception('0x52 页头/长度不符');
     }
     return Uint8List.sublistView(r, 2, 1026);
@@ -2130,7 +2177,8 @@ class _OtaPageState extends State<OtaPage> {
   Future<bool> _dumpSelfCheck() async {
     final e = await _dumpReadPage(28);
     if (e[0] != 0x6F) {
-      _dumpLog('警告：物理 0x8000 首字节=0x${e[0].toRadixString(16)}（非 0x6F；读取结果请自行甄别）');
+      _dumpLog(
+          '警告：物理 0x8000 首字节=0x${e[0].toRadixString(16)}（非 0x6F；读取结果请自行甄别）');
       return false;
     }
     _dumpLog('通道自检通过：物理 0x8000 首字节=0x6F（原厂固件，可读区间 0x1000 起）');
@@ -2162,7 +2210,8 @@ class _OtaPageState extends State<OtaPage> {
         _dumpPhase = 'connected';
       });
     }
-    _dumpLog('已选区间 0x${int.parse(s, radix: 16).toRadixString(16)}~0x${int.parse(e, radix: 16).toRadixString(16)}');
+    _dumpLog(
+        '已选区间 0x${int.parse(s, radix: 16).toRadixString(16)}~0x${int.parse(e, radix: 16).toRadixString(16)}');
   }
 
   Future<void> _dumpStart() async {
@@ -2179,8 +2228,10 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     if (_dumpRunning) return;
-    final a = int.tryParse(_dumpStartAddr.replaceFirst(RegExp(r'^0x'), ''), radix: 16);
-    final r = int.tryParse(_dumpEndAddr.replaceFirst(RegExp(r'^0x'), ''), radix: 16);
+    final a = int.tryParse(_dumpStartAddr.replaceFirst(RegExp(r'^0x'), ''),
+        radix: 16);
+    final r =
+        int.tryParse(_dumpEndAddr.replaceFirst(RegExp(r'^0x'), ''), radix: 16);
     if (a == null || r == null || r <= a) {
       _toast('地址区间无效（16 进制）');
       return;
@@ -2189,12 +2240,17 @@ class _OtaPageState extends State<OtaPage> {
       _toast('原厂固件可读区间 0x1000~0x78000（前 4KB 引导页读不到）');
       return;
     }
-    if ((a - _dumpBase) % _dumpPageBytes != 0 || (r - a) % _dumpPageBytes != 0) {
+    if ((a - _dumpBase) % _dumpPageBytes != 0 ||
+        (r - a) % _dumpPageBytes != 0) {
       _toast('需按 0x400 对齐的 1KB 整页');
       return;
     }
-    final resume = _dumpBuf != null && _dumpStartInt == a && _dumpTotal == r - a &&
-        _dumpPos > 0 && _dumpPos < _dumpTotal && _dumpSessionOpen;
+    final resume = _dumpBuf != null &&
+        _dumpStartInt == a &&
+        _dumpTotal == r - a &&
+        _dumpPos > 0 &&
+        _dumpPos < _dumpTotal &&
+        _dumpSessionOpen;
     if (!resume) {
       _dumpStartInt = a;
       _dumpTotal = r - a;
@@ -2202,16 +2258,19 @@ class _OtaPageState extends State<OtaPage> {
       _dumpBuf = Uint8List(_dumpTotal);
       _dumpSeq = (a - _dumpBase) ~/ _dumpPageBytes;
       _dumpSeqEnd = _dumpSeq + _dumpTotal ~/ _dumpPageBytes;
-      _dumpLog('区间 0x${a.toRadixString(16)}~0x${r.toRadixString(16)}，共 ${_dumpTotal ~/ _dumpPageBytes} 页 / $_dumpTotal 字节');
+      _dumpLog(
+          '区间 0x${a.toRadixString(16)}~0x${r.toRadixString(16)}，共 ${_dumpTotal ~/ _dumpPageBytes} 页 / $_dumpTotal 字节');
     } else {
-      _dumpLog('继续读取，断点 seq=$_dumpSeq（物理 0x${(_dumpBase + _dumpSeq * _dumpPageBytes).toRadixString(16)}）');
+      _dumpLog(
+          '继续读取，断点 seq=$_dumpSeq（物理 0x${(_dumpBase + _dumpSeq * _dumpPageBytes).toRadixString(16)}）');
     }
     if (!mounted) return;
     setState(() {
       _dumpRunning = true;
       _dumpReceived = _dumpPos;
       _dumpTotal = _dumpTotal;
-      _dumpPercent = (_dumpPos * 100 / (_dumpTotal == 0 ? 1 : _dumpTotal)).floor();
+      _dumpPercent =
+          (_dumpPos * 100 / (_dumpTotal == 0 ? 1 : _dumpTotal)).floor();
       _dumpPhase = 'running';
     });
     try {
@@ -2250,7 +2309,8 @@ class _OtaPageState extends State<OtaPage> {
       _dumpSeq++;
       setState(() {
         _dumpReceived = _dumpPos;
-        _dumpPercent = (_dumpPos * 100 / (_dumpTotal == 0 ? 1 : _dumpTotal)).floor();
+        _dumpPercent =
+            (_dumpPos * 100 / (_dumpTotal == 0 ? 1 : _dumpTotal)).floor();
         _dumpCurAddr = '0x${(_dumpStartInt + _dumpPos).toRadixString(16)}';
       });
       _dumpLoop();
@@ -2313,9 +2373,12 @@ class _OtaPageState extends State<OtaPage> {
     }
     final n = _dumpStartInt;
     final gen = _dumpGen();
-    final name = '${gen > 0 ? 'TSL$gen' : 'UNKNOWN'}_rd_${n.toRadixString(16).padLeft(5, '0')}-'
+    final name =
+        '${gen > 0 ? 'TSL$gen' : 'UNKNOWN'}_rd_${n.toRadixString(16).padLeft(5, '0')}-'
         '${(n + _dumpPos).toRadixString(16).padLeft(5, '0')}_${_stamp()}.bin';
-    final data = _dumpPos == _dumpBuf!.length ? _dumpBuf! : Uint8List.sublistView(_dumpBuf!, 0, _dumpPos);
+    final data = _dumpPos == _dumpBuf!.length
+        ? _dumpBuf!
+        : Uint8List.sublistView(_dumpBuf!, 0, _dumpPos);
     if (!mounted) return;
     final path = await FilePicker.platform.saveFile(
       dialogTitle: '导出固件读取',
@@ -2362,8 +2425,7 @@ class _OtaPageState extends State<OtaPage> {
             _buildBootCard(),
             if (_running || _downloading || _status.isNotEmpty) ...[
               const SizedBox(height: 20),
-              LinearProgressIndicator(
-                  value: _downloading ? null : _progress),
+              LinearProgressIndicator(value: _downloading ? null : _progress),
               const SizedBox(height: 8),
               Text(
                 _downloading
@@ -2392,11 +2454,16 @@ class _OtaPageState extends State<OtaPage> {
     final uid = ble.uid;
     final id = (uid == null || uid.length < 12)
         ? '--'
-        : uid.sublist(0, 12).map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+        : uid
+            .sublist(0, 12)
+            .map((x) => x.toRadixString(16).padLeft(2, '0'))
+            .join();
     final (String label, Color color) = forceBoot
         ? ('强制升级模式', const Color(0xFFDC2626))
         : connected
-            ? (_forceBootActive ? ('引导模式', Colors.orange) : ('已连接', Colors.green))
+            ? (_forceBootActive
+                ? ('引导模式', Colors.orange)
+                : ('已连接', Colors.green))
             : ('未连接', Colors.grey);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -2453,15 +2520,12 @@ class _OtaPageState extends State<OtaPage> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child:
-                      _ghostBtn('本地升级', Icons.folder_open, _localUpgrade),
+                  child: _ghostBtn('本地升级', Icons.folder_open, _localUpgrade),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: _ghostBtn('固件读取', Icons.memory,
-                      _dumpVisible
-                          ? () => _toast('固件读取区已在本页下方')
-                          : _toggleDump),
+                      _dumpVisible ? () => _toast('固件读取区已在本页下方') : _toggleDump),
                 ),
               ],
             ),
@@ -2481,7 +2545,8 @@ class _OtaPageState extends State<OtaPage> {
 
   /// 升级模式识别按钮：按广播名挑出对应模块（TSL9-BOOT → TSL9 目录）
   int _moduleIdxForBoot() {
-    final hw = _hwFromName(_bootAdvName.isEmpty ? ble.ble.deviceName.value : _bootAdvName);
+    final hw = _hwFromName(
+        _bootAdvName.isEmpty ? ble.ble.deviceName.value : _bootAdvName);
     final want = hw == 19 ? 9 : hw;
     if (want > 0) {
       for (var i = 0; i < _builtinModules.length; i++) {
@@ -2519,15 +2584,17 @@ class _OtaPageState extends State<OtaPage> {
             ],
           ),
           const SizedBox(height: 6),
-          const Text(
-              '模块已重启进引导区。此时只能刷「运行固件」，BOOT 引导区不可写。',
+          const Text('模块已重启进引导区。此时只能刷「运行固件」，BOOT 引导区不可写。',
               style: TextStyle(fontSize: 11, height: 1.5)),
           const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
                 child: FilledButton(
-                  onPressed: busy ? null : () => _flashBuiltin(true, moduleIdx: _moduleIdxForBoot()),
+                  onPressed: busy
+                      ? null
+                      : () =>
+                          _flashBuiltin(true, moduleIdx: _moduleIdxForBoot()),
                   style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 10)),
                   child: const Text('继续升级', style: TextStyle(fontSize: 13)),
@@ -2539,8 +2606,7 @@ class _OtaPageState extends State<OtaPage> {
                   onPressed: busy ? null : _exitBootMode,
                   style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 10)),
-                  child: const Text('退出升级模式',
-                      style: TextStyle(fontSize: 13)),
+                  child: const Text('退出升级模式', style: TextStyle(fontSize: 13)),
                 ),
               ),
             ],
@@ -2701,14 +2767,15 @@ class _OtaPageState extends State<OtaPage> {
                 const Icon(Icons.healing, color: Colors.redAccent),
                 const SizedBox(width: 8),
                 const Text('刷机救砖',
-                    style: TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.bold)),
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                 const Spacer(),
                 Text('强制升级模式',
                     style: TextStyle(
                         color: isForceBoot ? Colors.red : Colors.grey,
                         fontSize: 12,
-                        fontWeight: isForceBoot ? FontWeight.bold : FontWeight.normal)),
+                        fontWeight:
+                            isForceBoot ? FontWeight.bold : FontWeight.normal)),
               ],
             ),
             const SizedBox(height: 8),
@@ -2718,9 +2785,13 @@ class _OtaPageState extends State<OtaPage> {
                 onPressed: (_running || _downloading || _forceBootBusy)
                     ? null
                     : _forceBoot,
-                icon: Icon(isForceBoot ? Icons.stop_circle : Icons.radio_button_checked,
+                icon: Icon(
+                    isForceBoot
+                        ? Icons.stop_circle
+                        : Icons.radio_button_checked,
                     color: isForceBoot ? Colors.redAccent : Colors.orange),
-                label: Text(isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 TSL-BOOT 广播）',
+                label: Text(
+                    isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 TSL-BOOT 广播）',
                     style: const TextStyle(fontSize: 13)),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 12),
@@ -2733,7 +2804,8 @@ class _OtaPageState extends State<OtaPage> {
               const SizedBox(height: 8),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
                   color: Colors.redAccent.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(8),
@@ -2780,16 +2852,17 @@ class _OtaPageState extends State<OtaPage> {
               ],
             ),
             const SizedBox(height: 8),
-            const Text('硬件准备：CH340/CH343 串口模块 + WCH32V208 目标板\r\n'
+            const Text(
+                '硬件准备：CH340/CH343 串口模块 + WCH32V208 目标板\r\n'
                 '软件：WCHISPStudio（烧录） / WCH-LinkUtility（读取）\r\n'
                 '注意：地址 0x40000（40000）处为蓝牙库，勿擦除！',
-                style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5)),
+                style:
+                    TextStyle(fontSize: 12, color: Colors.grey, height: 1.5)),
           ],
         ),
       ),
     );
   }
-
 
   /// 固件读取区（dump）：区间预设 + 进度 + 暂停/继续 + 保存导出
   Widget _buildDumpCard() {
@@ -2800,10 +2873,10 @@ class _OtaPageState extends State<OtaPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('固件读取（实验性）',
-                style:
-                    TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            const Text('可读回模块原厂固件生成 BIN 备份\r\n'
+            const Text(
+                '可读回模块原厂固件生成 BIN 备份\r\n'
                 '区间 0x1000~0x78000，前 4KB 引导页读不到',
                 style: TextStyle(fontSize: 12, color: Colors.grey)),
             const SizedBox(height: 10),
@@ -2824,7 +2897,8 @@ class _OtaPageState extends State<OtaPage> {
                     controller: TextEditingController(text: _dumpStartAddr),
                     onChanged: (v) => _dumpStartAddr = v,
                     decoration: const InputDecoration(
-                        labelText: '起始地址(hex)', isDense: true,
+                        labelText: '起始地址(hex)',
+                        isDense: true,
                         border: OutlineInputBorder()),
                   ),
                 ),
@@ -2834,7 +2908,8 @@ class _OtaPageState extends State<OtaPage> {
                     controller: TextEditingController(text: _dumpEndAddr),
                     onChanged: (v) => _dumpEndAddr = v,
                     decoration: const InputDecoration(
-                        labelText: '结束地址(hex)', isDense: true,
+                        labelText: '结束地址(hex)',
+                        isDense: true,
                         border: OutlineInputBorder()),
                   ),
                 ),
@@ -2845,7 +2920,9 @@ class _OtaPageState extends State<OtaPage> {
               children: [
                 Expanded(
                   child: _ghostBtn(
-                      _dumpRunning ? '暂停' : (_dumpPhase == 'done' ? '重新读取' : '开始读取'),
+                      _dumpRunning
+                          ? '暂停'
+                          : (_dumpPhase == 'done' ? '重新读取' : '开始读取'),
                       _dumpRunning ? Icons.pause : Icons.play_arrow,
                       () => _dumpRunning ? _dumpPause() : _dumpStart()),
                 ),
@@ -2963,9 +3040,11 @@ class _OtaPageState extends State<OtaPage> {
                 labelText: '模块', isDense: true, border: OutlineInputBorder()),
             items: [
               for (var i = 0; i < _builtinModules.length; i++)
-                DropdownMenuItem(value: i, child: Text(_builtinModules[i].name)),
+                DropdownMenuItem(
+                    value: i, child: Text(_builtinModules[i].name)),
             ],
-            onChanged: (_running || _downloading) ? null : (v) => onModule(v ?? 0),
+            onChanged:
+                (_running || _downloading) ? null : (v) => onModule(v ?? 0),
           ),
         ),
         const SizedBox(width: 8),

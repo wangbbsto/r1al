@@ -6,7 +6,7 @@ import '../app.dart';
 import '../core/app_theme.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
-import 'blehost_page.dart';
+import 'backup_page.dart';
 import 'device_cmd_page.dart';
 import 'tpms_page.dart';
 import 'gauge_menu_page.dart';
@@ -30,7 +30,9 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _autoDark = AppTheme.autoDark;
   double _fontSize = AppTheme.fontSize;
 
-  void _toast(String s) { R1Toast.show(context, s); }
+  void _toast(String s) {
+    R1Toast.show(context, s);
+  }
 
   Future<void> _goMaintain() async {
     if (!ble.ble.isConnected) {
@@ -176,8 +178,7 @@ class _SettingsPageState extends State<SettingsPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         child: Column(
           children: [
-            _switchRow('深色模式', '强制使用深色主题（会关闭下面两个自动模式）', _dark,
-                (v) async {
+            _switchRow('深色模式', '强制使用深色主题（会关闭下面两个自动模式）', _dark, (v) async {
               await AppTheme.setManualDark(v);
               if (!mounted) return;
               setState(() {
@@ -187,8 +188,7 @@ class _SettingsPageState extends State<SettingsPage> {
               });
             }),
             const Divider(height: 1),
-            _switchRow('跟随系统', '随手机深色/浅色自动切换（会关闭自动深色）', _follow,
-                (v) async {
+            _switchRow('跟随系统', '随手机深色/浅色自动切换（会关闭自动深色）', _follow, (v) async {
               await AppTheme.setFollowSystem(v);
               if (!mounted) return;
               setState(() {
@@ -224,8 +224,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 color: R1Theme.main)),
                         const SizedBox(height: 2),
                         Text('${_fontSize.round()} · 全局界面缩放',
-                            style:
-                                TextStyle(fontSize: 11, color: R1Theme.sub)),
+                            style: TextStyle(fontSize: 11, color: R1Theme.sub)),
                       ],
                     ),
                   ),
@@ -252,8 +251,8 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _switchRow(String name, String desc, bool value,
-      ValueChanged<bool> onChanged) {
+  Widget _switchRow(
+      String name, String desc, bool value, ValueChanged<bool> onChanged) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -285,18 +284,48 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---- 功能模块 6 宫格（官方 set 页）----
   Widget _moduleGrid() {
     final items = <(String, String, String, IconData, List<Color>)>[
-      ('display', '显示与仪表', '显示与仪表盘的设置', Icons.speed,
-          [const Color(0xFF0891B2), const Color(0xFF0EA5E9)]),
-      ('bleHost', '蓝牙配对', '模块作为主机连接外部蓝牙设备', Icons.bluetooth,
-          [const Color(0xFF0EA5E9), const Color(0xFF6366F1)]),
-      ('maintain', '维护模式', '车辆进入维护模式', Icons.build,
-          [const Color(0xFF6366F1), const Color(0xFF8B5CF6)]),
-      ('config', '参数配置', '模块设置 / AP辅助 / 基础参数', Icons.tune,
-          [const Color(0xFF8B5CF6), const Color(0xFFD946EF)]),
-      ('tpms', 'TPMS信息', '胎压与实时数据', Icons.sensors,
-          [const Color(0xFF0EA5E9), const Color(0xFF22C55E)]),
-      ('reset', '恢复默认', '模块恢复出厂设置', Icons.restart_alt,
-          [const Color(0xFFD946EF), const Color(0xFFF59E0B)]),
+      (
+        'display',
+        '显示与仪表',
+        '显示与仪表盘的设置',
+        Icons.speed,
+        [const Color(0xFF0891B2), const Color(0xFF0EA5E9)]
+      ),
+      (
+        'backup',
+        '备份恢复',
+        '模块配置备份与恢复',
+        Icons.backup_outlined,
+        [const Color(0xFFF59E0B), const Color(0xFFF43F5E)]
+      ),
+      (
+        'maintain',
+        '维护模式',
+        '车辆进入维护模式',
+        Icons.build,
+        [const Color(0xFF6366F1), const Color(0xFF8B5CF6)]
+      ),
+      (
+        'config',
+        '参数配置',
+        '模块设置 / AP辅助 / 基础参数',
+        Icons.tune,
+        [const Color(0xFF8B5CF6), const Color(0xFFD946EF)]
+      ),
+      (
+        'tpms',
+        'TPMS信息',
+        '胎压与实时数据',
+        Icons.sensors,
+        [const Color(0xFF0EA5E9), const Color(0xFF22C55E)]
+      ),
+      (
+        'reset',
+        '恢复默认',
+        '模块恢复出厂设置',
+        Icons.restart_alt,
+        [const Color(0xFFD946EF), const Color(0xFFF59E0B)]
+      ),
     ];
     return GridView.count(
       crossAxisCount: 3,
@@ -362,16 +391,12 @@ class _SettingsPageState extends State<SettingsPage> {
     switch (id) {
       case 'display':
         // 官方「显示与仪表」→ pages/gaugeMenu（仪表设置）
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const GaugeMenuPage()));
-      case 'bleHost':
-        // 官方 set 页「蓝牙配对」→ pages/bleHost（0xF0 透传，模块当主机）
-        if (!ble.ble.isConnected) {
-          _toast('请先连接模块');
-          return;
-        }
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const BleHostPage()));
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const GaugeMenuPage()));
+      case 'backup':
+        // 模块配置备份恢复（入口从「我的」迁到控制页，蓝牙配对入口上移到模块设置）
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const BackupPage()));
       case 'maintain':
         _goMaintain();
       case 'config':

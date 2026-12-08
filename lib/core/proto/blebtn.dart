@@ -13,7 +13,8 @@ class BleButton {
   int dbClick; // 双击动作码
   String name;
   int? battery; // 电量 %
-  BleButton(this.id, {this.click = 0, this.dbClick = 0, this.name = '', this.battery});
+  BleButton(this.id,
+      {this.click = 0, this.dbClick = 0, this.name = '', this.battery});
 
   static String macOf(int id) {
     final b = [
@@ -22,7 +23,9 @@ class BleButton {
       (id >> 8) & 0xFF,
       id & 0xFF,
     ];
-    return b.map((v) => v.toRadixString(16).padLeft(2, '0').toUpperCase()).join(':');
+    return b
+        .map((v) => v.toRadixString(16).padLeft(2, '0').toUpperCase())
+        .join(':');
   }
 }
 
@@ -37,8 +40,7 @@ class BleButtonCodec {
       final o = 6 * i;
       final id = _u32be(buf, o + 2);
       if (id == 0) continue;
-      out.add(BleButton(id,
-          click: buf[o], dbClick: buf[o + 1]));
+      out.add(BleButton(id, click: buf[o], dbClick: buf[o + 1]));
     }
     return out;
   }
@@ -68,14 +70,20 @@ class BleButtonCodec {
   }
 
   /// 事件帧电量：batt u16 毫伏 2200..3200 → 0..100%
-  static int batteryFromBytes(Uint8List b, int o) {
-    var v = ((b[o + 1] & 0xFF) << 8) | (b[o] & 0xFF);
+  static int batteryFromBytes(Uint8List b, int o) =>
+      batteryFromValue(((b[o + 1] & 0xFF) << 8) | (b[o] & 0xFF));
+
+  /// 已剥离高位标志的毫伏值 → 百分比
+  static int batteryFromValue(int millivolts) {
+    var v = millivolts;
     if (v < 2200) v = 2200;
     if (v > 3200) v = 3200;
     return ((v - 2200) / 10).round();
   }
 
   static int _u32be(Uint8List b, int o) =>
-      ((b[o] & 0xFF) << 24) | ((b[o + 1] & 0xFF) << 16) |
-      ((b[o + 2] & 0xFF) << 8) | (b[o + 3] & 0xFF);
+      ((b[o] & 0xFF) << 24) |
+      ((b[o + 1] & 0xFF) << 16) |
+      ((b[o + 2] & 0xFF) << 8) |
+      (b[o + 3] & 0xFF);
 }

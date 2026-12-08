@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'core/app_theme.dart';
+import 'core/auth_dialog_gate.dart';
 import 'core/ble/ble_controller.dart';
 import 'core/ble/ble_service.dart';
 import 'core/flavor.dart';
@@ -20,6 +21,7 @@ import 'pages/lock_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/more_page.dart';
 import 'pages/tsl_control_page.dart';
+import 'pages/widgets/activation_dialog.dart';
 
 /// 全局 BLE 控制器单例
 final ble = BleController();
@@ -104,24 +106,9 @@ class _RootPageState extends State<RootPage> {
   bool _actPrompting = false;
   DateTime? _lastPwdAutoAt; // 自动用缓存密码验证的节流时间
   DateTime? _lastActPromptAt; // 未激活弹窗节流（官方 3s）
-  String _actPromptedAddr = ''; // 同一设备每次连接只提示一次
-
-  /// 连接状态变化：断开则允许下次重新提示；连上 7s 仍未认证 → 弹密码框
-  void _onConnChanged() {
-    if (!mounted) return;
-    if (!ble.ble.connected.value) {
-      _actPromptedAddr = '';
-      return;
-    }
-    Future<void>.delayed(const Duration(seconds: 7), () {
-      if (!mounted || !ble.ble.connected.value) return;
-      if (ble.ble.authenticated.value) return;
-      unawaited(_maybePromptPassword());
-    });
-  }
 
   /// 对齐官方小程序：模块主动上报 0xAF=02 才提示「是否现在激活」，
-  /// 不是 App 发 FF FF 自检问出来的。3s 节流 + 同设备每次连接只提示一次。
+  /// 不是 App 发 FF FF 自检问出来的。只做 3s 节流，不再限制同设备一次。
   void _onActivateStatus() {
     if (!mounted) return;
     if (ble.ble.activateStatus.value != 2) return;
@@ -132,15 +119,19 @@ class _RootPageState extends State<RootPage> {
         now.difference(_lastActPromptAt!) < const Duration(seconds: 3)) {
       return;
     }
-    final addr = ble.ble.deviceAddress.value;
-    if (_actPromptedAddr == addr) return;
     _lastActPromptAt = now;
-    _actPromptedAddr = addr;
     unawaited(_promptActivation());
   }
 
   Future<void> _promptActivation() async {
+    if (_actPrompting) return;
     _actPrompting = true;
+    // 激活优先：若密码框正开着，先关掉它，避免两层弹窗叠加
+    if (AuthDialogGate.passwordOpen) {
+      Navigator.of(context, rootNavigator: true).pop();
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    AuthDialogGate.activationOpen = true;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -158,25 +149,45 @@ class _RootPageState extends State<RootPage> {
         ],
       ),
     );
+    AuthDialogGate.activationOpen = false;
     _actPrompting = false;
     if (go == true) await _activateDevice();
   }
 
-  /// 对齐官方 activateDevice：只发单个 uidToKey(UID 前 12B)，
-  /// 不再跑 12 位移候选链（官方源码就是单码）
+  /// 打开 V1 激活弹窗：留空则自动算码，手填 4 位十六进制则按用户输入发送。
   Future<void> _activateDevice() async {
     final uid = ble.ble.uid;
     if (uid == null || uid.length < 12) {
       R1Toast.show(context, '未获取到有效设备 UID，请先连接模块', ok: false);
       return;
     }
-    final key = uidToKey(uid.take(12).toList());
+    final uidText = [
+      for (final b in uid) b.toRadixString(16).padLeft(2, '0').toUpperCase()
+    ].join();
+    AuthDialogGate.activationOpen = true;
+    final input = await showActivationDialog(context, uidHex: uidText);
+    AuthDialogGate.activationOpen = false;
+    if (input == null || !mounted) return;
+    int key;
+    if (input.isNotEmpty) {
+      if (input.length != 4 ||
+          int.tryParse(input, radix: 16) == null) {
+        R1Toast.show(context, '激活码需为 4 位十六进制', ok: false);
+        return;
+      }
+      key = int.parse(input, radix: 16);
+    } else {
+      key = uidToKey(uid.take(12).toList());
+    }
     final r = await ble.ble.sendActivation([(key >> 8) & 0xFF, key & 0xFF],
         wait: const Duration(milliseconds: 2000));
     if (!mounted) return;
     if (r == 1) {
-      _actPromptedAddr = '';
       R1Toast.show(context, '激活成功');
+      // 模块激活后密码回到默认 1234：App 发起的激活成功即自动缓存，
+      // 下次连接可直接认证；后续若 0xA8=0，再清掉并让用户重输。
+      await BleService.savePassword('1234');
+      unawaited(ble.ble.rememberCurrentDevice());
       unawaited(ble.ble.queryInfo());
     } else if (r == 2) {
       R1Toast.show(context, '模块仍未激活', ok: false);
@@ -202,7 +213,6 @@ class _RootPageState extends State<RootPage> {
     }
     // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
     _authSub = ble.ble.authEvents.listen(_onAuthEvent);
-    ble.ble.connected.addListener(_onConnChanged);
     ble.ble.activateStatus.addListener(_onActivateStatus);
   }
 
@@ -210,7 +220,6 @@ class _RootPageState extends State<RootPage> {
   void dispose() {
     _vinGuard?.cancel();
     _authSub?.cancel();
-    ble.ble.connected.removeListener(_onConnChanged);
     ble.ble.activateStatus.removeListener(_onActivateStatus);
     rootTab.removeListener(_onTabChange);
     super.dispose();
@@ -264,14 +273,17 @@ class _RootPageState extends State<RootPage> {
       return;
     }
     if (status == 0) return; // 密码错误：由蓝牙页决定是否重试
-    // status == 254 / 255 → 模块要求密码
+    // status == 254 / 255 → 模块要求密码；激活弹窗优先，互斥不叠加
+    if (AuthDialogGate.activationOpen) return;
     if (rootTab.value == 1) return; // 蓝牙页有自己的密码流程，避免双弹窗
     _maybePromptPassword();
   }
 
   Future<void> _maybePromptPassword() async {
     if (_prompting || !mounted) return;
+    if (ble.ble.authenticated.value) return;
     if (otaActive.value || ForceBoot.isModeActive()) return;
+    if (AuthDialogGate.activationOpen) return;
     final saved = await BleService.loadPassword();
     if (saved.isNotEmpty) {
       // 有缓存密码也不再直接跳过：先自动验证一次，失败（模块被重置/改密）
@@ -288,33 +300,39 @@ class _RootPageState extends State<RootPage> {
       if (r == 1) return;
     }
     _prompting = true;
+    AuthDialogGate.passwordOpen = true;
     final controller = TextEditingController();
     if (saved.isNotEmpty) controller.text = saved;
-    final code = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('蓝牙密码'),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.text,
-          maxLength: 4,
-          decoration: const InputDecoration(hintText: '4 位模块密码（模块重置后默认 1234）'),
+    String? code;
+    try {
+      code = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('蓝牙密码'),
+          content: TextField(
+            controller: controller,
+            keyboardType: TextInputType.text,
+            maxLength: 4,
+            decoration: const InputDecoration(hintText: '4 位模块密码（模块重置后默认 1234）'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final v = controller.text.trim();
+                if (v.length == 4) Navigator.pop(ctx, v);
+              },
+              child: const Text('验证'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final v = controller.text.trim();
-              if (v.length == 4) Navigator.pop(ctx, v);
-            },
-            child: const Text('验证'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      AuthDialogGate.passwordOpen = false;
+    }
     _prompting = false;
     if (code == null) return;
     final r = await ble.ble.verifyPassword(code);

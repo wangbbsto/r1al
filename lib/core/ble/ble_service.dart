@@ -131,6 +131,15 @@ class BleService {
   /// 认证期间收到的 0xA0 配置帧计数（官方「160x2」认证成功判定）
   int _a0ConfigCount = 0;
 
+  /// 认证窗口：连接后 20s 未完成 2×0xA0（或 0xA8=1）则判超时。
+  /// 超时只置位给 UI 提示「可手动输入密码」，不自动弹密码框。
+  final ValueNotifier<bool> authTimedOut = ValueNotifier<bool>(false);
+  Timer? _authWindowTimer;
+
+  /// 官方 readinessProbe：收到第 1 帧 0xA0 后 120ms 补发一次查询。
+  Timer? _authProbeTimer;
+  bool _authProbeSent = false;
+
   /// 最近一次收到的 0xA0 配置帧 payload（TSL9 76B 参数表），供首页开关/参数页读取
   Uint8List? configBytes;
 
@@ -343,12 +352,9 @@ class BleService {
       });
       // 官方小程序连接后自动握手：0xA0 查询 + 250ms 后若本地存有密码则发 0xA8 校验。
       // 不做密码校验模块不响应任何业务命令（参数读取/快捷指令等全无响应）。
+      // 缓存不在这里写：等认证通过（2×0xA0 / 0xA8=1）或 App 发起激活成功后写入。
       unawaited(_sendHandshake());
-      // 存有密码（自动认证路径）时记住该模块，供下次自动连接
-      if (await hasSavedPassword()) {
-        await saveDevice(info.address, info.name);
-        await cacheDevice(info.address, info.name);
-      }
+      _startAuthWindow();
     } catch (e) {
       authenticated.value = false;
       connected.value = false;
@@ -373,24 +379,32 @@ class BleService {
         if (w != null && !w.isCompleted) w.complete(st);
       }
       if (f.type == Op.bleKey) {
-        // 0xA8 密码校验响应：1=正确 0=错误 254/255=需要密码
+        // 0xA8 密码校验响应：1=正确 0=错误 254=明确要求人工输入
+        // 255=需要密码但本机未发送（→ 有存密码自动验证，无存密码由 UI 弹框）
         final status = f.data.isEmpty ? 255 : f.data[0];
-        // 对齐官方 4.0.2：认证只在连接握手期判定；认证通过后模块偶发的
-        // 0xA8（如"需要密码"提示帧）不再降级状态，避免"已连接又回验证中"。
-        // 认证前的 0xA8==0（密码错误）保持可判定。
-        if (!authenticated.value) {
-          authenticated.value = (status == 1);
+        // 认证只在连接握手期判定；认证通过后偶发的 0xA8 不再降级状态。
+        if (!authenticated.value && status == 1) {
+          _setAuthenticated('168');
+        } else if (status == 0) {
+          // 密码错误：清掉本机缓存，交给 UI 让用户重输
+          unawaited(clearPassword());
         }
         _authEvents.add(status);
         // 记录最近一次 0xA8 响应，供 verifyPassword 重连后取用
         _lastBleKeyStatus = status;
       } else if (f.type == Op.queryInfo) {
-        // 0xA0 配置帧计数：官方 `handleDeviceRuntimeProof` 判定
-        // 「认证中收到 ≥2 次 0xA0 设备信息帧 = 设备信息验证通过」。
-        // TSL9 实测对正确密码静默接受、不回 0xA8 结果帧（v1.23 抓包），
-        // 连接后即回 0xA0 配置帧——收到 ≥1 次即认证通过（v1.30 起 verify
-        // 同款判定），connect 自动路径同样即时生效，不等 5s 兜底。
+        // 官方 handleDeviceRuntimeProof：认证中收到 2 帧 0xA0 = 设备信息验证通过。
+        // 第 1 帧后 120ms 补发一次查询（readinessProbe），凑满第 2 帧。
         _a0ConfigCount++;
+        if (!_authProbeSent) {
+          _authProbeSent = true;
+          _authProbeTimer?.cancel();
+          _authProbeTimer = Timer(const Duration(milliseconds: 120), () {
+            if (connected.value && !authenticated.value) {
+              unawaited(queryInfo());
+            }
+          });
+        }
         // 配置帧缓存：≥18B 即缓存（uid 需 14B）。VIN/MAC/版本等字段
         // 由页面按长度可用性解析（官方 76B/178B 帧；短帧显示部分字段），
         // 放宽条件避免"仅 18~59B 帧时 configBytes 缺失、我的页全 --"。
@@ -406,10 +420,6 @@ class BleService {
           if (!(tailAllZero && hasRealTail)) {
             configBytes = Uint8List.fromList(f.data);
           }
-          if (!authenticated.value) {
-            authenticated.value = true;
-            _maybeStartGauge(); // 认证通过：首页/仪表盘 0xB0 订阅补启动
-          }
         }
         // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
         if (f.data.length >= 18) {
@@ -419,6 +429,7 @@ class BleService {
           uid = Uint8List.fromList(f.data.sublist(4, 18));
           if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
         }
+        if (_a0ConfigCount >= 2) _setAuthenticated('160x2');
       } else if (f.type == Op.gaugeSub) {
         // 0xB0 车辆状态：全局缓存一份，首页电量模块直接读（仪表盘页独立解析）
         if (f.data.length >= 4) {
@@ -442,38 +453,56 @@ class BleService {
   /// 最近一次连接的设备（密码验证失败后自动重连用）
   BleDeviceInfo? _lastInfo;
 
-  /// 连接后主动握手（对齐韩文/官方）：0xA0 唤醒 → 250ms → 0xA8 密码帧。
-  /// 密码取本地存储；**无存储时发默认 1234**（韩文默认密码，对齐其行为）。
-  /// ⚠️ 模块认证窗口在连接后 250ms 内：认证失败必须断开重连，让新连接
-  /// 的握手在窗口内发出正确密码（同一连接内后续 0xA8 不会被接受）。
-  /// ⚠️ 不能因 _verifying 跳过 0xA8：v1.22 的 verifyPassword 就是靠
-  /// 重连后握手发密码完成认证，拦掉会导致"0xA0 发了、0xA8 没发"。
-  /// 3.5s 后补发一次（每次连接重置补发标志）。
+  /// 连接后主动握手（对齐小程序）：只发 1 帧 0xA0；
+  /// 本地存有密码才在 200ms 后追加 0xA8，没有密码不再静默发默认 1234。
+  /// 2×0xA0 的补发由 [_onNotify] 的 120ms readinessProbe 完成。
   Future<void> _sendHandshake() async {
-    Future<void> once() async {
-      await queryInfo();
-      var key = await loadPassword();
-      if (key.isEmpty) key = '1234';
-      // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 就发 0xA8 即可落在窗口内，
-      // 比官方的 250ms 早一点，省掉每次握手 50ms（不会早于窗口下限）。
-      await Future.delayed(const Duration(milliseconds: 200));
-      await bleKey(key);
-    }
-
     handshakeOk = false;
     try {
-      await once();
-      handshakeOk = true;
-      if (!_handshakeRetried) {
-        _handshakeRetried = true;
-        // 补发仅用于 iOS notify 延迟：2s 已覆盖实测延迟，旧值 3.5s 会让
-        // 「已连接但没认证」的状态多挂 1.5s。
-        await Future.delayed(const Duration(milliseconds: 2000));
-        if (connected.value) await once();
+      await queryInfo();
+      final key = await loadPassword();
+      if (key.isNotEmpty) {
+        // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 发 0xA8 落在窗口内。
+        await Future.delayed(const Duration(milliseconds: 200));
+        if (connected.value) await bleKey(key);
       }
+      handshakeOk = true;
     } catch (_) {
       // 握手失败不阻断连接，页面读取时会再次触发；标记供调试/认证判定参考
     }
+  }
+
+  /// 连接后开启 20s 认证窗口（小程序 authTimeout=20s）。
+  void _startAuthWindow() {
+    _authWindowTimer?.cancel();
+    _authProbeTimer?.cancel();
+    _authProbeSent = false;
+    _a0ConfigCount = 0;
+    authTimedOut.value = false;
+    _authWindowTimer = Timer(const Duration(seconds: 20), () {
+      if (!connected.value || authenticated.value) return;
+      authTimedOut.value = true;
+    });
+  }
+
+  /// 认证通过统一入口：置位、停计时、写设备缓存、再启动业务订阅。
+  /// 业务订阅（0xB0）必须在认证之后，否则未认证时发 0xB0 会诱发 0xA8=254。
+  void _setAuthenticated(String reason) {
+    if (authenticated.value) return;
+    authenticated.value = true;
+    authTimedOut.value = false;
+    _authWindowTimer?.cancel();
+    _authProbeTimer?.cancel();
+    unawaited(rememberCurrentDevice());
+    _maybeStartGauge();
+  }
+
+  /// 认证成功后才允许写「已缓存设备」，避免未认证/连错的设备污染缓存。
+  Future<void> rememberCurrentDevice() async {
+    final info = _lastInfo;
+    if (info == null) return;
+    await saveDevice(info.address, info.name);
+    await cacheDevice(info.address, info.name);
   }
 
   /// 当前蓝牙密码（默认 1234），供设置页读写
@@ -555,10 +584,10 @@ class BleService {
         address.toLowerCase()) {
       await prefs.remove('last_device_mac');
       await prefs.remove('last_device_name');
-      // 移除的是最近设备：连同保存的蓝牙密码一起忘掉，
-      // 下次连接必须重新输入，不会再用旧密码自动握手
-      await clearPassword();
     }
+    // 密码是全局单条缓存，删除任意缓存设备都一并忘掉：
+    // 下次连接必须手动连接并重新输入密码（不加地址黑名单）。
+    await clearPassword();
   }
 
   static Future<void> clearCachedDevices() async {
@@ -619,7 +648,6 @@ class BleService {
       if (fast != null && !connected.value) {
         _debugLog.add('autoConnect 命中系统已连设备 ${fast.address}，跳过扫描');
         await connect(fast);
-        _authInBackground();
         return true;
       }
 
@@ -637,7 +665,6 @@ class BleService {
       await stopScan();
       if (hit == null || connected.value) return hit != null;
       await connect(hit);
-      _authInBackground();
       return true;
     } catch (_) {
       return false;
@@ -668,25 +695,6 @@ class BleService {
 
   /// 命中后的认证跟进（后台执行，不阻塞「已自动连接」提示）。
   /// 4s 内没认证成功 → 自动断开重连验证一次（verifyPassword 自带互斥锁）。
-  void _authInBackground() {
-    unawaited(() async {
-      try {
-        final key = await loadPassword();
-        if (key.isEmpty) return;
-        final deadline = DateTime.now().add(const Duration(seconds: 4));
-        while (DateTime.now().isBefore(deadline) &&
-            connected.value &&
-            !authenticated.value) {
-          await Future.delayed(const Duration(milliseconds: 80));
-        }
-        if (connected.value && !authenticated.value) {
-          _debugLog.add('autoConnect 4s 未认证，自动重连验证密码一次');
-          await verifyPassword(key);
-        }
-      } catch (_) {}
-    }());
-  }
-
   /// 手动连接成功时重置自动尝试计数（v1.30）
   void resetAutoAttempts() => _autoAttempts = 0;
 
@@ -749,19 +757,15 @@ class BleService {
       _debugLog.add('verify 重连失败: $e');
       return -2;
     }
-    // 认证成功判定（对齐官方小程序源码 + TSL9 静默接受实测）：
-    //  ① 0xA8 结果帧 = 1 → 成功（保存密码后继续）
+    // 认证成功判定（对齐官方小程序源码）：
+    //  ① 0xA8 结果帧 = 1 → 成功
     //  ② 0xA8 结果帧 = 0 → 密码错误（模块明确拒绝）
-    //  ③ 0xA8 结果帧 = 254/255 → 需要密码（模块未接受，继续等待）
-    //  ④ 收到 ≥1 次 0xA0 配置帧（opcode 160）→ 设备信息验证通过 = 认证成功
-    //     （TSL9 类模块对正确密码静默接受，不回 0xA8 结果帧，连接后即回
-    //      A0 配置帧——v1.23 实证；v1.30 起判定放宽到 1 次，避免 160x2
-    //      时序不满足导致反复重连）
+    //  ③ 0xA8 结果帧 = 254/255 → 需要密码（模块未接受，交给 UI）
+    //  ④ 收到 2 次 0xA0 配置帧（opcode 160）→ 设备信息验证通过 = 认证成功
     // 超时 20s（对齐官方 sendBleKeyCheck 的 2e4 超时）。
     final deadline = DateTime.now().add(const Duration(seconds: 20));
     int? status;
     while (DateTime.now().isBefore(deadline)) {
-      // 0xA0 配置帧处理已置 authenticated → 立即认定成功
       if (authenticated.value) {
         status = 1;
         break;
@@ -775,21 +779,11 @@ class BleService {
         status = 1;
         break;
       }
-      if (_a0ConfigCount >= 1) {
-        status = 1; // 收到配置帧即设备信息验证通过
-        break;
-      }
       await Future.delayed(const Duration(milliseconds: 100));
     }
     _debugLog.add('verify 重连认证结果: $status (A0配置帧x$_a0ConfigCount)');
     if (status == 1) {
-      authenticated.value = true;
-      _maybeStartGauge(); // 自动重连认证通过：补启动 0xB0 订阅
-      // 记住认证成功的模块，供下次自动连接
-      if (_lastInfo != null) {
-        await saveDevice(_lastInfo!.address, _lastInfo!.name);
-        await cacheDevice(_lastInfo!.address, _lastInfo!.name);
-      }
+      _setAuthenticated('verify');
     }
     if (status == 0) {
       // 密码错：清掉错误密码，避免下次连接自动发它
@@ -962,13 +956,13 @@ class BleService {
   Future<void> acquireGauge() async {
     final first = _gaugeRefs == 0;
     _gaugeRefs++;
-    if (first) {
+    // 未认证不发 0xB0：未认证时发业务订阅会诱发模块回 0xA8=254。
+    if (first && authenticated.value) {
       try {
         await _gaugeTx(1);
       } catch (_) {}
     }
-    // 未连接时只计数不启动保活；认证成功（连接事件）统一补启动，
-    // 避免 initState 先 acquire 导致后续重复 acquire 被忽略（自动连接电量不显示）
+    // 未连接/未认证时只计数；认证成功（_setAuthenticated）统一补启动。
     _maybeStartGauge();
   }
 
@@ -976,6 +970,7 @@ class BleService {
     if (!_gaugeSuspended &&
         _gaugeRefs > 0 &&
         connected.value &&
+        authenticated.value &&
         _gaugeKeepAlive == null) {
       _startGaugeKeepAlive();
     }
@@ -987,7 +982,12 @@ class BleService {
   void _startGaugeKeepAlive() {
     _gaugeKeepAlive?.cancel();
     _gaugeKeepAlive = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      if (_gaugeSuspended || _gaugeRefs <= 0 || !connected.value) return;
+      if (_gaugeSuspended ||
+          _gaugeRefs <= 0 ||
+          !connected.value ||
+          !authenticated.value) {
+        return;
+      }
       _gaugeTx(1).catchError((_) {});
     });
     _gaugeTx(1).catchError((_) {}); // 立即补发订阅
@@ -1007,6 +1007,28 @@ class BleService {
     } catch (_) {}
   }
 
+  /// 断开时清干净本次连接的内存态：UID/配置帧/认证进度。
+  /// 只清运行时，不动 SharedPreferences（缓存设备与密码由调用方决定）。
+  void _clearSessionState() {
+    _authWindowTimer?.cancel();
+    _authProbeTimer?.cancel();
+    _authProbeSent = false;
+    _a0ConfigCount = 0;
+    _lastBleKeyStatus = null;
+    authTimedOut.value = false;
+    uid = null;
+    deviceInfoFrame = null;
+    configBytes = null;
+  }
+
+  /// 清理缓存专用：先断开，再清本机运行时态（密码/缓存由 UI 一并清）。
+  Future<void> resetSession() async {
+    await disconnect();
+    _clearSessionState();
+    activateStatus.value = null;
+    lastGauge = null;
+  }
+
   /// 远端断开（模块掉线/断电/重启/信号丢失）：与主动 disconnect 同款清理。
   /// 不主动调 device.disconnect（连接已断），只清应用层状态并通知所有页面。
   void _onRemoteDisconnected() {
@@ -1022,8 +1044,7 @@ class BleService {
     activateStatus.value = null;
     state.value = BleState.disconnected;
     lastGauge = null;
-    // 断开即清配置缓存：未连接不显示设备信息（用户定制）
-    configBytes = null;
+    _clearSessionState();
   }
 
   Future<void> disconnect() async {
@@ -1044,6 +1065,7 @@ class BleService {
     activateStatus.value = null;
     state.value = BleState.disconnected;
     lastGauge = null;
+    _clearSessionState();
   }
 
   /// OTA 等待重连：固件复位进 Boot 后 BLE 断开，轮询扫描同一 MAC，

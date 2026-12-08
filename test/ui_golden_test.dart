@@ -375,6 +375,35 @@ void main() {
     await _settle(tester);
   });
 
+  testWidgets('激活设备弹窗（V1 实际渲染）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(420, 900));
+    ble.ble.connected.value = true;
+    ble.ble.authenticated.value = true;
+    ble.ble.deviceAddress.value = 'E0:4E:7A:1C:69:29';
+    final info = Uint8List.fromList([
+      1, 0, 0, 80,
+      0x6C, 0x54, 0x4D, 0x28, 0x39, 0xE3, 0x39, 0xE3, 0x6C, 0x83, 0x75, 0x50,
+      0x6C, 0x54,
+      1, 0, 0, 0,
+      1, 2, 3, 4,
+    ]);
+    ble.setDeviceInfo(info);
+    await tester.pumpWidget(_wrap(const DeviceCmdPage()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('激活模块'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    await expectLater(find.byType(Overlay).first,
+        matchesGoldenFile('goldens/26_activation_dialog.png'));
+    // 关闭弹窗，避免残留路由影响后续用例
+    await tester.tap(find.text('取消'));
+    await tester.pump(const Duration(milliseconds: 300));
+    ble.ble.connected.value = false;
+    ble.ble.authenticated.value = false;
+    await _settle(tester);
+  });
+
   testWidgets('仪表设置页', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 2100));
     await tester.pumpWidget(_wrap(const GaugeMenuPage()));

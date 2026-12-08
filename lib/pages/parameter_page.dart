@@ -48,7 +48,6 @@ class _ParameterPageState extends State<ParameterPage> {
     _load();
   }
 
-
   void _onFrame(({int type, Uint8List data}) f) {
     if (f.type == Op.queryInfo && f.data.length >= 60) {
       _apply(f.data);
@@ -156,7 +155,7 @@ class _ParameterPageState extends State<ParameterPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
               child: Text(f.name,
-                  style:  TextStyle(
+                  style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: R1Theme.main)),
@@ -178,8 +177,7 @@ class _ParameterPageState extends State<ParameterPage> {
                                       ? FontWeight.w700
                                       : FontWeight.w400)),
                       trailing: (_values[f.id] ?? f.defaultValue) == val
-                          ?  Icon(Icons.check,
-                              color: R1Theme.pri, size: 20)
+                          ? Icon(Icons.check, color: R1Theme.pri, size: 20)
                           : null,
                       onTap: () => Navigator.pop(ctx, val),
                     ),
@@ -294,8 +292,6 @@ class _ParameterPageState extends State<ParameterPage> {
     );
   }
 
-
-
   /// 当前模块硬件版本（0xA0 设备信息帧 byte0；未知为 0，官方视为全支持）
   int get _hwVer {
     final f = ble.ble.deviceInfoFrame;
@@ -348,8 +344,8 @@ class _ParameterPageState extends State<ParameterPage> {
           ),
         );
 
-    void go(Widget page) => Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => page));
+    void go(Widget page) =>
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
 
     return Card(
       margin: const EdgeInsets.only(top: 8, bottom: 4),
@@ -359,12 +355,13 @@ class _ParameterPageState extends State<ParameterPage> {
           children: [
             Row(
               children: [
+                // 小程序：蓝牙按钮配对 → pages/bleHost（0xF0 主机配对）
                 item(Icons.keyboard_alt_outlined, '蓝牙按钮配对',
-                    () => go(const BleBtnPage())),
-                item(Icons.bluetooth_connected, '蓝牙按钮',
                     () => go(const BleHostPage())),
-                item(Icons.lightbulb_outline, '氛围灯',
-                    () => go(const RgbPage())),
+                // 小程序：蓝牙按钮 → pages/bleBtn（0xBA 按钮配置）
+                item(Icons.bluetooth_connected, '蓝牙按钮',
+                    () => go(const BleBtnPage())),
+                item(Icons.lightbulb_outline, '氛围灯', () => go(const RgbPage())),
               ],
             ),
             Row(
@@ -523,7 +520,9 @@ class _ParameterPageState extends State<ParameterPage> {
                   Expanded(
                     child: FilledButton(
                       onPressed: () {
-                        final o = oldCtl.text, n = newCtl.text, a = againCtl.text;
+                        final o = oldCtl.text,
+                            n = newCtl.text,
+                            a = againCtl.text;
                         if (o.length != 4 || n.length != 4 || a.length != 4) {
                           setSheet(() => err = '密码必须是 4 位数字');
                           return;
@@ -579,7 +578,11 @@ class _ParameterPageState extends State<ParameterPage> {
       .toList();
 
   /// 危险项开关状态（本地乐观值，硬件无回读）
-  final Map<String, bool> _danger = {'drift': false, 'front': false, 'rear': false};
+  final Map<String, bool> _danger = {
+    'drift': false,
+    'front': false,
+    'rear': false
+  };
 
   /// 官方「驾驶偏好」卡尾：漂移模式 / 关闭前电机 / 关闭后电机
   /// 开启一律 P 挡前置 + 二次确认；关闭直接下发。
@@ -592,7 +595,8 @@ class _ParameterPageState extends State<ParameterPage> {
             VehicleCmd.offRearMotor, VehicleCmd.onRearMotor),
       ];
 
-  Widget _dangerRow(String id, String name, String desc, int onCmd, int offCmd) {
+  Widget _dangerRow(
+      String id, String name, String desc, int onCmd, int offCmd) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
@@ -725,8 +729,7 @@ class _ParameterPageState extends State<ParameterPage> {
                       child: Text(f.desc,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 11, color: R1Theme.sub)),
+                          style: TextStyle(fontSize: 11, color: R1Theme.sub)),
                     ),
                 ],
               ),
@@ -763,12 +766,11 @@ class _ParameterPageState extends State<ParameterPage> {
                             fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(width: 4),
-                      Icon(Icons.arrow_drop_down,
-                          size: 16, color: R1Theme.pri),
-                  ],
+                      Icon(Icons.arrow_drop_down, size: 16, color: R1Theme.pri),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
