@@ -308,7 +308,7 @@ class _SettingsPageState extends State<SettingsPage> {
       (
         'config',
         '参数配置',
-        '模块设置 / AP辅助 / 基础参数',
+        '模块基础参数',
         Icons.tune,
         [const Color(0xFF8B5CF6), const Color(0xFFD946EF)]
       ),

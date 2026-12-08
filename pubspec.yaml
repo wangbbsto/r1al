@@ -1,7 +1,7 @@
 name: real_tsl
-description: R1al - TSL9 模块离线控制（纯 BLE，无网络）
+description: R1al - TSL9 模块蓝牙控制与官方设备管理联网查询
 publish_to: 'none'
-version: 2.2.11+21
+version: 2.2.12+22
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

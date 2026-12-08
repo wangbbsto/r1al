@@ -390,6 +390,22 @@ void main() {
     await _settle(tester);
   });
 
+
+  testWidgets('设备查询输入弹窗（联网查询）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(420, 900));
+    await tester.pumpWidget(_wrap(const DeviceCmdPage()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('设备查询'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    await expectLater(find.byType(Overlay).first,
+        matchesGoldenFile('goldens/41_device_query.png'));
+    await tester.tap(find.text('取消'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await _settle(tester);
+  });
+
   testWidgets('激活设备弹窗（V1 实际渲染）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
     ble.ble.connected.value = true;

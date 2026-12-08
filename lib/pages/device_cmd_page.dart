@@ -1,13 +1,14 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
 import '../core/auth_dialog_gate.dart';
 import '../core/ble/ble_service.dart';
 import '../core/proto/activation.dart';
+import '../core/proto/device_admin_api.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
 import '../core/ui.dart';
@@ -18,9 +19,8 @@ import 'widgets/activation_dialog.dart';
 /// 三组：模块操作（激活/反激活）、模块管理（设备查询/入库解绑/内测码/实验码）、
 /// 高级设置（拉黑/移黑/服务器设置）。
 ///
-/// 离线约束（用户锁定）：激活(0xAF)/反激活(0xAD)/服务器设置(本机存储) 可离线完成；
-/// 设备查询/入库解绑/内测码/实验码/移黑 需官方服务器 → 提示离线不支持；
-/// 设备拉黑 官方「暂不开发」。
+/// 激活(0xAF)/反激活(0xAD) 走蓝牙；设备查询/入库解绑/内测码/实验码/
+/// 拉黑/移黑 走官方 `ble.php` 联网接口；服务器设置保存 `url`，联网查询与 OTA 共用。
 class DeviceCmdPage extends StatefulWidget {
   const DeviceCmdPage({super.key});
 
@@ -102,12 +102,12 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       return;
     }
     AuthDialogGate.activationOpen = true;
-    final go = await showActivationDialog(context, uidHex: _hexOf(uid));
+    final go = await showActivationDialog(context);
     if (!mounted) {
       AuthDialogGate.activationOpen = false;
       return;
     }
-    if (go == null) {
+    if (go != true) {
       AuthDialogGate.activationOpen = false;
       return;
     }
@@ -363,23 +363,196 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     await _sendNoWait(Op.restoreDefault, uid, '恢复默认指令已发送，模块将重启');
   }
 
-  /// 设备查询 / 入库解绑 / 移黑：官方走服务器，离线不支持
-  void _offlineOnly(String name) {
-    _toast('$name 需官方服务器，纯离线模式不支持');
+  /// 通用输入框（设备查询 / 解绑 / 拉黑理由）。
+  Future<String?> _askInput({
+    required String title,
+    required String hint,
+    String? helper,
+  }) async {
+    var value = '';
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          autofocus: true,
+          enableSuggestions: false,
+          autocorrect: false,
+          onChanged: (v) => value = v,
+          decoration: InputDecoration(hintText: hint, helperText: helper),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, value.trim()),
+              child: const Text('确定')),
+        ],
+      ),
+    );
   }
 
-  /// 服务器设置：本机保存域名（官方 localStorage，不影响离线）
+  /// 设备查询 / 入库解绑 / 拉黑 / 移黑：对齐小程序 `promptQuery` + `request`。
+  Future<void> _serverQuery(
+    String fun,
+    String title, {
+    bool needReason = false,
+  }) async {
+    final raw = await _askInput(
+      title: title,
+      hint: '设备ID（24位）或车辆VIN（17位）',
+      helper: '与服务端一致的 24 位设备 ID 或 17 位 VIN',
+    );
+    if (raw == null || raw.isEmpty) return;
+
+    final String? id;
+    final String? vin;
+    if (raw.length == 17) {
+      id = null;
+      vin = raw;
+    } else if (raw.length == 24) {
+      id = raw;
+      vin = null;
+    } else {
+      _toast('输入有误');
+      return;
+    }
+
+    String? remarks;
+    if (needReason) {
+      remarks = await _askInput(
+        title: '设备拉黑',
+        hint: '输入拉黑理由',
+        helper: '可留空；提交后立即生效',
+      );
+      if (remarks == null) return;
+    }
+    await _serverRequest(fun, title, id: id, vin: vin, remarks: remarks);
+  }
+
+  /// 内测码 / 实验码：24 位设备 ID，生成后自动复制。
+  Future<void> _requestCode(String fun, String title) async {
+    final raw = await _askInput(
+      title: '输入设备ID 生成$title',
+      hint: '24 位设备 ID',
+      helper: '生成成功后会直接复制到剪贴板',
+    );
+    if (raw == null) return;
+    if (raw.length != 24) {
+      _toast('ID输入有误');
+      return;
+    }
+    final loading = _showLoading();
+    try {
+      final resp = await DeviceAdminApi.post(fun: fun, id: raw);
+      _closeLoading(loading);
+      if (!mounted) return;
+      final code = resp['code']?.toString() ?? '';
+      if (resp['success'] == true && code.isNotEmpty) {
+        await Clipboard.setData(ClipboardData(text: code));
+        _showMessage('$title已生成并复制', code);
+      } else {
+        final msg = resp['msg']?.toString().trim() ?? '';
+        _showMessage(title, msg.isEmpty ? '生成失败' : msg);
+      }
+    } catch (e) {
+      _closeLoading(loading);
+      if (!mounted) return;
+      _showMessage('网络错误', '$e');
+    }
+  }
+
+  Future<void> _serverRequest(
+    String fun,
+    String title, {
+    String? id,
+    String? vin,
+    String? remarks,
+  }) async {
+    final loading = _showLoading();
+    try {
+      final resp = await DeviceAdminApi.post(
+        fun: fun,
+        id: id,
+        vin: vin,
+        remarks: remarks,
+      );
+      _closeLoading(loading);
+      if (!mounted) return;
+      final msg = resp['msg']?.toString().trim() ?? '';
+      if (msg.isNotEmpty) {
+        _showMessage(title, msg);
+      } else {
+        _toast('$title完成');
+      }
+    } catch (e) {
+      _closeLoading(loading);
+      if (!mounted) return;
+      _showMessage('网络错误', '$e');
+    }
+  }
+
+  /// 返回 root navigator 状态，调用方在请求结束后关闭加载层。
+  NavigatorState _showLoading() {
+    final nav = Navigator.of(context, rootNavigator: true);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: Center(
+          child: Material(
+            color: R1Theme.card,
+            borderRadius: const BorderRadius.all(Radius.circular(14)),
+            child: const Padding(
+              padding: EdgeInsets.all(18),
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.4),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return nav;
+  }
+
+  void _closeLoading(NavigatorState nav) {
+    if (mounted) nav.pop();
+  }
+
+  void _showMessage(String title, String body) {
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
+        ],
+      ),
+    );
+  }
+
+  /// 服务器设置：保存 `url`，联网查询与 OTA 共用（兼容旧键 server_url）。
   Future<void> _setHost() async {
     final p = await SharedPreferences.getInstance();
     if (!mounted) return;
-    final cur = p.getString('server_url') ?? '';
-    final ctrl = TextEditingController(text: cur);
+    final cur = p.getString('url') ?? p.getString('server_url') ?? '';
+    var value = cur;
     final input = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('服务器设置'),
-        content: TextField(
-          controller: ctrl,
+        content: TextFormField(
+          initialValue: cur,
+          enableSuggestions: false,
+          autocorrect: false,
+          onChanged: (v) => value = v,
           decoration: const InputDecoration(
             hintText: 'www.iffrc.com',
             helperText: '仅支持 域名[:端口]，如 www.iffrc.com',
@@ -390,13 +563,14 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
               onPressed: () => Navigator.pop(ctx, ''),
               child: const Text('恢复默认')),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              onPressed: () => Navigator.pop(ctx, value.trim()),
               child: const Text('保存')),
         ],
       ),
     );
     if (input == null || !mounted) return;
     if (input.isEmpty) {
+      await p.remove('url');
       await p.remove('server_url');
       if (!mounted) return;
       _toast('已恢复默认域名');
@@ -406,9 +580,10 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       _toast('仅支持 域名[:端口]，如 www.iffrc.com');
       return;
     }
-    await p.setString('server_url', input);
+    await p.setString('url', input);
+    await p.remove('server_url');
     if (!mounted) return;
-    _toast('域名已保存（离线模式不联网）');
+    _toast('域名已保存，联网查询与 OTA 共用');
   }
 
   void _toast(String msg) {
@@ -443,28 +618,28 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
               '输入设备ID或车辆VIN查询',
               Icons.search,
               const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
-              () => _offlineOnly('设备查询')),
+              () => _serverQuery('deviceSelect', '设备查询')),
           _Item(
               'goDefault',
               '入库解绑',
               '输入设备ID或车辆VIN解绑',
               Icons.link_off,
               const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
-              () => _offlineOnly('入库解绑')),
+              () => _serverQuery('goDefault', '入库解绑')),
           _Item(
               'getBetaTestCode',
               '生成内测码',
               '输入设备ID生成内测码',
               Icons.vpn_key_outlined,
               const [Color(0xFFA855F7), Color(0xFF6366F1)],
-              () => _offlineOnly('生成内测码')),
+              () => _requestCode('getBetaTestCode', '内测码')),
           _Item(
               'getExperimentCode',
               '生成实验码',
               '输入设备ID生成实验码',
               Icons.science_outlined,
               const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
-              () => _offlineOnly('生成实验码')),
+              () => _requestCode('getExperimentCode', '实验码')),
         ],
       ),
       (
@@ -473,17 +648,17 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
           _Item(
               'goBlacklist',
               '设备拉黑',
-              '输入设备ID或车辆VIN拉黑（暂不开发）',
+              '输入设备ID或车辆VIN拉黑',
               Icons.block,
               const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
-              () => _toast('设备拉黑 暂不开发')),
+              () => _serverQuery('goBlacklist', '设备拉黑', needReason: true)),
           _Item(
               'goBlacklistExit',
               '设备移黑',
               '输入设备ID或车辆VIN移黑',
               Icons.person_off_outlined,
               const [Color(0xFFA855F7), Color(0xFF6366F1)],
-              () => _offlineOnly('设备移黑')),
+              () => _serverQuery('goBlacklistExit', '设备移黑')),
           _Item('hostset', '服务器设置', '配置服务器域名', Icons.dns_outlined,
               const [Color(0xFFF59E0B), Color(0xFFF43F5E)], _setHost),
         ],

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -22,7 +21,6 @@ import 'pages/lock_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/more_page.dart';
 import 'pages/tsl_control_page.dart';
-import 'pages/widgets/activation_dialog.dart';
 
 /// 全局 BLE 控制器单例
 final ble = BleController();
@@ -161,7 +159,7 @@ class _RootPageState extends State<RootPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('提示'),
-        content: const Text('设备未激活\n\n是否现在激活?'),
+        content: const Text('设备未激活\n\n是否现在激活？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -184,29 +182,14 @@ class _RootPageState extends State<RootPage> {
     }
   }
 
-  /// 打开 V1 激活弹窗；统一用 uidToKey(UID)，不再手填覆盖。
+  /// 直接激活：不再弹「激活设备 / UID」二次窗口，点击「激活」即发码。
   Future<void> _activateDevice() async {
     final uid = ble.ble.uid;
     if (uid == null || uid.length < 12) {
       R1Toast.show(context, '未获取到有效设备 UID，请先连接模块', ok: false);
       return;
     }
-    final uidText = [
-      for (final b in uid) b.toRadixString(16).padLeft(2, '0').toUpperCase()
-    ].join();
-    AuthDialogGate.activationOpen = true;
-    final go = await showActivationDialog(context, uidHex: uidText);
-    if (!mounted) {
-      AuthDialogGate.activationOpen = false;
-      return;
-    }
-    if (go == null) {
-      AuthDialogGate.activationOpen = false;
-      return;
-    }
-    AuthDialogGate.activationOpen = false;
-    final key = uidToKey(uid);
-    await _sendActivation(key);
+    await _sendActivation(uidToKey(uid));
   }
 
   /// 对齐小程序：只发一帧 0xAF，不等回包；结果由 [BleService.activationEvents] 推送。
