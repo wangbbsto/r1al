@@ -41,6 +41,12 @@ class _MorePageState extends State<MorePage> {
   String _vin = '--';
   StreamSubscription? _rxSub;
 
+  /// 当前版本号归属的 UID；同一设备刷新不把版本清成 --
+  String _verUid = '';
+
+  /// 版本异步读取序号：旧请求晚到不能覆盖新值
+  int _verSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -69,13 +75,17 @@ class _MorePageState extends State<MorePage> {
         // 官方 0xA0 解析：id=byte4..15(12B→24hex)，mac=byte12..17 反序冒号，
         // 版本：帧 byte1/2 是 BCD 高字节；**0x10=官方特殊值(未知)**
         // （官方 A 函数 y=4096 分支 → 走 tsl_fwvers 缓存/服务器，离线无服务器）
-        _uidHex = _fmtUid(cfg.sublist(4, 16));
+        final nextUid = _fmtUid(cfg.sublist(4, 16));
+        _uidHex = nextUid;
+        if (_verUid != nextUid) {
+          // 换设备才清一次；同一设备后续 0xA0 不再闪 --
+          _verUid = nextUid;
+          _fwVer = '--';
+          _btVer = '--';
+        }
         _mac = [for (var i = 17; i >= 12; i--) cfg[i]]
             .map((b) => b.toRadixString(16).padLeft(2, '0'))
             .join(':');
-        // 先占位：帧报 0x10 时等 tsl_fwvers 缓存读完再定值
-        _fwVer = '--';
-        _btVer = '--';
         // 官方 dispatchPacket 的 VIN 解析（app.js 实证）：
         //   len>=58：178B 帧 → byte46..62（byte46==255 视为空）；
         //            其他帧（含 TSL9 76B）→ byte40==1 时 byte41..57
@@ -93,16 +103,32 @@ class _MorePageState extends State<MorePage> {
         _mac = '';
         _fwVer = '--';
         _btVer = '--';
+        _verUid = '';
+        _verSeq++;
       }
       _mac = _mac.isEmpty ? '--' : _mac;
     });
     if (ble.ble.isConnected && cfg != null && cfg.length >= 18) {
       uid = _fmtUid(cfg.sublist(4, 16));
+      final seq = ++_verSeq;
+      final verUid = uid;
       _loadVersionCached(_fwWord(cfg), uid, true).then((v) {
-        if (mounted) setState(() => _fwVer = v);
+        if (mounted &&
+            seq == _verSeq &&
+            verUid == _verUid &&
+            ble.ble.isConnected &&
+            _fwVer != v) {
+          setState(() => _fwVer = v);
+        }
       });
       _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
-        if (mounted) setState(() => _btVer = v);
+        if (mounted &&
+            seq == _verSeq &&
+            verUid == _verUid &&
+            ble.ble.isConnected &&
+            _btVer != v) {
+          setState(() => _btVer = v);
+        }
       });
     }
     // 未连接时不显示设备信息（保持 --）；已连接但配置帧缺失（竞态/未收到）时主动拉一次，
