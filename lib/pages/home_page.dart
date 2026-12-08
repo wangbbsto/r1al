@@ -74,7 +74,9 @@ class _HomePageState extends State<HomePage> {
     _rxSub?.cancel();
     _bmsTimer?.cancel();
     if (ble.ble.isConnected) {
-      unawaited(ble.ble.send(Op.gaugeDisp, const [0]));
+      unawaited(
+        ble.ble.send(Op.gaugeDisp, const [0]).catchError((Object _) {}),
+      );
     }
     unawaited(ble.ble.releaseGauge());
     super.dispose();
@@ -99,14 +101,19 @@ class _HomePageState extends State<HomePage> {
     //   ① 先发 0xD0 [1] 启动模块侧快照，否则孤立 [2] 常被忽略；
     //   ② 之后每 500ms 发 0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）；
     //   ③ 离开首页发 0xD0 [0] 停止。
-    unawaited(ble.ble.send(Op.gaugeDisp, const [1]));
+    unawaited(
+      ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
+    );
     _pollBms();
-    _bmsTimer = Timer.periodic(const Duration(milliseconds: 500), (_) => _pollBms());
+    _bmsTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (_) => _pollBms());
   }
 
   void _pollBms() {
     if (!ble.ble.isConnected) return;
-    unawaited(ble.ble.send(Op.gaugeDisp, const [2]));
+    unawaited(
+      ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
+    );
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
@@ -188,7 +195,9 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   Future<void> _tapQuick(int i) async {
     if (!ble.ble.isConnected) {
@@ -240,7 +249,6 @@ class _HomePageState extends State<HomePage> {
     _toast('$label ${next ? '开启' : '关闭'} 已发送');
   }
 
-
   // ---------- 布局 ----------
   @override
   Widget build(BuildContext context) {
@@ -274,9 +282,7 @@ class _HomePageState extends State<HomePage> {
                 _ConnDot(ok: ok),
                 const SizedBox(width: 6),
                 Text(
-                  ok
-                      ? (ble.ble.authenticated.value ? '已连接' : '验证中…')
-                      : '未连接',
+                  ok ? (ble.ble.authenticated.value ? '已连接' : '验证中…') : '未连接',
                   style: TextStyle(fontSize: 13, color: R1Theme.sub),
                 ),
               ],
@@ -418,13 +424,48 @@ class _HomePageState extends State<HomePage> {
 
   /// 官方 getVehicleType：dat0 低 5 位查表 + 子型号 + 'P' 后缀
   static String _vehicleType(int hw, int dat0, int esp) {
-    const subtypes = ['', '老款3', '老款Y', '普通3', '普通Y', '焕新3', '焕新Y',
-      '新S', '新X', '焕新YL', '其它'];
-    const hw5Table = ['未识别', '特斯拉普通3Y', '特斯拉焕新3Y', '特斯拉老SX',
-      '特斯拉新SX', '小鹏P7', '小鹏', '理想', '阿维塔', '奔驰', '小米SU7',
-      '小米YU7', '智界R7/S7', '小鹏M03老款', '岚图-梦想家', '岚图-知音/FREE', '其它'];
-    const defTable = ['未识别', '特斯拉', '问界M5新款', '问界M7老款', '问界M7新款',
-      '问界/享界/尊界/尚界', '问界M5-ADS4.0+', '其它'];
+    const subtypes = [
+      '',
+      '老款3',
+      '老款Y',
+      '普通3',
+      '普通Y',
+      '焕新3',
+      '焕新Y',
+      '新S',
+      '新X',
+      '焕新YL',
+      '其它'
+    ];
+    const hw5Table = [
+      '未识别',
+      '特斯拉普通3Y',
+      '特斯拉焕新3Y',
+      '特斯拉老SX',
+      '特斯拉新SX',
+      '小鹏P7',
+      '小鹏',
+      '理想',
+      '阿维塔',
+      '奔驰',
+      '小米SU7',
+      '小米YU7',
+      '智界R7/S7',
+      '小鹏M03老款',
+      '岚图-梦想家',
+      '岚图-知音/FREE',
+      '其它'
+    ];
+    const defTable = [
+      '未识别',
+      '特斯拉',
+      '问界M5新款',
+      '问界M7老款',
+      '问界M7新款',
+      '问界/享界/尊界/尚界',
+      '问界M5-ADS4.0+',
+      '其它'
+    ];
     final i = dat0 & 31;
     final table = hw == 5 ? hw5Table : defTable;
     var l = i < table.length ? table[i] : '其它';
@@ -442,8 +483,8 @@ class _HomePageState extends State<HomePage> {
     if (cfg == null || cfg.length < 3) return '';
     final byVin = _vinModel(_parseVin(cfg));
     if (byVin != null) return byVin;
-    final t = _vehicleType(cfg[0], cfg.length > 22 ? cfg[22] : 0,
-        cfg.length > 3 ? cfg[3] : 0);
+    final t = _vehicleType(
+        cfg[0], cfg.length > 22 ? cfg[22] : 0, cfg.length > 3 ? cfg[3] : 0);
     return t == '未识别' ? '' : t;
   }
 
@@ -526,73 +567,74 @@ class _HomePageState extends State<HomePage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 92,
-              height: 92,
-              child: CustomPaint(
-                painter: SocRingPainter(value: v),
-                child: Center(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 92,
+                  height: 92,
+                  child: CustomPaint(
+                    painter: SocRingPainter(value: v),
+                    child: Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(pctStr,
+                              style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                  color: R1Theme.main)),
+                          Text('SOC %',
+                              style:
+                                  TextStyle(fontSize: 9, color: R1Theme.sub)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
                   child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(pctStr,
+                      Text('剩余续航',
+                          style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                      const SizedBox(height: 4),
+                      Text(g?.remainRange ?? '-',
                           style: TextStyle(
-                              fontSize: 20,
+                              fontSize: 28,
                               fontWeight: FontWeight.w800,
                               color: R1Theme.main)),
-                      Text('SOC %',
-                          style: TextStyle(fontSize: 9, color: R1Theme.sub)),
+                      const SizedBox(height: 6),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text('时速 $speed $unit · 挡位 $gear',
+                            style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                      ),
                     ],
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('剩余续航',
-                      style: TextStyle(fontSize: 12, color: R1Theme.sub)),
-                  const SizedBox(height: 4),
-                  Text(g?.remainRange ?? '-',
-                      style: TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
-                          color: R1Theme.main)),
-                  const SizedBox(height: 6),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text('时速 $speed $unit · 挡位 $gear',
-                        style: TextStyle(fontSize: 12, color: R1Theme.sub)),
+                // 右侧：0xD0 BMS 总览（电压/电流/电池温度），无帧显示 --
+                const SizedBox(width: 6),
+                Container(width: 1, height: 74, color: R1Theme.line2),
+                const SizedBox(width: 10),
+                SizedBox(
+                  width: 72,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _bmsCell('电压', _bms?.voltage ?? '--'),
+                      const SizedBox(height: 7),
+                      _bmsCell('电流', _bms?.current ?? '--'),
+                      const SizedBox(height: 7),
+                      _bmsCell('电池温度', _bms?.temp ?? '--'),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            // 右侧：0xD0 BMS 总览（电压/电流/电池温度），无帧显示 --
-            const SizedBox(width: 6),
-            Container(width: 1, height: 74, color: R1Theme.line2),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 72,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _bmsCell('电压', _bms?.voltage ?? '--'),
-                  const SizedBox(height: 7),
-                  _bmsCell('电流', _bms?.current ?? '--'),
-                  const SizedBox(height: 7),
-                  _bmsCell('电池温度', _bms?.temp ?? '--'),
-                ],
-              ),
-            ),
-          ],
-        ),
           ),
           _modelCanRow(),
         ],
@@ -765,8 +807,8 @@ class _HomePageState extends State<HomePage> {
         Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const VehicleControlPage()));
       case '辅助驾驶':
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const ApSettingsPage()));
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const ApSettingsPage()));
       case '模块设置':
         // 模块设置 → 控制页的参数设置（ParameterPage，带返回栏）
         Navigator.of(context).push(MaterialPageRoute(
@@ -777,8 +819,8 @@ class _HomePageState extends State<HomePage> {
           ),
         ));
       case '快捷指令':
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const ShortcutPage()));
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const ShortcutPage()));
       case '高级功能':
         // 高级功能 → D933 开关（6 拨动 + 全部打开/全部关闭）；精简版不提供
         if (kLite) return;
@@ -796,11 +838,10 @@ class _HomePageState extends State<HomePage> {
         ));
       case '仪表盘':
         // 仪表盘 → 官方 gauge 仪表盘显示页（横屏实时数据）
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const GaugePage()));
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const GaugePage()));
     }
   }
-
 }
 
 /// 连接状态呼吸点
@@ -830,8 +871,8 @@ class _ConnDotState extends State<_ConnDot>
         ? (ble.ble.authenticated.value ? R1Theme.greenBright : R1Theme.warn)
         : R1Theme.danger;
     return FadeTransition(
-      opacity: Tween(begin: 0.55, end: 1.0).animate(
-          CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+      opacity: Tween(begin: 0.55, end: 1.0)
+          .animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
       child: Container(
         width: 9,
         height: 9,

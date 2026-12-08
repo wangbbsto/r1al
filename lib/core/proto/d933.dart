@@ -105,25 +105,35 @@ class R20Preset {
 /// 例：D933,01 01 01 01 00 EA → [D9 33 01 01 01 01 00 EA]
 List<int>? parseDebugInput(String s) {
   final parts = s.split(RegExp(r'[,，]'));
-  final bytes = <int>[];
-  for (var i = 0; i < parts.length; i++) {
-    var body = parts[i].trim();
-    if (body.isEmpty) continue;
-    if (body.toLowerCase().startsWith('0x')) body = body.substring(2);
-    if (i == 0 && parts.length > 1) {
-      if (body.length.isOdd) return null;
-      for (var k = 0; k < body.length; k += 2) {
-        final v = int.tryParse(body.substring(k, k + 2), radix: 16);
-        if (v == null) return null;
-        bytes.add(v);
-      }
-    } else {
-      for (final u in body.split(RegExp(r'[\s]+'))) {
-        if (u.isEmpty) continue;
-        final v = int.tryParse(u, radix: 16);
-        if (v == null || v > 0xFF) return null;
-        bytes.add(v);
-      }
+  if (parts.length == 1) {
+    // 无逗号：保持裸字节解析（D933 页面等旧用法）
+    final bytes = <int>[];
+    for (final u in parts[0].trim().split(RegExp(r'[\s]+'))) {
+      if (u.isEmpty) continue;
+      var body = u;
+      if (body.toLowerCase().startsWith('0x')) body = body.substring(2);
+      final v = int.tryParse(body, radix: 16);
+      if (v == null || v > 0xFF) return null;
+      bytes.add(v);
+    }
+    return bytes;
+  }
+
+  // 官方调试格式：CAN ID（3-4 位 hex）,数据（最多 8 字节）
+  var id = parts[0].trim();
+  if (id.toLowerCase().startsWith('0x')) id = id.substring(2);
+  if (!RegExp(r'^[0-9a-fA-F]{3,4}$').hasMatch(id)) return null;
+  final canId = int.parse(id, radix: 16);
+  final bytes = <int>[(canId >> 8) & 0xFF, canId & 0xFF];
+  for (final part in parts.skip(1)) {
+    for (final u in part.trim().split(RegExp(r'[\s]+'))) {
+      if (u.isEmpty) continue;
+      var body = u;
+      if (body.toLowerCase().startsWith('0x')) body = body.substring(2);
+      if (body.length > 2) return null;
+      final v = int.tryParse(body, radix: 16);
+      if (v == null) return null;
+      bytes.add(v);
     }
   }
   return bytes;

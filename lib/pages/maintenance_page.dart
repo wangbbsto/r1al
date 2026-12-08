@@ -2,10 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
 import 'debug_page.dart';
-import 'seatbelt_probe_page.dart';
 
 /// 调试与维护入口（对齐官方 pages/maintenance）：
-/// 数据调试 + 安全带采集实验 两个宫格。
+/// 仅保留数据调试入口。
 class MaintenancePage extends StatelessWidget {
   const MaintenancePage({super.key});
 
@@ -14,19 +13,11 @@ class MaintenancePage extends StatelessWidget {
     final items = [
       (
         '数据调试',
-        '查看收发原始帧',
+        '查看 CAN 收发帧与手动发送',
         Icons.terminal,
         const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
-        () => Navigator.push(context,
-            MaterialPageRoute(builder: (_) => const DebugPage())),
-      ),
-      (
-        '安全带采集实验',
-        '临时采集 CAN 并复制报告',
-        Icons.airline_seat_recline_extra,
-        const [Color(0xFFA855F7), Color(0xFF6366F1)],
-        () => Navigator.push(context,
-            MaterialPageRoute(builder: (_) => const SeatbeltProbePage())),
+        () => Navigator.push(
+            context, MaterialPageRoute(builder: (_) => const DebugPage())),
       ),
     ];
     return Scaffold(
@@ -39,15 +30,14 @@ class MaintenancePage extends StatelessWidget {
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
       ),
       body: SafeArea(
-        child: GridView.count(
+        child: ListView(
           padding: const EdgeInsets.all(16),
-          crossAxisCount: 2,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 1.15,
           children: [
-            for (final (name, desc, icon, colors, onTap) in items)
-              _tile(context, name, desc, icon, colors, onTap),
+            SizedBox(
+              height: 124,
+              child: _tile(context, items.first.$1, items.first.$2,
+                  items.first.$3, items.first.$4, items.first.$5),
+            ),
           ],
         ),
       ),
@@ -61,7 +51,10 @@ class MaintenancePage extends StatelessWidget {
       child: Container(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          gradient: LinearGradient(colors: colors, begin: Alignment.topLeft, end: Alignment.bottomRight),
+          gradient: LinearGradient(
+              colors: colors,
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight),
           boxShadow: [
             BoxShadow(
               color: colors.first.withValues(alpha: 0.35),

@@ -65,6 +65,14 @@ Future<void> _loadMaterialFonts() async {
   await roboto.load();
 }
 
+/// 仪表盘顶部图标：小程序 iconfont 转出的 TslIcons（见 assets/fonts/tsl_icons.ttf）。
+Future<void> _loadGaugeIconFont() async {
+  final bytes = await File('assets/fonts/tsl_icons.ttf').readAsBytes();
+  await (FontLoader('TslIcons')
+        ..addFont(Future.value(ByteData.sublistView(bytes))))
+      .load();
+}
+
 Widget _wrap(Widget child) {
   // 测试环境缺 Roboto Medium/Bold 等系统字体：给 M3 按钮类强制指定 CJK 字体，
   // 避免 FilledButton/TonalButton 的 label 在沙箱中回退为方块（真机不受影响）
@@ -104,6 +112,7 @@ void main() {
   setUpAll(() async {
     await _loadCjkFont();
     await _loadMaterialFonts();
+    await _loadGaugeIconFont();
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -139,6 +148,9 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await expectLater(find.byType(HomePage),
         matchesGoldenFile('goldens/02_home_connected.png'));
+    // 先卸载页面，取消 BMS 轮询定时器，再复位连接状态
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
     ble.ble.connected.value = false;
     await _settle(tester);
   });
@@ -178,12 +190,15 @@ void main() {
 
   testWidgets('调试页', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
+    // 模拟已连接进入：监听开关默认关闭，不应自动收业务回包
+    ble.ble.connected.value = true;
     await tester.pumpWidget(_wrap(const DebugPage()));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     await expectLater(find.byType(DebugPage),
         matchesGoldenFile('goldens/05_debug.png'));
+    ble.ble.connected.value = false;
     await _settle(tester);
   });
 
@@ -493,6 +508,92 @@ void main() {
     await _settle(tester);
   });
 
+  testWidgets('仪表盘 · 左右转向箭头（官方样式）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    final g = GaugeState()
+      ..speed = '85'
+      ..speedRaw = 85
+      ..speedType = true
+      ..gear = 4
+      ..gearLabel = 'D'
+      ..turn = 3
+      ..turnLabel = '双闪'
+      ..turnLeftActive = true
+      ..turnRightActive = true
+      ..autoPilot = 2
+      ..autoPilotLabel = 'AP'
+      ..light = 5
+      ..batteryPercent = '71%'
+      ..odometer = '168.3 km'
+      ..pressures = ['2.4', '2.4', '2.3', '2.4']
+      ..brakeTemp = [30, 28, 27, 26]
+      ..frontKw = 32
+      ..rearKw = 48
+      ..totalKw = 80
+      ..evapWatts = 250
+      ..hvacBlowerRpm = 1200
+      ..cabinTemp = '26.8℃'
+      ..ambient = '25.5℃'
+      ..cellVoltage = '3.82 V'
+      ..remainRange = '285 km'
+      ..batteryTemp = '30.0℃'
+      ..speedLimit = 0
+      ..hasFullFrame = true;
+    ble.ble.connected.value = true;
+    ble.ble.lastGauge = g;
+    await tester.pumpWidget(
+        _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 1));
+    await expectLater(find.byType(GaugePage),
+        matchesGoldenFile('goldens/39_gauge_turn_both.png'));
+    ble.ble.connected.value = false;
+    await _settle(tester);
+  });
+
+  testWidgets('仪表盘 · 左右转向箭头（手机横屏 852×393）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(852, 393));
+    final g = GaugeState()
+      ..speed = '85'
+      ..speedRaw = 85
+      ..speedType = true
+      ..gear = 4
+      ..gearLabel = 'D'
+      ..turn = 3
+      ..turnLabel = '双闪'
+      ..turnLeftActive = true
+      ..turnRightActive = true
+      ..autoPilot = 2
+      ..autoPilotLabel = 'AP'
+      ..light = 5
+      ..batteryPercent = '71%'
+      ..odometer = '168.3 km'
+      ..pressures = ['2.4', '2.4', '2.3', '2.4']
+      ..brakeTemp = [30, 28, 27, 26]
+      ..frontKw = 32
+      ..rearKw = 48
+      ..totalKw = 80
+      ..evapWatts = 250
+      ..hvacBlowerRpm = 1200
+      ..cabinTemp = '26.8℃'
+      ..ambient = '25.5℃'
+      ..cellVoltage = '3.82 V'
+      ..remainRange = '285 km'
+      ..batteryTemp = '30.0℃'
+      ..speedLimit = 0
+      ..hasFullFrame = true;
+    ble.ble.connected.value = true;
+    ble.ble.lastGauge = g;
+    await tester.pumpWidget(
+        _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 1));
+    await expectLater(find.byType(GaugePage),
+        matchesGoldenFile('goldens/40_gauge_turn_phone.png'));
+    ble.ble.connected.value = false;
+    await _settle(tester);
+  });
+
   testWidgets('仪表盘页深色模式（横屏）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     final g = GaugeState()
@@ -530,5 +631,106 @@ void main() {
         matchesGoldenFile('goldens/30_gauge_dark.png'));
     ble.ble.connected.value = false;
     await _settle(tester);
+  });
+
+  testWidgets('仪表盘 · 刹车与盲区四态', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    GaugeState demo({int light = 5, List<int> blindSpot = const [0, 0]}) =>
+        GaugeState()
+          ..speed = '85'
+          ..speedRaw = 85
+          ..speedType = true
+          ..gear = 4
+          ..gearLabel = 'D'
+          ..turn = 1
+          ..turnLabel = '左转'
+          ..autoPilot = 2
+          ..light = light
+          ..blindSpot = blindSpot
+          ..batteryPercent = '71%'
+          ..odometer = '168.3 km'
+          ..pressures = ['2.4', '2.4', '2.3', '2.4']
+          ..brakeTemp = [30, 28, 27, 26]
+          ..frontKw = 32
+          ..rearKw = 48
+          ..evapWatts = 250
+          ..hvacBlowerRpm = 1200
+          ..cabinTemp = '26.8℃'
+          ..ambient = '25.5℃'
+          ..cellVoltage = '3.82 V'
+          ..remainRange = '285 km'
+          ..batteryTemp = '30.0℃'
+          ..hasFullFrame = true;
+
+    Future<void> shot(String name,
+        {required int light, required List<int> blindSpot}) async {
+      ble.ble.connected.value = true;
+      ble.ble.lastGauge = demo(light: light, blindSpot: blindSpot);
+      await tester.pumpWidget(
+          _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 1));
+      // 盲区呼吸在 2s 处为最亮相位，便于实例图看清边缘渐变。
+      await tester.pump(const Duration(milliseconds: 700));
+      await expectLater(
+          find.byType(GaugePage), matchesGoldenFile('goldens/$name.png'));
+      ble.ble.connected.value = false;
+      await _settle(tester);
+    }
+
+    await shot('31_gauge_no_brake_no_blind', light: 5, blindSpot: [0, 0]);
+    await shot('32_gauge_brake_no_blind', light: 37, blindSpot: [0, 0]);
+    await shot('33_gauge_no_brake_blind', light: 5, blindSpot: [2, 3]);
+    await shot('34_gauge_brake_blind', light: 37, blindSpot: [2, 3]);
+  });
+
+  testWidgets('仪表盘 · 盲区慢中快与刹车图例', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    GaugeState demo({int light = 5, List<int> blindSpot = const [0, 0]}) =>
+        GaugeState()
+          ..speed = '85'
+          ..speedRaw = 85
+          ..speedType = true
+          ..gear = 4
+          ..gearLabel = 'D'
+          ..turn = 1
+          ..turnLabel = '左转'
+          ..autoPilot = 2
+          ..light = light
+          ..blindSpot = blindSpot
+          ..batteryPercent = '71%'
+          ..odometer = '168.3 km'
+          ..pressures = ['2.4', '2.4', '2.3', '2.4']
+          ..brakeTemp = [30, 28, 27, 26]
+          ..frontKw = 32
+          ..rearKw = 48
+          ..evapWatts = 250
+          ..hvacBlowerRpm = 1200
+          ..cabinTemp = '26.8℃'
+          ..ambient = '25.5℃'
+          ..cellVoltage = '3.82 V'
+          ..remainRange = '285 km'
+          ..batteryTemp = '30.0℃'
+          ..hasFullFrame = true;
+
+    Future<void> shot(String name,
+        {required int light, required List<int> blindSpot}) async {
+      ble.ble.connected.value = true;
+      ble.ble.lastGauge = demo(light: light, blindSpot: blindSpot);
+      await tester.pumpWidget(
+          _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 700));
+      await expectLater(
+          find.byType(GaugePage), matchesGoldenFile('goldens/$name.png'));
+      ble.ble.connected.value = false;
+      await _settle(tester);
+    }
+
+    await shot('35_gauge_blind_near', light: 5, blindSpot: [1, 0]);
+    await shot('36_gauge_blind_mid', light: 5, blindSpot: [2, 0]);
+    await shot('37_gauge_blind_danger', light: 5, blindSpot: [3, 0]);
+    await shot('38_gauge_brake_blind_danger', light: 37, blindSpot: [3, 0]);
   });
 }

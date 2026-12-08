@@ -25,8 +25,11 @@ void main() {
     // 无逗号纯数据
     expect(_hexOf(Uint8List.fromList(parseDebugInput('01 02 03')!)),
         '01 02 03');
-    // 非法 ID（奇数长度）
-    expect(parseDebugInput('D93,01 01'), isNull);
+    // 官方允许 3 位 CAN ID（D93 → 0x0093）
+    expect(_hexOf(Uint8List.fromList(parseDebugInput('D93,01 01')!)),
+        '0D 93 01 01');
+    // 少于 3 位的 ID 非法
+    expect(parseDebugInput('D9,01 01'), isNull);
   });
 
   test('帧解析回环', () {

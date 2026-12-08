@@ -1,7 +1,7 @@
 name: real_tsl
 description: R1al - TSL9 模块离线控制（纯 BLE，无网络）
 publish_to: 'none'
-version: 2.2.10+20
+version: 2.2.11+21
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -24,6 +24,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: TslIcons
+      fonts:
+        - asset: assets/fonts/tsl_icons.ttf
   assets:
     - assets/help/
     - assets/registry/

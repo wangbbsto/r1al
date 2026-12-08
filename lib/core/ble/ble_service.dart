@@ -954,8 +954,8 @@ class BleService {
   // ------------------------------------------------------------ 调试通道 0xC0
   // 官方 `pages/debug` 的「数据调试」= `tx(192, [idHi, idLo, data…])`，
   // 即 0xC0 载荷 = 2B CAN ID + 最多 8B 数据。
-  // 官方 `canHub.release()` 在无人持有后发 `0xC0 [0]` 关闭调试通道；
-  // 通道不关会持续影响正常业务帧，所以每次都发完即关。
+  // 调试页由监听开关控制 `0xC0 [0]/[1]`；单次发帧不再自动关通道，
+  // 否则会把模块尚未取走的 CAN 帧一起丢掉。`sendD933` 仍保留发完即关。
 
   /// 经 0xC0 调试通道发一帧 CAN 数据（官方 debug 页 sendFrame 同款）
   Future<void> sendDebugCan(int canId, List<int> data) {

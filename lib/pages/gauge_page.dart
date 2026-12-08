@@ -16,6 +16,19 @@ import '../app.dart';
 import '../core/proto/gauge_state.dart';
 import '../core/proto/opcodes.dart';
 
+/// 官方小程序 `iconfont` 的 7 个仪表顶部图标（assets/fonts/tsl_icons.ttf）。
+/// 码点与官方 WXSS 一致：jiare / yuanguangdeng / jinguangdeng1 / shikuandeng /
+/// a-VisibleOnLocationOff / a-VisibleOnLocationOff-1 / zhuanxiang。
+class _GaugeIcons {
+  static const IconData heat = IconData(0xE632, fontFamily: 'TslIcons');
+  static const IconData highBeam = IconData(0xE608, fontFamily: 'TslIcons');
+  static const IconData lowBeam = IconData(0xE60D, fontFamily: 'TslIcons');
+  static const IconData widthLamp = IconData(0xE7DC, fontFamily: 'TslIcons');
+  static const IconData positionLamp = IconData(0xE60B, fontFamily: 'TslIcons');
+  static const IconData auxLamp = IconData(0xE60C, fontFamily: 'TslIcons');
+  static const IconData ap = IconData(0xE65E, fontFamily: 'TslIcons');
+}
+
 /// 官方 gauge 双主题色板（浅色 theme-light / 深色默认）
 class _GP {
   const _GP({
@@ -127,10 +140,12 @@ class GaugePage extends StatefulWidget {
   State<GaugePage> createState() => _GaugePageState();
 }
 
-class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
+class _GaugePageState extends State<GaugePage>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   StreamSubscription? _rxSub;
   Timer? _clockTimer;
   Timer? _blinkTimer;
+  late final AnimationController _alertCtrl;
   GaugeState _g = GaugeState();
   DateTime _now = DateTime.now();
   bool _portrait = false;
@@ -142,6 +157,10 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _now = widget.clock ?? DateTime.now();
+    _alertCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 4),
+    );
     WidgetsBinding.instance.addObserver(this);
     // 官方 forceLandscape：默认横屏
     SystemChrome.setPreferredOrientations([
@@ -152,10 +171,14 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
     _rxSub = ble.ble.rxFrames.listen((f) {
       if (f.type == Op.gaugeSub && f.data.length >= 4) {
         if (!_inited && ble.ble.lastGauge != null) _inited = true;
-        if (mounted) setState(() => _g = GaugeCodec.parse(f.data));
+        if (mounted) {
+          setState(() => _g = GaugeCodec.parse(f.data));
+          _syncAlertTicker();
+        }
       }
     });
     if (ble.ble.lastGauge != null) _g = ble.ble.lastGauge!;
+    _syncAlertTicker();
     _clockTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (mounted && widget.clock == null) {
         setState(() => _now = DateTime.now());
@@ -175,13 +198,36 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
     }
   }
 
+  void _syncAlertTicker() {
+    final active = _g.blindSpot.any((v) => v > 0);
+    if (active && !_alertCtrl.isAnimating) {
+      _alertCtrl.repeat();
+    } else if (!active && _alertCtrl.isAnimating) {
+      _alertCtrl.stop();
+      _alertCtrl.value = 0;
+    }
+  }
+
+  /// 慢/中/快三档呼吸：近距 2s、 中距 1s、危险 0.5s 一个完整明暗周期。
+  double _alertOpacity(int level) {
+    final cycles = switch (level) {
+      3 => 8.0,
+      2 => 4.0,
+      _ => 2.0,
+    };
+    final phase = 2 * math.pi * _alertCtrl.value * cycles + math.pi / 2;
+    return 0.12 + 0.88 * (0.5 + 0.5 * math.sin(phase));
+  }
+
   void _onConn() {
     if (!mounted) return;
     setState(() {
       if (!ble.ble.isConnected) {
         _g = GaugeState();
+        _syncAlertTicker();
       } else if (ble.ble.lastGauge != null) {
         _g = ble.ble.lastGauge!;
+        _syncAlertTicker();
       }
     });
   }
@@ -192,6 +238,7 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
     _rxSub?.cancel();
     _clockTimer?.cancel();
     _blinkTimer?.cancel();
+    _alertCtrl.dispose();
     ble.ble.connected.removeListener(_onConn);
     unawaited(ble.ble.releaseGauge());
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -228,49 +275,69 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
     return MediaQuery(
       data: mq.copyWith(textScaler: TextScaler.noScaling),
       child: Scaffold(
-      backgroundColor: p.bg,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _onTap,
-        child: Stack(
-          children: [
-            // 背景装饰：中心青色光晕 + 右上紫色光晕（官方 page::before/::after）
-            Positioned.fill(
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      colors: [p.decoCyan, Colors.transparent],
-                      stops: const [0.0, 0.62],
+        backgroundColor: p.bg,
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _onTap,
+          child: Stack(
+            children: [
+              // 背景装饰：中心青色光晕 + 右上紫色光晕（官方 page::before/::after）
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        colors: [p.decoCyan, Colors.transparent],
+                        stops: const [0.0, 0.62],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              top: -60,
-              right: -60,
-              child: IgnorePointer(
-                child: Container(
-                  width: 380,
-                  height: 380,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [p.decoPurple, Colors.transparent],
-                      stops: const [0.0, 0.62],
+              Positioned(
+                top: -60,
+                right: -60,
+                child: IgnorePointer(
+                  child: Container(
+                    width: 380,
+                    height: 380,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        colors: [p.decoPurple, Colors.transparent],
+                        stops: const [0.0, 0.62],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            if (!_portrait)
-              ..._landscape(p, dark)
-            else
-              ..._portraitLayout(p, dark),
-          ],
+              ..._blindSpotZones(),
+              // 官方 brake-glow：制动灯亮（light&32）时底部红光，向屏幕中心渐隐。
+              if ((_g.light & 32) != 0)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: MediaQuery.sizeOf(context).height * 0.5,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [Color(0xCCFF3B30), Color(0x00FF3B30)],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (!_portrait)
+                ..._landscape(p, dark)
+              else
+                ..._portraitLayout(p, dark),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -332,7 +399,7 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
               _clock,
               style: TextStyle(
                 color: p.textMid,
-                                fontSize: 25,
+                fontSize: 25,
                 fontWeight: FontWeight.w700,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
@@ -375,49 +442,47 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
     final g = _g;
     final online = ble.ble.isConnected;
     final turn = g.turn;
-    final blink = _turnBlinkOn;
-    Widget lightItem(IconData icon, Color c, {double? size}) => Icon(
-        icon,
-        size: size ?? (vp ? 26 : 22),
-        color: c,
-        shadows: dark && c != p.lightOff
-            ? [Shadow(color: c.withValues(alpha: .6), blurRadius: 8)]
-            : null);
+    Widget lightItem(IconData icon, Color c, {double? size, double dy = 0}) =>
+        Transform.translate(
+          offset: Offset(0, dy),
+          child: Icon(
+            icon,
+            size: size ?? 30,
+            color: c,
+            shadows: dark && c != p.lightOff
+                ? [Shadow(color: c.withValues(alpha: .6), blurRadius: 8)]
+                : null,
+          ),
+        );
+    // 官方 WXML：7 个图标固定显示（不按状态增删），仅按位改色。
+    // 顺序：加热 / 远光(bit0) / 近光(bit1) / 示宽(bit2) / bit3 / bit4 / AP。
+    final heatTone = switch (g.battHeat) {
+      1 => p.lightGreen,
+      2 => p.lightAmber,
+      3 => p.lightBlue,
+      _ => p.lightOff,
+    };
+    final apTone = switch (g.autoPilot) {
+      3 => p.lightBlue,
+      1 || 2 => p.lightGreen,
+      _ => p.lightOff,
+    };
     final items = <Widget>[
-      // 近光 light&1
-      if (g.light & 1 != 0) lightItem(Icons.light_mode_outlined, p.lightBlue),
-      // 远光 light&2
-      if (g.light & 2 != 0) lightItem(Icons.highlight_outlined, p.lightBlue),
-      // 示宽灯 light&4
-      if (g.light & 4 != 0) lightItem(Icons.flare_outlined, p.lightAmber, size: 24),
-      // 位置灯 light&8
-      if (g.light & 8 != 0) lightItem(Icons.visibility_outlined, p.lightBlue, size: 20),
-      // 灯 bit4 light&16
-      if (g.light & 16 != 0) lightItem(Icons.remove_red_eye_outlined, p.lightAmber, size: 20),
-      // 制动 light&32
-      if (g.light & 32 != 0) lightItem(Icons.brightness_2_outlined, p.lightRed, size: 20),
-      // 加热 battHeat（jiare：1绿/2琥珀/3蓝）
-      if (g.battHeat != 0)
-        lightItem(
-            Icons.thermostat_outlined,
-            g.battHeat == 1
-                ? p.lightGreen
-                : (g.battHeat == 2 ? p.lightAmber : p.lightBlue)),
-      // AP（apTone：1蓝/2绿/3灰）
-      if (g.autoPilot != 0)
-        lightItem(
-            Icons.assistant_direction_outlined,
-            g.autoPilot == 1
-                ? p.lightBlue
-                : (g.autoPilot == 2 ? p.lightGreen : p.lightGray)),
-      // 盲区
-      if (g.blindSpot.any((v) => v != 0))
-        lightItem(
-            Icons.radar_outlined,
-            g.blindSpot.any((v) => v == 3)
-                ? p.lightRed
-                : p.lightAmber,
-            size: 20),
+      lightItem(_GaugeIcons.heat, heatTone, size: 22.5),
+      lightItem(
+          _GaugeIcons.highBeam, g.light & 1 != 0 ? p.lightBlue : p.lightOff),
+      lightItem(
+          _GaugeIcons.lowBeam, g.light & 2 != 0 ? p.lightGreen : p.lightOff),
+      lightItem(
+          _GaugeIcons.widthLamp, g.light & 4 != 0 ? p.lightGreen : p.lightOff,
+          size: 34.5, dy: -2.5),
+      lightItem(_GaugeIcons.positionLamp,
+          g.light & 8 != 0 ? p.lightGreen : p.lightOff,
+          size: 26),
+      lightItem(
+          _GaugeIcons.auxLamp, g.light & 16 != 0 ? p.lightAmber : p.lightOff,
+          size: 26),
+      lightItem(_GaugeIcons.ap, apTone, size: 24),
     ];
 
     final strip = Container(
@@ -455,7 +520,10 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
               color: p.cardLine,
               margin: const EdgeInsets.symmetric(horizontal: 12),
             ),
-            ...items,
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(width: 12),
+              items[i],
+            ],
           ],
         ],
       ),
@@ -471,38 +539,39 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
         // 转向箭头（官方 status-turn-arrow：胶囊两侧，on 绿色闪烁）
         Positioned(
           left: -46,
-          top: 4,
-          child: _turnArrow(p, left: true, on: (turn & 1) != 0 && blink),
+          top: 12,
+          child: _turnArrow(p, left: true, on: (turn & 1) != 0),
         ),
         Positioned(
           right: -46,
-          top: 4,
-          child: _turnArrow(p, left: false, on: (turn & 2) != 0 && blink),
+          top: 12,
+          child: _turnArrow(p, left: false, on: (turn & 2) != 0),
         ),
       ],
     );
   }
 
   Widget _turnArrow(_GP p, {required bool left, required bool on}) {
-    final c = on ? const Color(0xFF22C55E) : const Color(0xFF6B7280);
+    // 官方 status-turn-arrow：34×22，三角箭头 + 20×15 尾杆；
+    // 点亮时颜色在 #22C55E / #15803D 之间按 0.6s 明暗呼吸，关闭时 opacity 0。
+    final color =
+        _turnBlinkOn ? const Color(0xFF22C55E) : const Color(0xFF15803D);
     return SizedBox(
       width: 34,
       height: 22,
-      child: on
-          ? Icon(left ? Icons.turn_left : Icons.turn_right,
-              size: 26,
-              color: c,
-              shadows: [
-                Shadow(color: c.withValues(alpha: .6), blurRadius: 6)
-              ])
-          : Icon(left ? Icons.turn_left : Icons.turn_right, size: 26, color: c),
+      child: Opacity(
+        opacity: on ? 1 : 0,
+        child:
+            CustomPaint(painter: _TurnArrowPainter(left: left, color: color)),
+      ),
     );
   }
 
   // 中央速度表（官方 gauge-center：glow + ring conic 渐变 + 内圆 + 值）
   Widget _gaugeCenter(_GP p) {
     final g = _g;
-    final pct = g.speedType ? math.min(100, (g.speedRaw / 120 * 100).round()) : 0;
+    final pct =
+        g.speedType ? math.min(100, (g.speedRaw / 120 * 100).round()) : 0;
     final speed = g.speed == '- -' ? '--' : g.speed;
     return SizedBox(
       width: 220,
@@ -516,7 +585,10 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: RadialGradient(
-                  colors: [p.decoCyan.withValues(alpha: .8), Colors.transparent],
+                  colors: [
+                    p.decoCyan.withValues(alpha: .8),
+                    Colors.transparent
+                  ],
                   stops: const [0.0, 0.62],
                 ),
               ),
@@ -541,7 +613,7 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
                     speed,
                     style: TextStyle(
                       color: p.textStrong,
-                                            fontSize: 48,
+                      fontSize: 48,
                       fontWeight: FontWeight.w900,
                       height: 1.0,
                       shadows: [Shadow(color: p.speedGlow, blurRadius: 14)],
@@ -638,7 +710,12 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
 
       // 官方胎压块：2×2 格，每格一行温度（-40℃ 大字），压力 <2 时红色警示
       final tires = <Widget>[];
-      for (final (name, i) in const [('左前', 0), ('右前', 1), ('左后', 2), ('右后', 3)]) {
+      for (final (name, i) in const [
+        ('左前', 0),
+        ('右前', 1),
+        ('左后', 2),
+        ('右后', 3)
+      ]) {
         final pr = i < g.pressures.length ? g.pressures[i] : '-';
         final tp = i < g.brakeTemp.length ? g.brakeTemp[i] : -40;
         final low = pr != '-' &&
@@ -674,21 +751,31 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  block('电机功率', [
-                    rowBig('${g.frontKw}', '前 KW', compact: compact),
-                    rowBig('${g.rearKw}', '后 KW', compact: compact),
-                  ], compact: compact),
+                  block(
+                      '电机功率',
+                      [
+                        rowBig('${g.frontKw}', '前 KW', compact: compact),
+                        rowBig('${g.rearKw}', '后 KW', compact: compact),
+                      ],
+                      compact: compact),
                   SizedBox(height: compact ? 22 : 38),
-                  block('胎压', [
-                    Row(children: tires.take(2).toList()),
-                    SizedBox(height: compact ? 2 : 4),
-                    Row(children: tires.skip(2).toList()),
-                  ], compact: compact),
+                  block(
+                      '胎压',
+                      [
+                        Row(children: tires.take(2).toList()),
+                        SizedBox(height: compact ? 2 : 4),
+                        Row(children: tires.skip(2).toList()),
+                      ],
+                      compact: compact),
                   SizedBox(height: compact ? 22 : 38),
-                  block('空调', [
-                    rowBig('${g.evapWatts}', '功率 W', compact: compact),
-                    rowBig('${g.hvacBlowerRpm}', '转速 RPM', compact: compact),
-                  ], compact: compact),
+                  block(
+                      '空调',
+                      [
+                        rowBig('${g.evapWatts}', '功率 W', compact: compact),
+                        rowBig('${g.hvacBlowerRpm}', '转速 RPM',
+                            compact: compact),
+                      ],
+                      compact: compact),
                 ],
               )),
           // 右列三块：等距 Column，间距与左列一致；right 44 往中间靠
@@ -699,25 +786,79 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  block('剩余', [
-                    rowBig(_compact(g.remainRange), '里程', compact: compact),
-                    rowBig(_compact(g.batteryPercent), '电量', compact: compact),
-                  ], compact: compact),
+                  block(
+                      '剩余',
+                      [
+                        rowBig(_compact(g.remainRange), '里程', compact: compact),
+                        rowBig(_compact(g.batteryPercent), '电量',
+                            compact: compact),
+                      ],
+                      compact: compact),
                   SizedBox(height: compact ? 22 : 38),
-                  block('电池', [
-                    rowBig(_compact(g.batteryTemp), '电池温度', compact: compact),
-                    rowBig(_compact(g.odometer), '总里程', compact: compact),
-                  ], compact: compact),
+                  block(
+                      '电池',
+                      [
+                        rowBig(_compact(g.batteryTemp), '电池温度',
+                            compact: compact),
+                        rowBig(_compact(g.odometer), '总里程', compact: compact),
+                      ],
+                      compact: compact),
                   SizedBox(height: compact ? 22 : 38),
-                  block('温度 ℃', [
-                    rowBig(_compact(g.ambient), '车外', compact: compact),
-                    rowBig(_compact(g.cabinTemp), '车内', compact: compact),
-                  ], compact: compact),
+                  block(
+                      '温度 ℃',
+                      [
+                        rowBig(_compact(g.ambient), '车外', compact: compact),
+                        rowBig(_compact(g.cabinTemp), '车内', compact: compact),
+                      ],
+                      compact: compact),
                 ],
               )),
         ],
       );
     });
+  }
+
+  // 盲区警示：屏幕中心分左右两个半区，从边缘黄色渐隐到中心；
+  // 近距/中距/危险分别用 2s / 1s / 0.5s 的慢、中、快呼吸。
+  List<Widget> _blindSpotZones() {
+    if (!_g.blindSpot.any((v) => v > 0)) return const [];
+    Widget side(bool left, int level) {
+      if (level <= 0) return const Expanded(child: SizedBox.shrink());
+      return Expanded(
+        child: Opacity(
+          opacity: _alertOpacity(level),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: left ? Alignment.centerLeft : Alignment.centerRight,
+                end: left ? Alignment.centerRight : Alignment.centerLeft,
+                colors: [
+                  Color(0xFFFFC400).withValues(alpha: .62),
+                  const Color(0x00FFC400),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return [
+      Positioned.fill(
+        child: IgnorePointer(
+          child: AnimatedBuilder(
+            animation: _alertCtrl,
+            builder: (context, _) => Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                side(true, _g.blindSpot[0]),
+                side(false, _g.blindSpot[1]),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ];
   }
 
   // 底部挡位（官方 gear-box：胶囊 + 圆点）
@@ -804,7 +945,7 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
             child: Text(_clock,
                 style: TextStyle(
                     color: p.textStrong,
-                                        fontSize: 18,
+                    fontSize: 18,
                     fontWeight: FontWeight.w700,
                     fontFeatures: const [FontFeature.tabularFigures()])),
           ),
@@ -918,7 +1059,7 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
           Text(value,
               style: TextStyle(
                   color: p.textStrong,
-                                    fontSize: 20,
+                  fontSize: 20,
                   fontWeight: FontWeight.w900)),
           const SizedBox(width: 4),
           Text(label, style: TextStyle(color: p.textSub, fontSize: 10)),
@@ -973,7 +1114,7 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
           Text('${g.speedLimit > 0 ? g.speedLimit : '--'}',
               style: TextStyle(
                   color: p.textStrong,
-                                    fontSize: vp ? 12 : 15,
+                  fontSize: vp ? 12 : 15,
                   fontWeight: FontWeight.w900)),
         ],
       ),
@@ -982,6 +1123,50 @@ class _GaugePageState extends State<GaugePage> with WidgetsBindingObserver {
 }
 
 /// 速度环（官方 gauge-progress conic：起点 9 点，透明到 pct，青→紫渐变）
+class _TurnArrowPainter extends CustomPainter {
+  const _TurnArrowPainter({required this.left, required this.color});
+  final bool left;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    final cy = size.height / 2;
+    final head = Path();
+    if (left) {
+      head
+        ..moveTo(0, cy)
+        ..lineTo(20, cy - 15)
+        ..lineTo(20, cy + 15)
+        ..close();
+    } else {
+      head
+        ..moveTo(size.width, cy)
+        ..lineTo(size.width - 20, cy - 15)
+        ..lineTo(size.width - 20, cy + 15)
+        ..close();
+    }
+    canvas.drawPath(head, paint);
+    // 官方 after：width 20、right:0/left:0，尾杆与三角头部重叠 6px
+    final shaft = Rect.fromLTWH(
+      left ? 14 : 0,
+      cy - 7.5,
+      20,
+      15,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(shaft, const Radius.circular(2)),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _TurnArrowPainter old) =>
+      old.left != left || old.color != color;
+}
+
 class _RingPainter extends CustomPainter {
   final int pct;
   final _GP p;

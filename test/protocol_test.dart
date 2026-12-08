@@ -138,8 +138,9 @@ void main() {
 
     test('可见性：hideInSettings / labOnly / hw_ver', () {
       final arid = A3Settings.fields.firstWhere((f) => f.id == 'airAutoArid');
+      // 座舱便利按需求回到参数设置页，不受 hideInSettings 隐藏
       expect(
-          A3Settings.visibleInSettings(arid, labOn: true, hwVer: 0), isFalse);
+          A3Settings.visibleInSettings(arid, labOn: false, hwVer: 0), isTrue);
 
       final buckle =
           A3Settings.fields.firstWhere((f) => f.id == 'frontLeftBuckle');
