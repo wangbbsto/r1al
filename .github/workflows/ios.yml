@@ -28,7 +28,7 @@ jobs:
       - name: Build iOS archive (unsigned)
         # --no-codesign 只会产出 Runner.xcarchive，Flutter 会「skipping IPA」，
         # 所以下面自己从 archive 里取 Runner.app 拼 unsigned ipa。
-        run: flutter build ipa --release --no-codesign --dart-define=APP_VER=2.2.7
+        run: flutter build ipa --release --no-codesign --dart-define=APP_VER=2.2.8
 
       - name: Package unsigned IPA
         run: |

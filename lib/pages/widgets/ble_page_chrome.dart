@@ -102,9 +102,9 @@ class BlePageHeader extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                        fontSize: 20,
+                        fontSize: 17,
                         height: 1.2,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: R1Theme.main)),
                 const SizedBox(height: 5),
                 Text(subtitle,
@@ -205,7 +205,7 @@ class BleStatusPill extends StatelessWidget {
           const SizedBox(width: 10),
           Text(text,
               style: TextStyle(
-                  fontSize: 14.5,
+                  fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: R1Theme.main)),
           const Spacer(),
@@ -250,12 +250,12 @@ class BleSoftButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           onTap: enabled ? onTap : null,
           child: SizedBox(
-            height: 44,
+            height: 42,
             child: Center(
               child: Text(text,
                   style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
                       color: R1Theme.main)),
             ),
           ),

@@ -498,7 +498,7 @@ class _BleBtnPageState extends State<BleBtnPage> {
           borderRadius: BorderRadius.circular(17),
           onTap: _pendingName != null ? null : _startAdd,
           child: Ink(
-            height: 58,
+            height: 54,
             decoration: BoxDecoration(
               gradient: const LinearGradient(
                 begin: Alignment.centerLeft,
@@ -523,8 +523,8 @@ class _BleBtnPageState extends State<BleBtnPage> {
                 const SizedBox(width: 4),
                 Text(_pendingName != null ? '等待实体按钮…' : '添加蓝牙按钮',
                     style: const TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w800,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
                         color: Color(0xFF08312E))),
               ],
             ),
@@ -557,14 +557,13 @@ class _BleBtnPageState extends State<BleBtnPage> {
         children: [
           Text(_loading ? '正在同步…' : '暂无蓝牙按钮',
               style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
                   color: R1Theme.main)),
           const SizedBox(height: 10),
           Text(_loading ? '正在从模块读取按钮配置，请稍候' : '点击上方「添加蓝牙按钮」，输入名称后按实体蓝牙按钮完成添加',
               textAlign: TextAlign.center,
-              style:
-                  TextStyle(fontSize: 12.5, height: 1.65, color: R1Theme.sub)),
+              style: TextStyle(fontSize: 12, height: 1.65, color: R1Theme.sub)),
         ],
       ),
     );
@@ -612,13 +611,13 @@ class _BleBtnPageState extends State<BleBtnPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
                             color: R1Theme.main)),
                     const SizedBox(height: 2),
                     Text(BleButton.macOf(b.id),
                         style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 11,
                             color: R1Theme.sub,
                             fontFamily: 'monospace')),
                   ],
@@ -635,7 +634,7 @@ class _BleBtnPageState extends State<BleBtnPage> {
                   ),
                   child: Text('${b.battery}%',
                       style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                           color: R1Theme.green)),
                 ),
@@ -707,7 +706,7 @@ class _BleBtnPageState extends State<BleBtnPage> {
         SizedBox(
             width: 50,
             child: Text(label,
-                style: TextStyle(fontSize: 12.5, color: R1Theme.sub))),
+                style: TextStyle(fontSize: 11.5, color: R1Theme.sub))),
         Expanded(
           child: InkWell(
             borderRadius: BorderRadius.circular(7),
@@ -723,8 +722,8 @@ class _BleBtnPageState extends State<BleBtnPage> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
                     color: R1Theme.main),
               ),
             ),

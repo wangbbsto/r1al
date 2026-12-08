@@ -186,14 +186,20 @@ class _BlePageState extends State<BlePage> {
         return;
       }
     }
+    if (_pwdGrace?.isActive == true) return;
     _prompting = true;
-    _promptPassword();
+    _pwdGrace = Timer(const Duration(milliseconds: 2000), () {
+      _pwdGrace = null;
+      if (!mounted) return;
+      _promptPassword();
+    });
   }
 
   /// 自动验证节流闸：连续「254/255 → 自动重连 → 再 254/255」时，
   /// 15s 内只自动重连一次；自动路径失败保持静默（连接仍挂着，等模块
   /// 后续 0xA0/0xA8 帧自然完成认证），仅用户手动连接或密码错误才弹框。
   DateTime? _lastAutoVerifyAt;
+  Timer? _pwdGrace; // 254/255 后给 0xAF=02 留优先窗口
 
   Future<void> _autoVerify() async {
     final now = DateTime.now();
@@ -299,10 +305,13 @@ class _BlePageState extends State<BlePage> {
     }
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   @override
   void dispose() {
+    _pwdGrace?.cancel();
     _authSub?.cancel();
     ble.ble.authenticated.removeListener(_onAuthOk);
     ble.ble.authTimedOut.removeListener(_onAuthTimeout);
@@ -540,8 +549,7 @@ class _BlePageState extends State<BlePage> {
                       color: R1Theme.textSub)),
               const Spacer(),
               Text('优先自动握手',
-                  style:
-                      TextStyle(fontSize: 12, color: R1Theme.textSub)),
+                  style: TextStyle(fontSize: 12, color: R1Theme.textSub)),
             ],
           ),
         ),
@@ -549,21 +557,16 @@ class _BlePageState extends State<BlePage> {
           child: Column(
             children: [
               for (var i = 0; i < _cached.length; i++) ...[
-                if (i > 0)
-                  const Divider(height: 1, indent: 16, endIndent: 16),
+                if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
                 ListTile(
                   leading: Icon(
-                      i == 0
-                          ? Icons.bluetooth_connected
-                          : Icons.bluetooth,
+                      i == 0 ? Icons.bluetooth_connected : Icons.bluetooth,
                       color: i == 0 ? R1Theme.green : R1Theme.pri),
                   title: Row(
                     children: [
                       Flexible(
                         child: Text(
-                          _cached[i].name.isEmpty
-                              ? '未命名设备'
-                              : _cached[i].name,
+                          _cached[i].name.isEmpty ? '未命名设备' : _cached[i].name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -589,8 +592,8 @@ class _BlePageState extends State<BlePage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       TextButton(
-                        onPressed: () => _connect(BleDeviceInfo(
-                            _cached[i].name, _cached[i].address)),
+                        onPressed: () => _connect(
+                            BleDeviceInfo(_cached[i].name, _cached[i].address)),
                         child: const Text('连接'),
                       ),
                       IconButton(
@@ -601,8 +604,7 @@ class _BlePageState extends State<BlePage> {
                           // 删除缓存：若正在连这台，先断开；再清设备缓存 + 密码缓存。
                           // 不加地址黑名单，重新连接需手动扫描并重新输入密码。
                           if (ble.ble.isConnected &&
-                              ble.ble.deviceAddress.value
-                                      .toLowerCase() ==
+                              ble.ble.deviceAddress.value.toLowerCase() ==
                                   _cached[i].address.toLowerCase()) {
                             await ble.ble.disconnect();
                           }

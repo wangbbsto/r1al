@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -67,6 +68,8 @@ class RealApp extends StatelessWidget {
   }
 }
 
+enum _AppActivationResult { success, already, badCode, notActive, noResponse }
+
 class RootPage extends StatefulWidget {
   const RootPage({super.key});
 
@@ -102,10 +105,12 @@ class _RootPageState extends State<RootPage> {
     setState(() {});
     R1Toast.show(context, '检测到设备变更，请重新解锁', ok: false);
   }
+
   bool _prompting = false;
   bool _actPrompting = false;
   DateTime? _lastPwdAutoAt; // 自动用缓存密码验证的节流时间
   DateTime? _lastActPromptAt; // 未激活弹窗节流（官方 3s）
+  Timer? _pwdGrace; // 254/255 后给 0xAF=02 留出的优先窗口
 
   /// 对齐官方小程序：模块主动上报 0xAF=02 才提示「是否现在激活」，
   /// 不是 App 发 FF FF 自检问出来的。只做 3s 节流，不再限制同设备一次。
@@ -113,7 +118,7 @@ class _RootPageState extends State<RootPage> {
     if (!mounted) return;
     if (ble.ble.activateStatus.value != 2) return;
     if (otaActive.value || ForceBoot.isModeActive()) return;
-    if (_actPrompting) return;
+    if (_actPrompting || AuthDialogGate.activationOpen) return;
     final now = DateTime.now();
     if (_lastActPromptAt != null &&
         now.difference(_lastActPromptAt!) < const Duration(seconds: 3)) {
@@ -151,10 +156,15 @@ class _RootPageState extends State<RootPage> {
     );
     AuthDialogGate.activationOpen = false;
     _actPrompting = false;
-    if (go == true) await _activateDevice();
+    if (go == true) {
+      await _activateDevice();
+    } else if (mounted && !ble.ble.authenticated.value) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      unawaited(_maybePromptPassword());
+    }
   }
 
-  /// 打开 V1 激活弹窗：留空则自动算码，手填 4 位十六进制则按用户输入发送。
+  /// 打开 V1 激活弹窗：留空则先自检 + 12 位移自动试码，手填 4 位十六进制则优先试手填码。
   Future<void> _activateDevice() async {
     final uid = ble.ble.uid;
     if (uid == null || uid.length < 12) {
@@ -166,38 +176,119 @@ class _RootPageState extends State<RootPage> {
     ].join();
     AuthDialogGate.activationOpen = true;
     final input = await showActivationDialog(context, uidHex: uidText);
-    AuthDialogGate.activationOpen = false;
-    if (input == null || !mounted) return;
-    int key;
-    if (input.isNotEmpty) {
-      if (input.length != 4 ||
-          int.tryParse(input, radix: 16) == null) {
-        R1Toast.show(context, '激活码需为 4 位十六进制', ok: false);
-        return;
-      }
-      key = int.parse(input, radix: 16);
-    } else {
-      key = uidToKey(uid.take(12).toList());
+    if (!mounted) {
+      AuthDialogGate.activationOpen = false;
+      return;
     }
-    final r = await ble.ble.sendActivation([(key >> 8) & 0xFF, key & 0xFF],
-        wait: const Duration(milliseconds: 2000));
+    if (input == null) {
+      AuthDialogGate.activationOpen = false;
+      return;
+    }
+    final manual = input.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
+    if (manual.isNotEmpty &&
+        (manual.length != 4 || int.tryParse(manual, radix: 16) == null)) {
+      AuthDialogGate.activationOpen = false;
+      R1Toast.show(context, '激活码需为 4 位十六进制', ok: false);
+      return;
+    }
+
+    var progressOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.4)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text('正在自检并按 12 种位移尝试激活…',
+                    style: TextStyle(fontSize: 14, color: R1Theme.main)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ));
+
+    var result = _AppActivationResult.noResponse;
+    try {
+      result = await _runActivationFlow(uid, manual);
+    } catch (_) {
+      result = _AppActivationResult.noResponse;
+    } finally {
+      if (progressOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        progressOpen = false;
+      }
+      AuthDialogGate.activationOpen = false;
+    }
     if (!mounted) return;
-    if (r == 1) {
-      R1Toast.show(context, '激活成功');
-      // 模块激活后密码回到默认 1234：App 发起的激活成功即自动缓存，
-      // 下次连接可直接认证；后续若 0xA8=0，再清掉并让用户重输。
-      await BleService.savePassword('1234');
-      unawaited(ble.ble.rememberCurrentDevice());
-      unawaited(ble.ble.queryInfo());
-    } else if (r == 2) {
-      R1Toast.show(context, '模块仍未激活', ok: false);
-    } else if (r == 0) {
-      R1Toast.show(context, '激活失败：授权码错误', ok: false);
-    } else {
-      R1Toast.show(context, '未收到模块确认', ok: false);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    switch (result) {
+      case _AppActivationResult.success:
+        R1Toast.show(context, '激活成功');
+        // 激活成功后模块密码回到默认 1234：先发 0xA8 验证，再缓存供下次连接。
+        try {
+          await ble.ble.bleKey('1234');
+        } catch (_) {}
+        await BleService.savePassword('1234');
+        unawaited(ble.ble.rememberCurrentDevice());
+        unawaited(ble.ble.queryInfo());
+      case _AppActivationResult.already:
+        R1Toast.show(context, '模块已处于激活状态');
+        unawaited(ble.ble.queryInfo());
+      case _AppActivationResult.badCode:
+        R1Toast.show(context, '激活失败：授权码错误', ok: false);
+      case _AppActivationResult.notActive:
+        R1Toast.show(context, '模块仍未激活', ok: false);
+      case _AppActivationResult.noResponse:
+        R1Toast.show(context, '未收到模块确认', ok: false);
     }
   }
 
+  static Uint8List _rot12(List<int> uid, int shift) {
+    final b = uid.take(12).toList();
+    return Uint8List.fromList(List.generate(12, (i) => b[(i + shift) % 12]));
+  }
+
+  /// 与参数页「激活模块」同一套流程：
+  /// 先发 FF FF 自检；再按 UID 前 12B 的 12 种循环位移算候选码；手填码优先。
+  Future<_AppActivationResult> _runActivationFlow(
+      Uint8List uid, String manual) async {
+    final probe = await ble.ble
+        .sendActivation(const [0xFF, 0xFF], wait: const Duration(seconds: 2));
+    if (probe == 1) return _AppActivationResult.already;
+
+    final cands = <int>[];
+    final m = int.tryParse(manual, radix: 16);
+    if (m != null && manual.length == 4) cands.add(m);
+    for (var sh = 0; sh < 12; sh++) {
+      cands.add(uidToKey(_rot12(uid, sh)));
+    }
+
+    var saw02 = false;
+    var sawAny = false;
+    for (final k in cands) {
+      final r = await ble.ble.sendActivation([(k >> 8) & 0xFF, k & 0xFF],
+          wait: const Duration(milliseconds: 600));
+      if (r == 1) return _AppActivationResult.success;
+      if (r == 0) sawAny = true;
+      if (r == 2) {
+        saw02 = true;
+        sawAny = true;
+      }
+    }
+    if (saw02) return _AppActivationResult.notActive;
+    if (sawAny) return _AppActivationResult.badCode;
+    return _AppActivationResult.noResponse;
+  }
 
   @override
   void initState() {
@@ -208,8 +299,8 @@ class _RootPageState extends State<RootPage> {
     unawaited(_autoConnectOnStart());
     // Lite / Tsl控制：解锁后盯着设备识别码，换设备就退回验证页
     if (kLite || kControl) {
-      _vinGuard = Timer.periodic(
-          const Duration(milliseconds: 800), (_) => _guardVin());
+      _vinGuard =
+          Timer.periodic(const Duration(milliseconds: 800), (_) => _guardVin());
     }
     // 全局监听 0xA8 认证状态：254/255 = 模块要求密码（官方 handleBleKeyResponse）
     _authSub = ble.ble.authEvents.listen(_onAuthEvent);
@@ -219,6 +310,7 @@ class _RootPageState extends State<RootPage> {
   @override
   void dispose() {
     _vinGuard?.cancel();
+    _pwdGrace?.cancel();
     _authSub?.cancel();
     ble.ble.activateStatus.removeListener(_onActivateStatus);
     rootTab.removeListener(_onTabChange);
@@ -273,10 +365,18 @@ class _RootPageState extends State<RootPage> {
       return;
     }
     if (status == 0) return; // 密码错误：由蓝牙页决定是否重试
-    // status == 254 / 255 → 模块要求密码；激活弹窗优先，互斥不叠加
+    // status == 254 / 255 → 模块要求密码。
+    // 给模块主动上报的 0xAF=02 留 1.2s 优先窗口：未激活时先弹激活，
+    // 已激活/无激活上报时再走密码框，避免“未激活先跳密码”。
     if (AuthDialogGate.activationOpen) return;
     if (rootTab.value == 1) return; // 蓝牙页有自己的密码流程，避免双弹窗
-    _maybePromptPassword();
+    if (_pwdGrace?.isActive == true) return;
+    _pwdGrace = Timer(const Duration(milliseconds: 2000), () {
+      _pwdGrace = null;
+      if (!mounted) return;
+      if (AuthDialogGate.activationOpen) return;
+      _maybePromptPassword();
+    });
   }
 
   Future<void> _maybePromptPassword() async {
@@ -313,7 +413,8 @@ class _RootPageState extends State<RootPage> {
             controller: controller,
             keyboardType: TextInputType.text,
             maxLength: 4,
-            decoration: const InputDecoration(hintText: '4 位模块密码（模块重置后默认 1234）'),
+            decoration:
+                const InputDecoration(hintText: '4 位模块密码（模块重置后默认 1234）'),
           ),
           actions: [
             TextButton(

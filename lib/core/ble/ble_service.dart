@@ -562,13 +562,11 @@ class BleService {
     final list = await loadCachedDevices();
     list.removeWhere((d) => d.address.toLowerCase() == address.toLowerCase());
     list.insert(
-        0,
-        CachedDevice(address, name,
-            DateTime.now().millisecondsSinceEpoch));
+        0, CachedDevice(address, name, DateTime.now().millisecondsSinceEpoch));
     if (list.length > _maxCached) list.removeRange(_maxCached, list.length);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefCache,
-        jsonEncode([for (final d in list) d.toJson()]));
+    await prefs.setString(
+        _prefCache, jsonEncode([for (final d in list) d.toJson()]));
     // 同步旧字段，保持「最近设备」语义
     await prefs.setString('last_device_mac', address);
     await prefs.setString('last_device_name', name);
@@ -578,8 +576,8 @@ class BleService {
     final list = await loadCachedDevices();
     list.removeWhere((d) => d.address.toLowerCase() == address.toLowerCase());
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefCache,
-        jsonEncode([for (final d in list) d.toJson()]));
+    await prefs.setString(
+        _prefCache, jsonEncode([for (final d in list) d.toJson()]));
     if (prefs.getString('last_device_mac')?.toLowerCase() ==
         address.toLowerCase()) {
       await prefs.remove('last_device_mac');

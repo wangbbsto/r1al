@@ -419,8 +419,8 @@ class _BleHostPageState extends State<BleHostPage> {
         padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
         child: Text(text,
             style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
                 color: R1Theme.main)),
       );
 
@@ -429,7 +429,7 @@ class _BleHostPageState extends State<BleHostPage> {
         child: Center(
           child: Text(text,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13.5, color: R1Theme.sub)),
+              style: TextStyle(fontSize: 12, color: R1Theme.sub)),
         ),
       );
 
@@ -467,13 +467,13 @@ class _BleHostPageState extends State<BleHostPage> {
                     children: [
                       Text(title,
                           style: TextStyle(
-                              fontSize: 17.5,
+                              fontSize: 15.5,
                               height: 1.25,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w700,
                               color: R1Theme.main)),
                       const SizedBox(height: 5),
                       Text('搜索 ${_found.length} 个 / 已配对 ${_devices.length} 个',
-                          style: TextStyle(fontSize: 12.5, color: R1Theme.sub)),
+                          style: TextStyle(fontSize: 11, color: R1Theme.sub)),
                     ],
                   ),
                 ),
@@ -487,7 +487,7 @@ class _BleHostPageState extends State<BleHostPage> {
                   ),
                   child: Text(chip,
                       style: const TextStyle(
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: Color(0xFF0891B2))),
                 ),
@@ -550,7 +550,7 @@ class _BleHostPageState extends State<BleHostPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                        fontSize: 14.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w700,
                         color: R1Theme.main)),
                 const SizedBox(height: 3),
@@ -558,7 +558,7 @@ class _BleHostPageState extends State<BleHostPage> {
                     '${d.mac} · ${d.rssiText}${bonded ? ' · 电量 ${d.battText}' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: R1Theme.sub)),
+                    style: TextStyle(fontSize: 11, color: R1Theme.sub)),
               ],
             ),
           ),
@@ -583,7 +583,7 @@ class _BleHostPageState extends State<BleHostPage> {
                   minimumSize: const Size(62, 34),
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   textStyle: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w700),
+                      fontSize: 12, fontWeight: FontWeight.w700),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(9)),
                 ),

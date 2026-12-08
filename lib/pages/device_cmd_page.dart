@@ -88,22 +88,63 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     }
     AuthDialogGate.activationOpen = true;
     final input = await showActivationDialog(context, uidHex: _hexOf(uid));
-    AuthDialogGate.activationOpen = false;
-    if (input == null || !mounted) return;
+    if (input == null || !mounted) {
+      AuthDialogGate.activationOpen = false;
+      return;
+    }
 
-    final r = await _activateFlow(uid, input);
+    // 整个激活流程都保持互斥：0xAF=02 会触发 App 全局「是否激活」提示，
+    // 不能让它叠在参数页正在执行的激活流程上。
+    var progressOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.4)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text('正在自检并按 12 种位移尝试激活…',
+                    style: TextStyle(fontSize: 14, color: R1Theme.main)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ));
+    _ActResult r;
+    try {
+      r = await _activateFlow(uid, input);
+    } catch (_) {
+      r = _ActResult.noResponse;
+    } finally {
+      if (progressOpen && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        progressOpen = false;
+      }
+      AuthDialogGate.activationOpen = false;
+    }
     if (!mounted) return;
     if (r == _ActResult.success) {
-      // App 发起的激活成功 → 模块密码回到默认 1234，自动缓存供下次连接
+      // 激活成功后模块密码回到默认 1234：先发 0xA8 验证，再缓存供下次连接
+      try {
+        await ble.ble.bleKey('1234');
+      } catch (_) {}
       await BleService.savePassword('1234');
       unawaited(ble.ble.rememberCurrentDevice());
+      unawaited(ble.ble.queryInfo());
     }
     _showActResult(r);
   }
 
-  static String _hexOf(List<int> b) => b
-      .map((x) => x.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join(' ');
+  static String _hexOf(List<int> b) =>
+      b.map((x) => x.toRadixString(16).padLeft(2, '0').toUpperCase()).join(' ');
 
   /// 发送一帧 0xAF 并等待回包；null = 超时
   Future<int?> _sendAct(List<int> payload, Duration wait) async {
@@ -127,13 +168,13 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
   /// UID 前 12 字节循环左移
   static Uint8List _rot12(List<int> uid, int shift) {
     final b = uid.take(12).toList();
-    return Uint8List.fromList(
-        List.generate(12, (i) => b[(i + shift) % 12]));
+    return Uint8List.fromList(List.generate(12, (i) => b[(i + shift) % 12]));
   }
 
   Future<_ActResult> _activateFlow(List<int> uid, String manual) async {
     // ---- E2 自检 ----
-    final probe = await _sendAct([0xFF, 0xFF], const Duration(milliseconds: 2000));
+    final probe =
+        await _sendAct([0xFF, 0xFF], const Duration(milliseconds: 2000));
     if (probe == 1) return _ActResult.lenient;
 
     // ---- E3 候选链 ----
@@ -168,11 +209,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
   /// E6 结果四件套弹窗
   void _showActResult(_ActResult r) {
     final (title, body, ok) = switch (r) {
-      _ActResult.success => (
-          '激活成功',
-          '模块已激活，全部功能可用。',
-          true
-        ),
+      _ActResult.success => ('激活成功', '模块已激活，全部功能可用。', true),
       _ActResult.lenient => (
           '模块为恒放行母版',
           '自检返回 01：该模块不校验激活码，任意码均通过。\n'
@@ -191,11 +228,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
               '重新连接模块后重试。',
           false
         ),
-      _ActResult.noResponse => (
-          '模块无响应',
-          '全部帧均无回包。请确认已连接，且未停留在调试通道。',
-          false
-        ),
+      _ActResult.noResponse => ('模块无响应', '全部帧均无回包。请确认已连接，且未停留在调试通道。', false),
     };
     showDialog<void>(
       context: context,
@@ -211,8 +244,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
         content: Text(body),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('知道了')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
         ],
       ),
     );
@@ -227,8 +259,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       return;
     }
     _toast('正在读取，约 3 秒…');
-    final ch = await _txRx(Op.uidChannel, const [0x00],
-        Op.uidChannel, const Duration(seconds: 3));
+    final ch = await _txRx(
+        Op.uidChannel, const [0x00], Op.uidChannel, const Duration(seconds: 3));
     final chUid = (ch != null && ch.length >= 15) ? ch.sublist(1, 15) : null;
     final useUid = chUid ?? uid0;
 
@@ -268,16 +300,15 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('知道了')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
         ],
       ),
     );
   }
 
   /// 发一帧并等待指定 opcode 回包
-  Future<Uint8List?> _txRx(int type, List<int> payload, int expectType,
-      Duration wait) async {
+  Future<Uint8List?> _txRx(
+      int type, List<int> payload, int expectType, Duration wait) async {
     final c = Completer<Uint8List>();
     final sub = ble.ble.rxFrames.listen((f) {
       if (f.type == expectType && !c.isCompleted) c.complete(f.data);
@@ -293,7 +324,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
   }
 
   /// 二次确认弹窗
-  Future<bool> _confirm(String title, String body, String action, Color tone) async {
+  Future<bool> _confirm(
+      String title, String body, String action, Color tone) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -431,7 +463,9 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     _toast('域名已保存（离线模式不联网）');
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -443,39 +477,67 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
               const [Color(0xFF22D3EE), Color(0xFF0EA5E9)], _doAuth),
           _Item('reset', '反激活模块', '解除激活并恢复出厂', Icons.restart_alt,
               const [Color(0xFFA855F7), Color(0xFF6366F1)], _doDeactivate),
-          _Item('restore', '恢复默认参数', '仅清参数，不解除激活', Icons.settings_backup_restore,
-              const [Color(0xFFF59E0B), Color(0xFFF43F5E)], _doRestoreDefault),
+          _Item(
+              'restore',
+              '恢复默认参数',
+              '仅清参数，不解除激活',
+              Icons.settings_backup_restore,
+              const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
+              _doRestoreDefault),
         ],
       ),
       (
         '模块管理',
         [
-          _Item('deviceSelect', '设备查询', '输入设备ID或车辆VIN查询',
-              Icons.search, const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
+          _Item(
+              'deviceSelect',
+              '设备查询',
+              '输入设备ID或车辆VIN查询',
+              Icons.search,
+              const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
               () => _offlineOnly('设备查询')),
-          _Item('goDefault', '入库解绑', '输入设备ID或车辆VIN解绑',
-              Icons.link_off, const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
+          _Item(
+              'goDefault',
+              '入库解绑',
+              '输入设备ID或车辆VIN解绑',
+              Icons.link_off,
+              const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
               () => _offlineOnly('入库解绑')),
-          _Item('getBetaTestCode', '生成内测码', '输入设备ID生成内测码',
-              Icons.vpn_key_outlined, const [Color(0xFFA855F7), Color(0xFF6366F1)],
+          _Item(
+              'getBetaTestCode',
+              '生成内测码',
+              '输入设备ID生成内测码',
+              Icons.vpn_key_outlined,
+              const [Color(0xFFA855F7), Color(0xFF6366F1)],
               () => _offlineOnly('生成内测码')),
-          _Item('getExperimentCode', '生成实验码', '输入设备ID生成实验码',
-              Icons.science_outlined, const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
+          _Item(
+              'getExperimentCode',
+              '生成实验码',
+              '输入设备ID生成实验码',
+              Icons.science_outlined,
+              const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
               () => _offlineOnly('生成实验码')),
         ],
       ),
       (
         '高级设置',
         [
-          _Item('goBlacklist', '设备拉黑', '输入设备ID或车辆VIN拉黑（暂不开发）',
-              Icons.block, const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
+          _Item(
+              'goBlacklist',
+              '设备拉黑',
+              '输入设备ID或车辆VIN拉黑（暂不开发）',
+              Icons.block,
+              const [Color(0xFF22D3EE), Color(0xFF0EA5E9)],
               () => _toast('设备拉黑 暂不开发')),
-          _Item('goBlacklistExit', '设备移黑', '输入设备ID或车辆VIN移黑',
-              Icons.person_off_outlined, const [Color(0xFFA855F7), Color(0xFF6366F1)],
+          _Item(
+              'goBlacklistExit',
+              '设备移黑',
+              '输入设备ID或车辆VIN移黑',
+              Icons.person_off_outlined,
+              const [Color(0xFFA855F7), Color(0xFF6366F1)],
               () => _offlineOnly('设备移黑')),
-          _Item('hostset', '服务器设置', '配置服务器域名',
-              Icons.dns_outlined, const [Color(0xFFF59E0B), Color(0xFFF43F5E)],
-              _setHost),
+          _Item('hostset', '服务器设置', '配置服务器域名', Icons.dns_outlined,
+              const [Color(0xFFF59E0B), Color(0xFFF43F5E)], _setHost),
         ],
       ),
     ];
@@ -492,47 +554,47 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       body: SafeArea(
         child: Column(
           children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text('设备管理指令',
-                      style: TextStyle(fontSize: 13, color: R1Theme.sub)),
-                ),
-                _StatusChip(connected: _connected),
-              ],
-            ),
-          ),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-              children: [
-                for (final (name, items) in groups) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(top: 14, bottom: 8),
-                    child: Text(name,
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: R1Theme.sub)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('设备管理指令',
+                        style: TextStyle(fontSize: 13, color: R1Theme.sub)),
                   ),
-                  Card(
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      children: [
-                        for (var i = 0; i < items.length; i++) ...[
-                          if (i > 0) Divider(height: 1, indent: 62),
-                          _tile(items[i]),
-                        ],
-                      ],
-                    ),
-                  ),
+                  _StatusChip(connected: _connected),
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                children: [
+                  for (final (name, items) in groups) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14, bottom: 8),
+                      child: Text(name,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: R1Theme.sub)),
+                    ),
+                    Card(
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < items.length; i++) ...[
+                            if (i > 0) Divider(height: 1, indent: 62),
+                            _tile(items[i]),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
