@@ -30,10 +30,12 @@ class DeviceCmdPage extends StatefulWidget {
 
 class _DeviceCmdPageState extends State<DeviceCmdPage> {
   StreamSubscription? _rxSub;
+  StreamSubscription<int>? _activationSub;
   bool _connected = false;
 
-  /// 激活流程中等待 0xAF 回包（data[0]：01 成功 / 00 校验失败 / 02 未激活）
-  Completer<int>? _actWait;
+  /// 本页已发出激活码，等待 0xAF 推送（01 成功 / 00 校验失败 / 02 未激活）
+  bool _activating = false;
+  Timer? _actWatchdog;
 
   @override
   void initState() {
@@ -41,22 +43,32 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     _connected = ble.ble.isConnected;
     ble.ble.connected.addListener(_onConn);
     _rxSub = ble.ble.rxFrames.listen((f) {
-      if (f.type == Op.activate && f.data.isNotEmpty) {
-        final w = _actWait;
-        if (w != null && !w.isCompleted) {
-          w.complete(f.data[0]);
-        }
-        // 非本页发起的 0xAF（如连上时的自动激活自检）不再弹 toast
-      }
       if (f.type == Op.deactivate) _toast('模块已确认反激活');
     });
+    _activationSub = ble.ble.activationEvents.listen(_onActivation);
   }
 
   @override
   void dispose() {
+    _actWatchdog?.cancel();
+    if (AuthDialogGate.activationOwner == 'page') {
+      AuthDialogGate.activationOwner = '';
+      AuthDialogGate.activationOpen = false;
+    }
+    _activationSub?.cancel();
     _rxSub?.cancel();
     ble.ble.connected.removeListener(_onConn);
     super.dispose();
+  }
+
+  void _onActivation(int st) {
+    if (!_activating || !mounted) return;
+    _finishActivation(switch (st) {
+      1 => _ActResult.success,
+      0 => _ActResult.badCode,
+      2 => _ActResult.notActive,
+      _ => _ActResult.noResponse,
+    });
   }
 
   void _onConn() {
@@ -75,10 +87,8 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     return false;
   }
 
-  /// 激活模块（E2/E3/E6）
-  /// 1) 自检帧 FF FF：01 = 恒放行母版，00 = 真校验，02 = 未激活
-  /// 2) 候选链：UID 12 位移各算一码，每帧 600ms，≤25 帧，命中即停
-  /// 3) 结果四件套弹窗
+  /// 激活模块：对齐小程序 —— 认证完成后，只发一帧 uidToKey(UID)，
+  /// 发完即走，结果由模块 0xAF 推送驱动。
   Future<void> _doAuth() async {
     if (!_requireBle()) return;
     final uid = ble.uid;
@@ -86,59 +96,48 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       _toast('未取得有效 UID，先连接查询');
       return;
     }
+    // 对齐小程序：配置页只在认证完成后才能激活，否则 0xAF 会被模块拒绝。
+    if (!ble.ble.authenticated.value) {
+      _toast('请先完成蓝牙密码验证再激活');
+      return;
+    }
     AuthDialogGate.activationOpen = true;
-    final input = await showActivationDialog(context, uidHex: _hexOf(uid));
-    if (input == null || !mounted) {
+    final go = await showActivationDialog(context, uidHex: _hexOf(uid));
+    if (!mounted) {
       AuthDialogGate.activationOpen = false;
       return;
     }
-
-    // 整个激活流程都保持互斥：0xAF=02 会触发 App 全局「是否激活」提示，
-    // 不能让它叠在参数页正在执行的激活流程上。
-    var progressOpen = true;
-    unawaited(showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2.4)),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text('正在自检并按 12 种位移尝试激活…',
-                    style: TextStyle(fontSize: 14, color: R1Theme.main)),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ));
-    _ActResult r;
-    try {
-      r = await _activateFlow(uid, input);
-    } catch (_) {
-      r = _ActResult.noResponse;
-    } finally {
-      if (progressOpen && mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        progressOpen = false;
-      }
+    if (go == null) {
       AuthDialogGate.activationOpen = false;
+      return;
+    }
+    AuthDialogGate.activationOpen = false;
+
+    final key = uidToKey(uid);
+    _activating = true;
+    AuthDialogGate.activationOwner = 'page';
+    _actWatchdog?.cancel();
+    _actWatchdog = Timer(const Duration(seconds: 6), () {
+      if (_activating) _finishActivation(_ActResult.noResponse);
+    });
+    try {
+      await ble.ble.sendActivationRaw([(key >> 8) & 0xFF, key & 0xFF]);
+    } catch (_) {
+      _finishActivation(_ActResult.noResponse);
+    }
+  }
+
+  void _finishActivation(_ActResult r) {
+    _activating = false;
+    _actWatchdog?.cancel();
+    _actWatchdog = null;
+    if (AuthDialogGate.activationOwner == 'page') {
+      AuthDialogGate.activationOwner = '';
     }
     if (!mounted) return;
     if (r == _ActResult.success) {
-      // 激活成功后模块密码回到默认 1234：先发 0xA8 验证，再缓存供下次连接
-      try {
-        await ble.ble.bleKey('1234');
-      } catch (_) {}
-      await BleService.savePassword('1234');
-      unawaited(ble.ble.rememberCurrentDevice());
-      unawaited(ble.ble.queryInfo());
+      // 保留行为：激活成功后模块密码回到默认 1234，发一次并缓存。
+      unawaited(_afterActivation());
     }
     _showActResult(r);
   }
@@ -146,64 +145,13 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
   static String _hexOf(List<int> b) =>
       b.map((x) => x.toRadixString(16).padLeft(2, '0').toUpperCase()).join(' ');
 
-  /// 发送一帧 0xAF 并等待回包；null = 超时
-  Future<int?> _sendAct(List<int> payload, Duration wait) async {
-    final c = Completer<int>();
-    _actWait = c;
+  Future<void> _afterActivation() async {
     try {
-      await ble.ble.send(Op.activate, payload);
-    } catch (_) {
-      _actWait = null;
-      return null;
-    }
-    try {
-      return await c.future.timeout(wait);
-    } on TimeoutException {
-      return null;
-    } finally {
-      if (identical(_actWait, c)) _actWait = null;
-    }
-  }
-
-  /// UID 前 12 字节循环左移
-  static Uint8List _rot12(List<int> uid, int shift) {
-    final b = uid.take(12).toList();
-    return Uint8List.fromList(List.generate(12, (i) => b[(i + shift) % 12]));
-  }
-
-  Future<_ActResult> _activateFlow(List<int> uid, String manual) async {
-    // ---- E2 自检 ----
-    final probe =
-        await _sendAct([0xFF, 0xFF], const Duration(milliseconds: 2000));
-    if (probe == 1) return _ActResult.lenient;
-
-    // ---- E3 候选链 ----
-    final cands = <int>[];
-    for (var sh = 0; sh < 12; sh++) {
-      cands.add(uidToKey(_rot12(uid, sh)));
-    }
-    final m = manual.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
-    if (m.length == 4) {
-      final v = int.tryParse(m, radix: 16);
-      if (v != null) cands.add(v);
-    }
-    if (cands.length > 25) cands.removeRange(25, cands.length);
-
-    var saw02 = false;
-    var sawAny = false;
-    for (final k in cands) {
-      final r = await _sendAct(
-          [(k >> 8) & 0xFF, k & 0xFF], const Duration(milliseconds: 600));
-      if (r == 1) return _ActResult.success;
-      if (r == 0) sawAny = true;
-      if (r == 2) {
-        saw02 = true;
-        sawAny = true;
-      }
-    }
-    if (saw02) return _ActResult.notActive;
-    if (sawAny) return _ActResult.badCode;
-    return _ActResult.noResponse;
+      await ble.ble.bleKey('1234');
+    } catch (_) {}
+    await BleService.savePassword('1234');
+    unawaited(ble.ble.rememberCurrentDevice());
+    unawaited(ble.ble.queryInfo());
   }
 
   /// E6 结果四件套弹窗
@@ -218,7 +166,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
         ),
       _ActResult.badCode => (
           '激活失败：校验不符',
-          '12 个候选码全部被拒绝（返回 00）。\n'
+          '模块拒绝了 UID 计算的授权码（返回 00）。\n'
               '请确认 UID 是否正确，或改用「读取真实 UID」后重试。',
           false
         ),

@@ -7,4 +7,7 @@ class AuthDialogGate {
 
   static bool passwordOpen = false;
   static bool activationOpen = false;
+
+  /// 谁在等 0xAF 结果：'' 无 / 'app' 全局 / 'page' 参数配置页
+  static String activationOwner = '';
 }

@@ -177,15 +177,17 @@ class _BlePageState extends State<BlePage> {
     if (ble.ble.authenticated.value) return;
     if (status == 1 || _prompting || !mounted) return;
     if (AuthDialogGate.activationOpen) return; // 激活弹窗优先，密码框不叠加
-    if (status == 0) {
-      await BleService.clearPassword();
-    } else if (status == 254 || status == 255) {
-      // 有存密码 → 自动验证；没有 → 直接弹框重输（不再静默试默认 1234）
-      if (await BleService.hasSavedPassword()) {
-        unawaited(_autoVerify());
-        return;
-      }
+    if (status == 254) {
+      // 254 = 模块明确要求人工输入，立即弹框（对齐小程序）
+      _pwdGrace?.cancel();
+      _pwdGrace = null;
+      _prompting = true;
+      await _promptPassword();
+      return;
     }
+    if (status == 0) await BleService.clearPassword();
+    // 255 由 BleService 静默发缓存/默认 1234；0 由它再补试一次。
+    // 这里只留 2s 兜底，认证成功就不弹（_promptPassword 会短路）。
     if (_pwdGrace?.isActive == true) return;
     _prompting = true;
     _pwdGrace = Timer(const Duration(milliseconds: 2000), () {
@@ -195,43 +197,15 @@ class _BlePageState extends State<BlePage> {
     });
   }
 
-  /// 自动验证节流闸：连续「254/255 → 自动重连 → 再 254/255」时，
-  /// 15s 内只自动重连一次；自动路径失败保持静默（连接仍挂着，等模块
-  /// 后续 0xA0/0xA8 帧自然完成认证），仅用户手动连接或密码错误才弹框。
-  DateTime? _lastAutoVerifyAt;
-  Timer? _pwdGrace; // 254/255 后给 0xAF=02 留优先窗口
-
-  Future<void> _autoVerify() async {
-    final now = DateTime.now();
-    if (_lastAutoVerifyAt != null &&
-        now.difference(_lastAutoVerifyAt!) < const Duration(seconds: 15)) {
-      // 节流：自动路径不打扰（不弹框、不重连），等待下一次自然认证事件
-      return;
-    }
-    _lastAutoVerifyAt = now;
-    final code = await BleService.loadPassword();
-    if (code.isEmpty || !mounted) return;
-    _toast('正在自动验证密码…');
-    final r = await ble.ble.verifyPassword(code);
-    if (!mounted) return;
-    if (r == 0) {
-      // 密码错误：存的不对，清掉并弹框让用户重输（唯一必须打扰的场景）
-      _prompting = true;
-      _promptPassword();
-    } else if (r == 1) {
-      // 自动验证成功：无需动作
-    } else if (ble.ble.userHandsOn || r == 255) {
-      // 手动连接，或模块明确回「需要密码」（如恢复出厂后旧密码失效）：
-      // 必须让用户重输，不能静默停在「验证中」
-      _prompting = true;
-      _promptPassword();
-    }
-    // 自动路径（非手动接管）的 null/-2/255：静默，保持「验证中」，
-    // 由模块 0xA0/0xA8 帧自然完成认证或 15s 后由下一事件重试
-  }
+  Timer? _pwdGrace; // 255/0 后给默认密码认证留窗口
 
   Future<void> _promptPassword() async {
     if (AuthDialogGate.activationOpen) {
+      _prompting = false;
+      return;
+    }
+    if (ble.ble.authenticated.value) {
+      // 0xA8=255 后 BleService 已静默试过默认 1234 并认证成功，不再弹密码。
       _prompting = false;
       return;
     }

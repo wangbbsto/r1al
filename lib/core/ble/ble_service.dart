@@ -158,6 +158,12 @@ class BleService {
   /// 最近一次 0xA8 响应的状态（verifyPassword 重连后等待认证结果用）
   int? _lastBleKeyStatus;
 
+  /// 本次连接是否已经发过 0xA8；255 时避免和握手重复发送
+  bool _authKeySentThisConnection = false;
+
+  /// 本次连接是否已静默试过默认 1234（对齐小程序 release 行为）
+  bool _defaultKeyTried = false;
+
   /// 0xAF 激活指令的回包等待（null = 无人等）
   Completer<int>? _actWait;
 
@@ -165,6 +171,12 @@ class BleService {
   /// 模块会主动上报 0xAF=02 告知未激活（官方小程序据此弹窗），
   /// 因此不能只在有人等待回包时才处理。
   final ValueNotifier<int?> activateStatus = ValueNotifier<int?>(null);
+
+  /// 每次收到 0xAF 都发一个事件；ValueNotifier 对重复同值不通知，
+  /// 激活结果必须用流，否则连续 02 无法驱动 UI。
+  final StreamController<int> _activationEvents =
+      StreamController<int>.broadcast();
+  Stream<int> get activationEvents => _activationEvents.stream;
 
   /// verifyPassword 互斥锁：认证重连期间拒绝再次进入，
   /// 防「254/255 → 自动验证 → 断开重连 → 再 254/255」并发/递归死循环（iOS 实测）。
@@ -375,6 +387,7 @@ class BleService {
         // 0xAF 激活回包：01 成功 / 00 校验失败 / 02 未激活
         final st = f.data[0];
         activateStatus.value = st;
+        _activationEvents.add(st);
         final w = _actWait;
         if (w != null && !w.isCompleted) w.complete(st);
       }
@@ -386,8 +399,16 @@ class BleService {
         if (!authenticated.value && status == 1) {
           _setAuthenticated('168');
         } else if (status == 0) {
-          // 密码错误：清掉本机缓存，交给 UI 让用户重输
+          // 密码错误：清掉本机缓存；若还没试过默认码，对齐小程序再试一次 1234。
           unawaited(clearPassword());
+          if (!authenticated.value && !_defaultKeyTried) {
+            unawaited(_tryDefaultAfterFailure());
+          }
+        }
+        if (status == 255 && !authenticated.value) {
+          // 对齐小程序：255 = 模块要求密码。有缓存密码先发缓存；
+          // 没有缓存先静默试默认 1234，成功即完成认证，失败再交给 UI 弹框。
+          unawaited(_answerPasswordRequest());
         }
         _authEvents.add(status);
         // 记录最近一次 0xA8 响应，供 verifyPassword 重连后取用
@@ -449,22 +470,53 @@ class BleService {
     }
   }
 
-  /// 连接后握手：立即发 0xA0 查询，250ms 后若本地存有密码则发 0xA8 校验。
   /// 最近一次连接的设备（密码验证失败后自动重连用）
   BleDeviceInfo? _lastInfo;
 
+  /// 缓存密码被模块拒绝后，再试一次默认 1234（对齐 handleBleKeyFailed）。
+  Future<void> _tryDefaultAfterFailure() async {
+    if (_defaultKeyTried) return;
+    _defaultKeyTried = true;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    if (connected.value && !authenticated.value) {
+      _authKeySentThisConnection = true;
+      await bleKey('1234');
+    }
+  }
+
+  /// 0xA8=255：有缓存发缓存，没有缓存静默试默认 1234（一次/连接）。
+  Future<void> _answerPasswordRequest() async {
+    if (_authKeySentThisConnection || _defaultKeyTried) return;
+    final saved = await loadPassword();
+    if (!connected.value || authenticated.value) return;
+    if (saved.isNotEmpty) {
+      _authKeySentThisConnection = true;
+      await bleKey(saved);
+      return;
+    }
+    _defaultKeyTried = true;
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (connected.value && !authenticated.value) {
+      _authKeySentThisConnection = true;
+      await bleKey('1234');
+    }
+  }
+
   /// 连接后主动握手（对齐小程序）：只发 1 帧 0xA0；
-  /// 本地存有密码才在 200ms 后追加 0xA8，没有密码不再静默发默认 1234。
+  /// 本地存有密码才在 200ms 后追加 0xA8；没有缓存时等模块 255 再静默试默认 1234。
   /// 2×0xA0 的补发由 [_onNotify] 的 120ms readinessProbe 完成。
   Future<void> _sendHandshake() async {
     handshakeOk = false;
     try {
       await queryInfo();
       final key = await loadPassword();
-      if (key.isNotEmpty) {
+      if (key.isNotEmpty && !_authKeySentThisConnection) {
         // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 发 0xA8 落在窗口内。
         await Future.delayed(const Duration(milliseconds: 200));
-        if (connected.value) await bleKey(key);
+        if (connected.value) {
+          _authKeySentThisConnection = true;
+          await bleKey(key);
+        }
       }
       handshakeOk = true;
     } catch (_) {
@@ -888,6 +940,10 @@ class BleService {
   /// BLE 密码校验（4×charCode）
   Future<void> bleKey(String code) => send(Op.bleKey, code.codeUnits.toList());
 
+  /// 只发 0xAF，不等回包；结果由 [activationEvents] 推送。
+  Future<void> sendActivationRaw(List<int> payload) =>
+      send(Op.activate, payload);
+
   /// 重启 / 恢复默认（UID 14B）
   Future<void> reboot(Uint8List uid) => send(Op.reboot, uid);
   Future<void> restoreDefault(Uint8List uid) => send(Op.restoreDefault, uid);
@@ -1013,6 +1069,8 @@ class BleService {
     _authProbeSent = false;
     _a0ConfigCount = 0;
     _lastBleKeyStatus = null;
+    _authKeySentThisConnection = false;
+    _defaultKeyTried = false;
     authTimedOut.value = false;
     uid = null;
     deviceInfoFrame = null;

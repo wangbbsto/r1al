@@ -6,8 +6,8 @@ import 'package:flutter/services.dart';
 import '../../core/theme.dart';
 import '../../core/ui.dart';
 
-/// 激活设备弹窗（V1 信息卡）：标题 + 状态标签、UID 分区、框外标签输入。
-/// 说明文字全部移出弹窗，输入框内不放任何提示/占位文字。
+/// 激活设备弹窗（V1 信息卡）：标题 + 状态标签、UID 分区。
+/// 对齐小程序：不再手填激活码，统一用 UID 计算。
 Future<String?> showActivationDialog(
   BuildContext context, {
   required String uidHex,
@@ -29,20 +29,13 @@ class _ActivationDialog extends StatefulWidget {
 }
 
 class _ActivationDialogState extends State<_ActivationDialog> {
-  final TextEditingController _ctrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
   /// UID 每 4 个字符分组，前 4 组一行，其余换行，避免一行过长被截断。
   String get _uidPretty {
     final clean = widget.uidHex.replaceAll(' ', '').toUpperCase();
     final groups = <String>[];
     for (var i = 0; i < clean.length; i += 4) {
-      groups.add(clean.substring(i, i + 4 > clean.length ? clean.length : i + 4));
+      groups
+          .add(clean.substring(i, i + 4 > clean.length ? clean.length : i + 4));
     }
     if (groups.length <= 4) return groups.join(' ');
     return '${groups.take(4).join(' ')}\n${groups.skip(4).join(' ')}';
@@ -54,7 +47,7 @@ class _ActivationDialogState extends State<_ActivationDialog> {
   }
 
   void _submit() {
-    Navigator.pop(context, _ctrl.text.trim().toUpperCase());
+    Navigator.pop(context, '');
   }
 
   @override
@@ -90,8 +83,8 @@ class _ActivationDialogState extends State<_ActivationDialog> {
                       ),
                     ),
                     Container(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: R1Theme.warn.withValues(alpha: 0.12),
                         border: Border.all(
@@ -162,79 +155,7 @@ class _ActivationDialogState extends State<_ActivationDialog> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Text(
-                      '已知激活码',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                        color: R1Theme.main,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '可选',
-                      style: TextStyle(fontSize: 11, color: R1Theme.sub),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Container(
-                  height: 48,
-                  padding: const EdgeInsets.only(left: 12, right: 12),
-                  decoration: BoxDecoration(
-                    color: dark ? R1Theme.cardSoft : Colors.white,
-                    border: Border.all(color: R1Theme.line, width: 1.4),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _ctrl,
-                          maxLength: 4,
-                          autofocus: false,
-                          textCapitalization: TextCapitalization.characters,
-                          keyboardType: TextInputType.text,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.allow(
-                                RegExp('[0-9a-fA-F]')),
-                            LengthLimitingTextInputFormatter(4),
-                            _UpperCaseFormatter(),
-                          ],
-                          onChanged: (_) => setState(() {}),
-                          onSubmitted: (_) => _submit(),
-                          style: TextStyle(
-                            fontSize: 15,
-                            color: R1Theme.main,
-                            letterSpacing: 0.6,
-                          ),
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            disabledBorder: InputBorder.none,
-                            filled: false,
-                            isDense: true,
-                            counterText: '',
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${_ctrl.text.length}/4',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: R1Theme.sub,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
                 Row(
                   children: [
                     Expanded(
@@ -279,14 +200,5 @@ class _ActivationDialogState extends State<_ActivationDialog> {
         ),
       ),
     );
-  }
-}
-
-/// 输入即转大写，避免小写 hex 与模块回包比较时不一致。
-class _UpperCaseFormatter extends TextInputFormatter {
-  @override
-  TextEditingValue formatEditUpdate(
-      TextEditingValue oldValue, TextEditingValue newValue) {
-    return newValue.copyWith(text: newValue.text.toUpperCase());
   }
 }
