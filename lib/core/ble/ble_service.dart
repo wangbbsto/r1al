@@ -277,7 +277,10 @@ class BleService {
   /// 连接指定设备（connect 自带 mtu 参数）
   Future<void> connect(BleDeviceInfo info) async {
     _lastInfo = info;
-    _handshakeRetried = false; // 每次连接都允许 3.5s 补发握手
+    _handshakeRetried = false; // 每次连接都允许 2s 后补发握手
+    _authKeySentThisConnection = false;
+    _defaultKeyTried = false;
+    _a0ConfigCount = 0;
     state.value = BleState.connecting;
     deviceName.value = info.name;
     deviceAddress.value = info.address;
@@ -450,7 +453,13 @@ class BleService {
           uid = Uint8List.fromList(f.data.sublist(4, 18));
           if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
         }
-        if (_a0ConfigCount >= 2) _setAuthenticated('160x2');
+        // 1.84 实测口径：TSL9 对正确密码静默接受，不回 0xA8 结果帧，
+        // 连接后第一帧有效 0xA0（≥18B）即代表设备信息验证通过。
+        // 2.2.7 改成 2×0xA0 后，模块只回 1 帧时会一直停留在未认证态，
+        // 0x53 可能被接受但 0x57 页写被静默丢弃。这里恢复 1 帧判定。
+        if (f.data.length >= 18 && !authenticated.value) {
+          _setAuthenticated('160x1');
+        }
       } else if (f.type == Op.gaugeSub) {
         // 0xB0 车辆状态：全局缓存一份，首页电量模块直接读（仪表盘页独立解析）
         if (f.data.length >= 4) {
@@ -502,23 +511,30 @@ class BleService {
     }
   }
 
-  /// 连接后主动握手（对齐小程序）：只发 1 帧 0xA0；
-  /// 本地存有密码才在 200ms 后追加 0xA8；没有缓存时等模块 255 再静默试默认 1234。
-  /// 2×0xA0 的补发由 [_onNotify] 的 120ms readinessProbe 完成。
+  /// 连接后主动握手（恢复 1.84 实测行为）：0xA0 查询 → 200ms → 0xA8 密码帧。
+  /// 有缓存密码用缓存；没有缓存发默认 1234。不再等模块 255 才发。
+  /// 2s 后若仍未认证，再补发一次（覆盖 iOS notify 延迟）。
   Future<void> _sendHandshake() async {
     handshakeOk = false;
     try {
       await queryInfo();
-      final key = await loadPassword();
-      if (key.isNotEmpty && !_authKeySentThisConnection) {
-        // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 发 0xA8 落在窗口内。
-        await Future.delayed(const Duration(milliseconds: 200));
-        if (connected.value) {
+      final stored = await loadPassword();
+      final key = stored.isEmpty ? '1234' : stored;
+      // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 发 0xA8 落在窗口内。
+      await Future.delayed(const Duration(milliseconds: 200));
+      if (connected.value && !_authKeySentThisConnection) {
+        _authKeySentThisConnection = true;
+        await bleKey(key);
+      }
+      handshakeOk = true;
+      if (!_handshakeRetried) {
+        _handshakeRetried = true;
+        await Future.delayed(const Duration(seconds: 2));
+        if (connected.value && !authenticated.value) {
           _authKeySentThisConnection = true;
           await bleKey(key);
         }
       }
-      handshakeOk = true;
     } catch (_) {
       // 握手失败不阻断连接，页面读取时会再次触发；标记供调试/认证判定参考
     }

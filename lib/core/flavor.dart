@@ -21,8 +21,8 @@ const String kAppName =
 /// 版本号（不带 v 前缀）：可用 `--dart-define=APP_VER=2.0.0` 覆盖
 const String kAppVer = String.fromEnvironment('APP_VER',
     defaultValue: kControl
-        ? '2.2.12'
-        : (kLite ? '2.2.12' : '2.2.12'));
+        ? '2.2.13'
+        : (kLite ? '2.2.13' : '2.2.13'));
 
 /// 带 v 前缀的展示用版本
 const String kAppVerText = 'v$kAppVer';
