@@ -45,7 +45,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   double _wheelTop = 240;
   double _wheelRight = 16;
 
-  final List<bool> _states = [true, false, true, false];
+  final List<bool> _states = [false, false, false, false];
 
   StreamSubscription? _rxSub;
   Timer? _writeTimer;
@@ -505,34 +505,6 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 3),
-                Text.rich(
-                  TextSpan(
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: R1Theme.sub,
-                      height: 1.2,
-                    ),
-                    children: [
-                      const TextSpan(text: '开 '),
-                      TextSpan(
-                        text: '${p.on}%',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: R1Theme.main,
-                        ),
-                      ),
-                      const TextSpan(text: ' · 关 '),
-                      TextSpan(
-                        text: '${p.off}%',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: R1Theme.main,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ],
             ),
           ),

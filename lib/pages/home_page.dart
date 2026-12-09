@@ -826,10 +826,10 @@ class _HomePageState extends State<HomePage> {
         if (kLite) return;
         Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => Scaffold(
-            backgroundColor: const Color(0xFFF2F2F7),
+            backgroundColor: R1Theme.bg,
             appBar: AppBar(
-              backgroundColor: const Color(0xFFF2F2F7),
-              foregroundColor: const Color(0xFF111114),
+              backgroundColor: R1Theme.bg,
+              foregroundColor: R1Theme.main,
               elevation: 0,
               title: const Text(''),
             ),

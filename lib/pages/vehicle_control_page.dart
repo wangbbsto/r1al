@@ -618,10 +618,12 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                       height: 402,
                       child: Container(
                         decoration: BoxDecoration(
-                          gradient: const LinearGradient(
+                          gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Color(0xFFF7FBFF), Color(0xFFD8E4F3)],
+                            colors: R1Theme.isDark
+                                ? const [Color(0xFF0B1B2E), Color(0xFF132A44)]
+                                : const [Color(0xFFF7FBFF), Color(0xFFD8E4F3)],
                           ),
                           borderRadius: const BorderRadius.only(
                             topLeft: Radius.circular(60),
@@ -644,10 +646,12 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                       height: 244,
                       child: Container(
                         decoration: BoxDecoration(
-                          gradient: const LinearGradient(
+                          gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Color(0xFFE2ECF8), Color(0xFFCFE0F2)],
+                            colors: R1Theme.isDark
+                                ? const [Color(0xFF0F2238), Color(0xFF1A3552)]
+                                : const [Color(0xFFE2ECF8), Color(0xFFCFE0F2)],
                           ),
                           borderRadius: BorderRadius.circular(46),
                           border: Border.all(
@@ -1131,8 +1135,10 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
               child: Container(
                 width: 232,
                 height: 232,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFEAF4FB),
+                decoration: BoxDecoration(
+                  color: R1Theme.isDark
+                      ? const Color(0xFF0A1828)
+                      : const Color(0xFFEAF4FB),
                   shape: BoxShape.circle,
                 ),
                 child: Stack(

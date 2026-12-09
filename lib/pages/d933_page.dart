@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
 import '../core/proto/d933.dart';
+import '../core/theme.dart';
 import '../core/ui.dart';
 import 'adv_volume_panel.dart';
 
@@ -22,6 +23,14 @@ import 'adv_volume_panel.dart';
 /// - 所有提醒统一走 R1Toast（屏幕正中、半透明磨砂）
 class D933Page extends StatefulWidget {
   const D933Page({super.key});
+
+  static const prefState = 'adv_state_v1';
+
+  /// 恢复出厂/反激活后清本地指令开关状态；不改自定义配置页。
+  static Future<void> clearSavedState() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(prefState);
+  }
 
   @override
   State<D933Page> createState() => _D933PageState();
@@ -296,8 +305,8 @@ class _D933PageState extends State<D933Page> {
                           decoration: BoxDecoration(
                             border: Border.all(
                                 color: icon == k
-                                    ? const Color(0xFF1B7BE0)
-                                    : Colors.black12),
+                                    ? _blue
+                                    : R1Theme.line),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Icon(_icons[k], size: 18),
@@ -381,7 +390,7 @@ class _D933PageState extends State<D933Page> {
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
           FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              style: FilledButton.styleFrom(backgroundColor: R1Theme.danger),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('删除')),
         ],
@@ -467,14 +476,15 @@ class _D933PageState extends State<D933Page> {
             child: Container(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: R1Theme.card,
                 borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: R1Theme.line2),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('选择配置页',
+                  Text('选择配置页',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                           fontSize: 15,
@@ -504,11 +514,11 @@ class _D933PageState extends State<D933Page> {
                               ),
                             ),
                             Text('${_pages[i].rows.length} 项',
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 11.5, color: _sub)),
                             const SizedBox(width: 8),
                             if (i == _pageIdx)
-                              const Icon(Icons.check_circle,
+                              Icon(Icons.check_circle,
                                   size: 17, color: _blue)
                             else
                               const SizedBox(width: 17),
@@ -520,13 +530,13 @@ class _D933PageState extends State<D933Page> {
                   InkWell(
                     onTap: () => Navigator.pop(ctx, -1),
                     borderRadius: BorderRadius.circular(10),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Icon(Icons.add, size: 16, color: _blue),
-                          SizedBox(width: 6),
+                          const SizedBox(width: 6),
                           Text('新增配置页',
                               style: TextStyle(fontSize: 13.5, color: _blue)),
                         ],
@@ -554,11 +564,11 @@ class _D933PageState extends State<D933Page> {
   }
 
   // ---------- 视觉 ----------
-  static const Color _bg = Color(0xFFF2F2F7);
-  static const Color _blue = Color(0xFF1B7BE0);
-  static const Color _sub = Color(0xFF8E8E93);
-  static const Color _ink = Color(0xFF111114);
-  static const Color _line = Color(0xFFE5E5EA);
+  static Color get _bg => R1Theme.bg;
+  static Color get _blue => R1Theme.pri;
+  static Color get _sub => R1Theme.sub;
+  static Color get _ink => R1Theme.main;
+  static Color get _line => R1Theme.line;
 
   static const _icons = <String, IconData>{
     'traffic': Icons.traffic,
@@ -574,8 +584,9 @@ class _D933PageState extends State<D933Page> {
         width: double.infinity,
         padding: const EdgeInsets.symmetric(vertical: 4),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: R1Theme.card,
           borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: R1Theme.line2),
         ),
         child: Column(children: children),
       );
@@ -605,7 +616,7 @@ class _D933PageState extends State<D933Page> {
                           r.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 16.5,
                               height: 1.2,
                               fontWeight: FontWeight.w600,
@@ -626,7 +637,7 @@ class _D933PageState extends State<D933Page> {
                   ),
                   const SizedBox(height: 3),
                   Text(r.desc,
-                      style: const TextStyle(fontSize: 12.5, color: _sub)),
+                      style: TextStyle(fontSize: 12.5, color: _sub)),
                 ],
               ),
             ),
@@ -644,8 +655,8 @@ class _D933PageState extends State<D933Page> {
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.delete_outline,
-                    size: 18, color: Colors.red),
+                icon: Icon(Icons.delete_outline,
+                    size: 18, color: R1Theme.danger),
                 onPressed: () => _removeRow(r),
               ),
             ] else
@@ -683,7 +694,7 @@ class _D933PageState extends State<D933Page> {
                           padding: const EdgeInsets.only(left: 2, bottom: 10),
                           child: Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Text('功能',
                                     style: TextStyle(
                                         fontSize: 25,
@@ -693,7 +704,7 @@ class _D933PageState extends State<D933Page> {
                               if (_editing)
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  icon: const Icon(
+                                  icon: Icon(
                                       Icons.drive_file_rename_outline,
                                       size: 19,
                                       color: _blue),
@@ -702,7 +713,7 @@ class _D933PageState extends State<D933Page> {
                               if (_editing)
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  icon: const Icon(Icons.add_circle_outline,
+                                  icon: Icon(Icons.add_circle_outline,
                                       size: 20, color: _blue),
                                   onPressed: _addRow,
                                 ),
@@ -713,7 +724,7 @@ class _D933PageState extends State<D933Page> {
                                   padding:
                                       const EdgeInsets.fromLTRB(11, 6, 8, 6),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFE8F1FD),
+                                    color: R1Theme.pri.withValues(alpha: .10),
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Row(
@@ -726,14 +737,14 @@ class _D933PageState extends State<D933Page> {
                                           _pageName,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                               fontSize: 11.8,
                                               fontWeight: FontWeight.w600,
                                               color: _blue),
                                         ),
                                       ),
                                       const SizedBox(width: 2),
-                                      const Icon(Icons.expand_more,
+                                      Icon(Icons.expand_more,
                                           size: 15, color: _blue),
                                     ],
                                   ),
@@ -748,7 +759,7 @@ class _D933PageState extends State<D933Page> {
                                   decoration: BoxDecoration(
                                     color: _editing
                                         ? _blue
-                                        : const Color(0xFFEFEFF4),
+                                        : R1Theme.cardSoft,
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Text(
@@ -770,7 +781,7 @@ class _D933PageState extends State<D933Page> {
                             child: Text(
                               _editing ? '空白配置页\n点右上角 + 新增功能' : '该配置页暂无功能',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                   fontSize: 13, color: _sub, height: 1.7),
                             ),
                           )
@@ -780,8 +791,8 @@ class _D933PageState extends State<D933Page> {
                               for (var i = 0; i < _rows.length; i++) ...[
                                 _row(_rows[i]),
                                 if (i != _rows.length - 1)
-                                  const Padding(
-                                    padding: EdgeInsets.only(left: 54),
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 54),
                                     child: Divider(
                                         height: 1, thickness: 1, color: _line),
                                   ),
@@ -832,7 +843,7 @@ class _D933PageState extends State<D933Page> {
         height: 38,
         padding: const EdgeInsets.all(2),
         decoration: BoxDecoration(
-          color: const Color(0xFFE6EAF1),
+          color: R1Theme.cardSoft,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
@@ -916,14 +927,15 @@ class _HoldRingState extends State<_HoldRing>
                                 CircularProgressIndicator(
                                   value: _c.value,
                                   strokeWidth: 3,
-                                  color: const Color(0xFF1B7BE0),
-                                  backgroundColor: Colors.white,
+                                  color: R1Theme.pri,
+                                  backgroundColor: R1Theme.card,
                                 ),
                                 Text(
                                   '${(widget.duration.inMilliseconds * _c.value / 1000).toStringAsFixed(1)}s',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       fontSize: 11,
-                                      fontWeight: FontWeight.w600),
+                                      fontWeight: FontWeight.w600,
+                                      color: R1Theme.main),
                                 ),
                               ],
                             ),

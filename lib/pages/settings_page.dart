@@ -7,6 +7,7 @@ import '../core/app_theme.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
 import 'backup_page.dart';
+import 'd933_page.dart';
 import 'device_cmd_page.dart';
 import 'tpms_page.dart';
 import 'gauge_menu_page.dart';
@@ -96,6 +97,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       // 官方 factoryReset：tx(164, getUid(deviceInfo))，必须带 14B UID
       await ble.ble.restoreDefault(uid);
+      // 模块已恢复默认，App 本地指令开关状态同步归零；自定义配置页不删。
+      await D933Page.clearSavedState();
       _toast('恢复默认指令已发送');
     } catch (e) {
       _toast('发送失败：$e');

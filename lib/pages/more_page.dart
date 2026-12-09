@@ -369,8 +369,10 @@ class _MorePageState extends State<MorePage> {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFFEAF2FE), Color(0xFFF0F9F6)],
+              gradient: LinearGradient(
+                colors: R1Theme.isDark
+                    ? const [Color(0xFF0B1220), Color(0xFF071A17)]
+                    : const [Color(0xFFEAF2FE), Color(0xFFF0F9F6)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
@@ -434,8 +436,8 @@ class _MorePageState extends State<MorePage> {
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                   decoration: BoxDecoration(
                     color: ble.ble.isConnected
-                        ? const Color(0xFFE8F8EF)
-                        : const Color(0xFFF3F4F6),
+                        ? R1Theme.green.withValues(alpha: .12)
+                        : R1Theme.cardSoft,
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Row(
@@ -2504,7 +2506,7 @@ class _OtaPageState extends State<OtaPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: R1Theme.card,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: color.withValues(alpha: .5)),
       ),
@@ -2521,7 +2523,7 @@ class _OtaPageState extends State<OtaPage> {
                   color: color, fontWeight: FontWeight.w700, fontSize: 13)),
           const Spacer(),
           Text('ID $id',
-              style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              style: TextStyle(color: R1Theme.sub, fontSize: 12)),
         ],
       ),
     );
@@ -2544,7 +2546,7 @@ class _OtaPageState extends State<OtaPage> {
                         TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                 const Spacer(),
                 Text('当前 $_fwVer$verNew',
-                    style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                    style: TextStyle(color: R1Theme.sub, fontSize: 12)),
               ],
             ),
             const SizedBox(height: 12),
@@ -2740,7 +2742,7 @@ class _OtaPageState extends State<OtaPage> {
             ),
             const SizedBox(height: 8),
             Text('BOOT 引导固件 · 当前 $_btVer$verNew',
-                style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                style: TextStyle(color: R1Theme.sub, fontSize: 12)),
             if (_deviceInBoot) ...[
               const SizedBox(height: 6),
               Container(
@@ -2985,12 +2987,12 @@ class _OtaPageState extends State<OtaPage> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF5F5F5),
+                  color: R1Theme.cardSoft,
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   _dumpLogs.join('\n'),
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  style: TextStyle(fontSize: 11, color: R1Theme.sub),
                 ),
               ),
             ],

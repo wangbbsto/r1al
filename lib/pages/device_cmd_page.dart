@@ -12,6 +12,7 @@ import '../core/proto/device_admin_api.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
 import '../core/ui.dart';
+import 'd933_page.dart';
 import 'widgets/activation_dialog.dart';
 
 /// 参数配置（官方 `pages/config` = 设备管理指令）
@@ -339,8 +340,10 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     )) {
       return;
     }
-    await _sendNoWait(Op.deactivate, uid, '反激活指令已发送，模块将重启',
+    final sent = await _sendNoWait(
+        Op.deactivate, uid, '反激活指令已发送，模块将重启',
         forgetPassword: true);
+    if (sent) await D933Page.clearSavedState();
   }
 
   /// 恢复默认参数（0xA4 带 14B UID）：与反激活分开、独立二次确认
@@ -360,7 +363,9 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     )) {
       return;
     }
-    await _sendNoWait(Op.restoreDefault, uid, '恢复默认指令已发送，模块将重启');
+    final sent = await _sendNoWait(
+        Op.restoreDefault, uid, '恢复默认指令已发送，模块将重启');
+    if (sent) await D933Page.clearSavedState();
   }
 
   /// 通用输入框（设备查询 / 解绑 / 拉黑理由）。
@@ -778,7 +783,9 @@ class _StatusChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: connected ? const Color(0xFFE8F8EF) : const Color(0xFFF3F4F6),
+        color: connected
+            ? R1Theme.green.withValues(alpha: .12)
+            : R1Theme.cardSoft,
         borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
