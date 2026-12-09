@@ -1,5 +1,6 @@
 /// 电池总览帧解析（0xD0，官方 batteryHub.parseOverview）
 library;
+
 ///
 /// 请求：0xD0 [0x02] → 模块回总览帧
 /// 帧格式（小端）：
@@ -51,8 +52,7 @@ class BatteryOverview {
 }
 
 class BatteryCodec {
-  static int _u16(Uint8List b, int o) =>
-      b[o] | (b[o + 1] << 8);
+  static int _u16(Uint8List b, int o) => b[o] | (b[o + 1] << 8);
 
   static int _u32(Uint8List b, int o) =>
       b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
@@ -123,8 +123,10 @@ class BatteryCodec {
     final temp =
         o.length >= 25 ? _f(0.5 * ((f21 >> 22) & 511) - 40, 1, '℃') : '--';
     final heating = o.length >= 25 && 2 == ((f21 >> 20) & 3);
-    final range = o.length >= 25 ? _f(1.61 * ((f21 >> 10) & 1023), 2, 'KM') : '--';
-    final odo = o.length >= 28 ? _f(((f25 >> 6) & 0x3FFFFFF) / 10, 1, 'KM') : '--';
+    final range =
+        o.length >= 25 ? _f(1.61 * ((f21 >> 10) & 1023), 2, 'KM') : '--';
+    final odo =
+        o.length >= 28 ? _f(((f25 >> 6) & 0x3FFFFFF) / 10, 1, 'KM') : '--';
 
     return BatteryOverview(
       voltage: _f(v, 2, 'V'),

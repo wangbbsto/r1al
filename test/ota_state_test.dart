@@ -73,9 +73,11 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 450));
     final startCount = sent.where((e) => e.type == 0x53).length;
     c.onRx(0xB0, Uint8List.fromList([1, 2, 3]));
-    await Future<void>.delayed(const Duration(milliseconds: 3200));
-    // 3s 超时应重发一次 0x53；若 gauge 帧误清计时器则不会重发
-    expect(sent.where((e) => e.type == 0x53).length, startCount + 1);
+    // 特控口径 1200ms 超时：等 1.4s 应至少重发一次；
+    // 若 gauge 帧误清计时器则一次都不会重发。
+    await Future<void>.delayed(const Duration(milliseconds: 1400));
+    expect(sent.where((e) => e.type == 0x53).length,
+        greaterThanOrEqualTo(startCount + 1));
   }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('0x55 回 [1] 后链路断开 → 不判失败，等重连再发 0x53', () async {

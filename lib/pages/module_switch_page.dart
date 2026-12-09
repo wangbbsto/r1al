@@ -135,10 +135,12 @@ class _ModuleSwitchPageState extends State<ModuleSwitchPage> {
             Card(
               child: Column(
                 children: [
-                  _row('当前状态',
-                      _enabled == null ? '未知' : (on ? '已开启' : '已关闭')),
+                  _row('当前状态', _enabled == null ? '未知' : (on ? '已开启' : '已关闭')),
                   Divider(
-                      height: 1, indent: 16, endIndent: 16, color: R1Theme.line),
+                      height: 1,
+                      indent: 16,
+                      endIndent: 16,
+                      color: R1Theme.line),
                   _row('最近同步', _lastRead),
                 ],
               ),

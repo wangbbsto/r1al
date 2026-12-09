@@ -79,9 +79,8 @@ class AppTheme with WidgetsBindingObserver {
   }
 
   static void _recompute() {
-    final v = followSystem
-        ? _systemDark()
-        : (autoDark ? _nightNow() : manualDark);
+    final v =
+        followSystem ? _systemDark() : (autoDark ? _nightNow() : manualDark);
     if (isDark.value != v) isDark.value = v;
   }
 

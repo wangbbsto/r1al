@@ -40,7 +40,11 @@ import 'package:real_tsl/core/proto/gauge_state.dart';
 Future<void> _loadCjkFont() async {
   const dir = '/usr/share/fonts/opentype/noto';
   final loader = FontLoader('NotoSansCJK');
-  for (final f in ['NotoSansCJK-Regular.ttc', 'NotoSansCJK-Medium.ttc', 'NotoSansCJK-Bold.ttc']) {
+  for (final f in [
+    'NotoSansCJK-Regular.ttc',
+    'NotoSansCJK-Medium.ttc',
+    'NotoSansCJK-Bold.ttc'
+  ]) {
     final bytes = await File('$dir/$f').readAsBytes();
     loader.addFont(Future.value(ByteData.sublistView(bytes)));
   }
@@ -58,7 +62,11 @@ Future<void> _loadMaterialFonts() async {
       .load();
   // Roboto 全字重注册到同一 family，保证 w400/w500/w700 均可用
   final roboto = FontLoader('Roboto');
-  for (final f in ['Roboto-Regular.ttf', 'Roboto-Medium.ttf', 'Roboto-Bold.ttf']) {
+  for (final f in [
+    'Roboto-Regular.ttf',
+    'Roboto-Medium.ttf',
+    'Roboto-Bold.ttf'
+  ]) {
     final bytes = await File('$dir/$f').readAsBytes();
     roboto.addFont(Future.value(ByteData.sublistView(bytes)));
   }
@@ -78,8 +86,8 @@ Widget _wrap(Widget child) {
   // 避免 FilledButton/TonalButton 的 label 在沙箱中回退为方块（真机不受影响）
   final theme = R1Theme.light(fontFamily: 'NotoSansCJK');
   final btn = ButtonStyle(
-    textStyle: WidgetStatePropertyAll(
-        const TextStyle(fontFamily: 'NotoSansCJK', fontWeight: FontWeight.w500)),
+    textStyle: WidgetStatePropertyAll(const TextStyle(
+        fontFamily: 'NotoSansCJK', fontWeight: FontWeight.w500)),
   );
   return MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -161,8 +169,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(D933Page),
-        matchesGoldenFile('goldens/03_d933.png'));
+    await expectLater(
+        find.byType(D933Page), matchesGoldenFile('goldens/03_d933.png'));
     await _settle(tester);
   });
 
@@ -172,8 +180,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(BlePage),
-        matchesGoldenFile('goldens/19_ble.png'));
+    await expectLater(
+        find.byType(BlePage), matchesGoldenFile('goldens/19_ble.png'));
     await _settle(tester);
   });
 
@@ -196,8 +204,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(DebugPage),
-        matchesGoldenFile('goldens/05_debug.png'));
+    await expectLater(
+        find.byType(DebugPage), matchesGoldenFile('goldens/05_debug.png'));
     ble.ble.connected.value = false;
     await _settle(tester);
   });
@@ -208,8 +216,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(MorePage),
-        matchesGoldenFile('goldens/06_more.png'));
+    await expectLater(
+        find.byType(MorePage), matchesGoldenFile('goldens/06_more.png'));
     await _settle(tester);
   });
 
@@ -219,8 +227,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(OtaPage),
-        matchesGoldenFile('goldens/07_ota.png'));
+    await expectLater(
+        find.byType(OtaPage), matchesGoldenFile('goldens/07_ota.png'));
     await _settle(tester);
   });
 
@@ -232,8 +240,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(RootPage),
-        matchesGoldenFile('goldens/08_root_ble.png'));
+    await expectLater(
+        find.byType(RootPage), matchesGoldenFile('goldens/08_root_ble.png'));
     await _settle(tester);
   });
 
@@ -245,8 +253,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(RootPage),
-        matchesGoldenFile('goldens/09_root_more.png'));
+    await expectLater(
+        find.byType(RootPage), matchesGoldenFile('goldens/09_root_more.png'));
     await _settle(tester);
   });
 
@@ -267,8 +275,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(BatteryPage),
-        matchesGoldenFile('goldens/11_battery.png'));
+    await expectLater(
+        find.byType(BatteryPage), matchesGoldenFile('goldens/11_battery.png'));
     await _settle(tester);
   });
 
@@ -289,8 +297,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(RgbPage),
-        matchesGoldenFile('goldens/14_rgb.png'));
+    await expectLater(
+        find.byType(RgbPage), matchesGoldenFile('goldens/14_rgb.png'));
     await _settle(tester);
   });
 
@@ -300,8 +308,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(BleBtnPage),
-        matchesGoldenFile('goldens/15_blebtn.png'));
+    await expectLater(
+        find.byType(BleBtnPage), matchesGoldenFile('goldens/15_blebtn.png'));
     await _settle(tester);
   });
 
@@ -322,8 +330,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(BleHostPage),
-        matchesGoldenFile('goldens/17_blehost.png'));
+    await expectLater(
+        find.byType(BleHostPage), matchesGoldenFile('goldens/17_blehost.png'));
     await _settle(tester);
   });
 
@@ -333,8 +341,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(BackupPage),
-        matchesGoldenFile('goldens/18_backup.png'));
+    await expectLater(
+        find.byType(BackupPage), matchesGoldenFile('goldens/18_backup.png'));
     await _settle(tester);
   });
 
@@ -375,8 +383,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(TpmsPage),
-        matchesGoldenFile('goldens/23_tpms.png'));
+    await expectLater(
+        find.byType(TpmsPage), matchesGoldenFile('goldens/23_tpms.png'));
     await _settle(tester);
   });
 
@@ -389,7 +397,6 @@ void main() {
         matchesGoldenFile('goldens/24_device_cmd.png'));
     await _settle(tester);
   });
-
 
   testWidgets('设备查询输入弹窗（联网查询）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
@@ -412,11 +419,32 @@ void main() {
     ble.ble.authenticated.value = true;
     ble.ble.deviceAddress.value = 'E0:4E:7A:1C:69:29';
     final info = Uint8List.fromList([
-      1, 0, 0, 80,
-      0x6C, 0x54, 0x4D, 0x28, 0x39, 0xE3, 0x39, 0xE3, 0x6C, 0x83, 0x75, 0x50,
-      0x6C, 0x54,
-      1, 0, 0, 0,
-      1, 2, 3, 4,
+      1,
+      0,
+      0,
+      80,
+      0x6C,
+      0x54,
+      0x4D,
+      0x28,
+      0x39,
+      0xE3,
+      0x39,
+      0xE3,
+      0x6C,
+      0x83,
+      0x75,
+      0x50,
+      0x6C,
+      0x54,
+      1,
+      0,
+      0,
+      0,
+      1,
+      2,
+      3,
+      4,
     ]);
     ble.setDeviceInfo(info);
     await tester.pumpWidget(_wrap(const DeviceCmdPage()));
@@ -450,8 +478,8 @@ void main() {
     await tester.pumpWidget(_wrap(const ScenePage()));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(ScenePage),
-        matchesGoldenFile('goldens/26_scene.png'));
+    await expectLater(
+        find.byType(ScenePage), matchesGoldenFile('goldens/26_scene.png'));
     await _settle(tester);
   });
 
@@ -514,12 +542,12 @@ void main() {
       ];
     ble.ble.connected.value = true;
     ble.ble.lastGauge = g;
-    await tester.pumpWidget(
-        _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+    await tester
+        .pumpWidget(_wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(GaugePage),
-        matchesGoldenFile('goldens/29_gauge.png'));
+    await expectLater(
+        find.byType(GaugePage), matchesGoldenFile('goldens/29_gauge.png'));
     ble.ble.connected.value = false;
     await _settle(tester);
   });
@@ -557,8 +585,8 @@ void main() {
       ..hasFullFrame = true;
     ble.ble.connected.value = true;
     ble.ble.lastGauge = g;
-    await tester.pumpWidget(
-        _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+    await tester
+        .pumpWidget(_wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await expectLater(find.byType(GaugePage),
@@ -600,8 +628,8 @@ void main() {
       ..hasFullFrame = true;
     ble.ble.connected.value = true;
     ble.ble.lastGauge = g;
-    await tester.pumpWidget(
-        _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+    await tester
+        .pumpWidget(_wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
     await expectLater(find.byType(GaugePage),
@@ -639,12 +667,12 @@ void main() {
       ..hasFullFrame = true;
     ble.ble.connected.value = true;
     ble.ble.lastGauge = g;
-    await tester.pumpWidget(
-        _wrapDark(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+    await tester
+        .pumpWidget(_wrapDark(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(seconds: 1));
-    await expectLater(find.byType(GaugePage),
-        matchesGoldenFile('goldens/30_gauge_dark.png'));
+    await expectLater(
+        find.byType(GaugePage), matchesGoldenFile('goldens/30_gauge_dark.png'));
     ble.ble.connected.value = false;
     await _settle(tester);
   });
@@ -682,8 +710,8 @@ void main() {
         {required int light, required List<int> blindSpot}) async {
       ble.ble.connected.value = true;
       ble.ble.lastGauge = demo(light: light, blindSpot: blindSpot);
-      await tester.pumpWidget(
-          _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+      await tester
+          .pumpWidget(_wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(seconds: 1));
       // 盲区呼吸在 2s 处为最亮相位，便于实例图看清边缘渐变。
@@ -733,8 +761,8 @@ void main() {
         {required int light, required List<int> blindSpot}) async {
       ble.ble.connected.value = true;
       ble.ble.lastGauge = demo(light: light, blindSpot: blindSpot);
-      await tester.pumpWidget(
-          _wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
+      await tester
+          .pumpWidget(_wrap(GaugePage(clock: DateTime(2026, 10, 28, 17, 1))));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(seconds: 1));
       await tester.pump(const Duration(milliseconds: 700));

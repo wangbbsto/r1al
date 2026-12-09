@@ -32,8 +32,18 @@ class _RgbPageState extends State<RgbPage> {
 
   static const _tabs = ['分区联动', '整车效果'];
   static const _quickColors = [
-    '22D3EE', '0DF2A3', 'A855F7', 'F472B6', 'FBBF24', 'F87171',
-    '38BDF8', 'FFFFFF', 'FF00FF', '00FF00', 'FF0000', '0000FF',
+    '22D3EE',
+    '0DF2A3',
+    'A855F7',
+    'F472B6',
+    'FBBF24',
+    'F87171',
+    '38BDF8',
+    'FFFFFF',
+    'FF00FF',
+    '00FF00',
+    'FF0000',
+    '0000FF',
   ];
 
   @override
@@ -72,7 +82,7 @@ class _RgbPageState extends State<RgbPage> {
         _items = RgbCodec.parse(f.data, _select, _tabs[_select]);
         _loading = false;
         _saving = false;
-          _msg = _items.isEmpty
+        _msg = _items.isEmpty
             ? '模块未配置当前组氛围灯，点击下方添加'
             : '已加载 ${_items.length} 条氛围灯指令';
       });
@@ -143,14 +153,14 @@ class _RgbPageState extends State<RgbPage> {
         if (mounted) {
           setState(() {
             _saving = false;
-                  _msg = '写入回读校验超时，请重新读取确认模块状态';
+            _msg = '写入回读校验超时，请重新读取确认模块状态';
           });
         }
       });
     } catch (e) {
       setState(() {
         _saving = false;
-          _msg = '写入失败：$e';
+        _msg = '写入失败：$e';
       });
     }
   }
@@ -179,10 +189,13 @@ class _RgbPageState extends State<RgbPage> {
         title: Text('删除「${_tabs[_select]}」当前全部氛围灯指令？'),
         content: const Text('写入后才会同步到模块'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
+              child:
+                  const Text('删除', style: TextStyle(color: Colors.redAccent))),
         ],
       ),
     );
@@ -226,7 +239,8 @@ class _RgbPageState extends State<RgbPage> {
         ),
       );
       if (group == null || !mounted) return;
-      final items = ModuleCatalog.buttonGroups.firstWhere((g) => g.$1 == group).$2;
+      final items =
+          ModuleCatalog.buttonGroups.firstWhere((g) => g.$1 == group).$2;
       final label = await showModalBottomSheet<String>(
         context: context,
         builder: (ctx) => SafeArea(
@@ -236,7 +250,8 @@ class _RgbPageState extends State<RgbPage> {
                   title: Text(group,
                       style: const TextStyle(fontWeight: FontWeight.w700))),
               for (final (name, _) in items)
-                ListTile(title: Text(name), onTap: () => Navigator.pop(ctx, name)),
+                ListTile(
+                    title: Text(name), onTap: () => Navigator.pop(ctx, name)),
             ],
           ),
         ),
@@ -300,7 +315,12 @@ class _RgbPageState extends State<RgbPage> {
       return;
     }
     setState(() {
-      _items.add(RgbItem(cmd: 1, run: 1, addr: _select == 0 ? 1 : 2, color: 'FF00FF', bright: 20));
+      _items.add(RgbItem(
+          cmd: 1,
+          run: 1,
+          addr: _select == 0 ? 1 : 2,
+          color: 'FF00FF',
+          bright: 20));
       _msg = '配置已修改，写入后才会保存到模块';
     });
   }
@@ -312,10 +332,13 @@ class _RgbPageState extends State<RgbPage> {
     });
   }
 
-  void _toast(String m) { R1Toast.show(context, m); }
+  void _toast(String m) {
+    R1Toast.show(context, m);
+  }
 
   String _cmdName(int code) =>
-      ModuleCatalog.buttonName(code) ?? 'TSL 按钮 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      ModuleCatalog.buttonName(code) ??
+      'TSL 按钮 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
 
   @override
   Widget build(BuildContext context) {
@@ -355,69 +378,69 @@ class _RgbPageState extends State<RgbPage> {
                   ],
                 ),
               ),
-          DefaultTabController(
-            length: 2,
-            child: Column(
-              children: [
-                TabBar(
-                  labelColor: const Color(0xFF3CBE7E),
-                  unselectedLabelColor: Colors.grey,
-                  tabs: const [Tab(text: '分区联动'), Tab(text: '整车效果')],
-                  onTap: _switchTab,
-                ),
-              ],
+            DefaultTabController(
+              length: 2,
+              child: Column(
+                children: [
+                  TabBar(
+                    labelColor: const Color(0xFF3CBE7E),
+                    unselectedLabelColor: Colors.grey,
+                    tabs: const [Tab(text: '分区联动'), Tab(text: '整车效果')],
+                    onTap: _switchTab,
+                  ),
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: _items.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.lightbulb_outline,
-                            size: 48, color: Colors.grey),
-                        const SizedBox(height: 12),
-                        Text(_loading ? '同步中…' : '暂无氛围灯指令',
-                            style: const TextStyle(color: Colors.grey)),
-                        const SizedBox(height: 6),
-                        if (!_loading)
-                          TextButton.icon(
-                            onPressed: _load,
-                            icon: const Icon(Icons.refresh),
-                            label: const Text('重新同步'),
-                          ),
-                      ],
+            const Divider(height: 1),
+            Expanded(
+              child: _items.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.lightbulb_outline,
+                              size: 48, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          Text(_loading ? '同步中…' : '暂无氛围灯指令',
+                              style: const TextStyle(color: Colors.grey)),
+                          const SizedBox(height: 6),
+                          if (!_loading)
+                            TextButton.icon(
+                              onPressed: _load,
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('重新同步'),
+                            ),
+                        ],
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: _items.length,
+                      itemBuilder: (_, i) => _itemCard(i),
                     ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: _items.length,
-                    itemBuilder: (_, i) => _itemCard(i),
-                  ),
-          ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _add,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('添加指令'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                OutlinedButton(
-                  onPressed: _items.isEmpty ? null : _removeAll,
-                  child: const Text('删除全部'),
-                ),
-              ],
             ),
-          ),
-        ],
-      ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _add,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('添加指令'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    onPressed: _items.isEmpty ? null : _removeAll,
+                    child: const Text('删除全部'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -456,8 +479,10 @@ class _RgbPageState extends State<RgbPage> {
                     const SizedBox(width: 64, child: Text('触发按钮')),
                     Expanded(
                         child: Text(_cmdName(it.cmd),
-                            style: const TextStyle(fontWeight: FontWeight.w600))),
-                    const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w600))),
+                    const Icon(Icons.chevron_right,
+                        size: 18, color: Colors.grey),
                   ],
                 ),
               ),
@@ -488,7 +513,8 @@ class _RgbPageState extends State<RgbPage> {
                             width: 26,
                             height: 26,
                             decoration: BoxDecoration(
-                              color: Color(0xFF000000 | int.parse(c, radix: 16)),
+                              color:
+                                  Color(0xFF000000 | int.parse(c, radix: 16)),
                               borderRadius: BorderRadius.circular(6),
                               border: Border.all(
                                   color: it.color == c
@@ -519,13 +545,16 @@ class _RgbPageState extends State<RgbPage> {
             ),
             Row(
               children: [
-                _miniStepper('呼吸', it.breathe, (v) => _editField(i, 'breathe', v)),
+                _miniStepper(
+                    '呼吸', it.breathe, (v) => _editField(i, 'breathe', v)),
                 _miniStepper('闪烁', it.blink, (v) => _editField(i, 'blink', v)),
-                _miniStepper('特效', it.effect, (v) => _editField(i, 'effect', v)),
+                _miniStepper(
+                    '特效', it.effect, (v) => _editField(i, 'effect', v)),
                 const Spacer(),
                 TextButton.icon(
                   onPressed: () => _test(i),
-                  icon: const Icon(Icons.play_arrow, size: 16, color: Color(0xFF3CBE7E)),
+                  icon: const Icon(Icons.play_arrow,
+                      size: 16, color: Color(0xFF3CBE7E)),
                   label: const Text('测试'),
                 ),
               ],
@@ -547,7 +576,8 @@ class _RgbPageState extends State<RgbPage> {
           onPressed: () => onChanged((v - 1).clamp(0, 31)),
           icon: const Icon(Icons.remove_circle_outline),
         ),
-        Text('$v', style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+        Text('$v',
+            style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
         IconButton(
           iconSize: 16,
           visualDensity: VisualDensity.compact,

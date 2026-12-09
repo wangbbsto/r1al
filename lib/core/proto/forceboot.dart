@@ -31,6 +31,7 @@ class ForceBoot {
       return null;
     }
   }
+
   static bool isModeActive() => _modeActive;
 
   static void setModeCallback(VoidCallback cb) => _modeListeners.add(cb);

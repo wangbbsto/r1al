@@ -310,8 +310,11 @@ class BleService {
       _device = device;
       // 协商后的真实 MTU 决定分包大小；拿不到就退回默认 23（→20B 负载）
       final negotiated = device.mtuNow;
-      _chunkSize =
-          ((negotiated > 0 ? negotiated : 23) - 3).clamp(20, 244).toInt();
+      // 特控口径：mtu 默认 20，只有 Android 才 setBLEMTU(247)；
+      // iOS 不做 MTU 协商，固定 20B 分包（大包会被模块静默丢弃）。
+      _chunkSize = Platform.isAndroid
+          ? ((negotiated > 0 ? negotiated : 23) - 3).clamp(20, 244).toInt()
+          : 20;
 
       // Android 上服务发现可能不完整：延迟 + 重试 3 次。
       // 提速：首轮 discoverServices 返回后先立即读 servicesList（多数机型此刻
@@ -869,7 +872,15 @@ class BleService {
   /// - FFF1 同时支持 write 与 writeNoResponse 时，优先用带响应写，让模块
   ///   的 BLE 接收缓冲有流控（第 4 页 4KB 扇区边界最容易吃这个亏）；
   /// - 单 chunk 失败重试 10 次、间隔 30ms（官方 E=10）。
+  /// OTA 刷写独占链路（特控口径：刷写期间不做任何业务轮询）。
+  /// 首页每 500ms 的 0xD0、仪表 0xB0 订阅会在页数据分包之间插入，
+  /// 模块按 0x55 帧头解析时会被打断 → 整页丢弃 → 等超时才算失败。
+  static bool otaBusy = false;
+
   Future<void> send(int type, List<int> data) {
+    if (otaBusy && (type == Op.gaugeDisp || type == Op.gaugeSub)) {
+      return Future<void>.value(); // 刷写期间直接丢弃轮询帧
+    }
     final ch = _txChar;
     if (ch == null) throw Exception('未连接');
     final frame = TslFrame.encode(type, data);
@@ -904,14 +915,10 @@ class BleService {
               s.contains('disconnect')) {
             rethrow;
           }
-          await Future.delayed(const Duration(milliseconds: 30));
+          await Future<void>.delayed(const Duration(milliseconds: 2));
         }
       }
       if (lastErr != null) throw lastErr;
-      // 无响应写没有 ATT 流控，靠 8ms 间隔给模块留出搬运时间。
-      if (withoutResponse && pi != parts.length - 1) {
-        await Future.delayed(const Duration(milliseconds: 8));
-      }
     }
   }
 

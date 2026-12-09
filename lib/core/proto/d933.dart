@@ -17,6 +17,7 @@ class D933Frame {
 
   /// 子命令 1 = 位操作（单功能开关）
   static const int subBitOp = 0x01;
+
   /// 子命令 2 = 全开/全关
   static const int subAll = 0x02;
 
@@ -32,7 +33,8 @@ class D933Frame {
   }
 
   /// 命令数据部分（去掉 2B CAN ID，共 6B），供 0xC0 载荷使用
-  static List<int> payloadOf(int sub, int a, int b) => encode(sub, a, b).sublist(2);
+  static List<int> payloadOf(int sub, int a, int b) =>
+      encode(sub, a, b).sublist(2);
 
   /// 解析 D933 帧（含 XOR 校验），返回 (sub, a, b)。
   static ({int sub, int a, int b})? tryParse(Uint8List buf) {

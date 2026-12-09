@@ -239,8 +239,12 @@ class _BackupPageState extends State<BackupPage> {
         content: Text('将把「${rec.name}」的 ${blocks.length} 块备份'
             '（设置参数/快捷指令/蓝牙按钮）写入模块，继续？'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('恢复')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('恢复')),
         ],
       ),
     );
@@ -268,7 +272,9 @@ class _BackupPageState extends State<BackupPage> {
         title: const Text('删除备份'),
         content: Text('确定删除「${rec.name}」这份备份吗？删除后不可恢复。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.pop(ctx, true),
@@ -289,7 +295,9 @@ class _BackupPageState extends State<BackupPage> {
         '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   }
 
-  void _toast(String m) { R1Toast.show(context, m); }
+  void _toast(String m) {
+    R1Toast.show(context, m);
+  }
 
   @override
   Widget build(BuildContext context) {

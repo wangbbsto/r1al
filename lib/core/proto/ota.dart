@@ -27,7 +27,7 @@ import 'package:flutter/foundation.dart';
 import 'opcodes.dart';
 
 /// 官方常量（与小程序 OTA 模块一致）
-const int kOtaTimeoutMs = 3000; // f=3e3 / p=3e3：等待响应超时
+const int kOtaTimeoutMs = 1200; // 特控 Write()：setInterval 1200ms 重发
 const int kOtaPrepareRetryMax = 3; // 官方 0x55 重试 3 次
 const int kOtaWriteRetryMax = 10; // 官方 0x57 / 0x45 重试 10 次
 const int kOtaVerifyRetryMax = 5; // 官方 0x52 重试 5 次
@@ -226,8 +226,13 @@ class OtaController {
     _pendingType = type;
     _retryTimer?.cancel();
     final seq = ++_sendSeq;
+    _writing = true;
     unawaited(_sendThenArm(type, data, seq));
   }
+
+  /// 当前是否有帧还在 BLE 分包写。写飞行中不能重发同页，
+  /// 否则模块会收到两份同序号页，ACK 会多一次、进度直接错位。
+  bool _writing = false;
 
   Future<void> _sendThenArm(int type, Uint8List data, int seq) async {
     try {
@@ -235,6 +240,7 @@ class OtaController {
     } catch (e) {
       onSendError(e);
     }
+    if (seq == _sendSeq) _writing = false;
     if (!_ing || seq != _sendSeq || _pendingType != type) return;
     _retryTimer?.cancel();
     _retryTimer =
@@ -270,6 +276,12 @@ class OtaController {
   void _onTimeout() {
     if (!_ing) return;
     if (_awaitingReconnect || _awaitingBootInfo) return; // 重启窗口内不计超时
+    if (_writing) {
+      // 整页还在写（无响应写没有 ATT 流控），此时判超时会重发导致重页。
+      _retryTimer?.cancel();
+      _retryTimer = Timer(const Duration(milliseconds: 300), _onTimeout);
+      return;
+    }
     onLog('等待响应超时，重发 0x${_pendingType.toRadixString(16)}…');
     switch (_pendingType) {
       case OpOta.prepare:
@@ -450,8 +462,8 @@ class OtaController {
           _fail('固件校验失败（模块拒绝 0x${data[0].toRadixString(16).toUpperCase()}）');
           return;
         }
-        // 官方传输层：0x57 空帧（length=0）等价 ACK（87&&0===length → payload=[0]）
-        // 合法 ACK：空帧 / [0] / 回显整页且逐字节一致
+        // 1.84 实测口径（本机可刷）：空帧 / 单字节 0 / 整页回显 都算 ACK。
+        // 模块在扇区收尾时可能只回一帧空 0x57，若按特控严格判会白等超时。
         final ok = data.isEmpty ||
             (data.length == 1 && data[0] == 0) ||
             _verifyPage(data);

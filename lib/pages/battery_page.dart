@@ -118,8 +118,7 @@ class _BatteryPageState extends State<BatteryPage> {
           IconButton(
             tooltip: _subscribed ? '停止订阅' : '订阅',
             onPressed: _subscribed ? _stop : _subscribe,
-            icon: Icon(
-                _subscribed ? Icons.pause_circle : Icons.play_circle,
+            icon: Icon(_subscribed ? Icons.pause_circle : Icons.play_circle,
                 color: const Color(0xFF3CBE7E)),
           ),
           IconButton(
@@ -147,34 +146,36 @@ class _BatteryPageState extends State<BatteryPage> {
               ),
             const Divider(height: 12),
             Expanded(
-            child: ov == null
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+              child: ov == null
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.battery_unknown,
+                              size: 48, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          const Text('暂无电池数据',
+                              style: TextStyle(color: Colors.grey)),
+                          const SizedBox(height: 6),
+                          TextButton.icon(
+                            onPressed: () =>
+                                ble.ble.send(Op.gaugeDisp, const [0x02]),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('重新请求'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.all(16),
                       children: [
-                        const Icon(Icons.battery_unknown,
-                            size: 48, color: Colors.grey),
+                        _overviewCard(ov),
                         const SizedBox(height: 12),
-                        const Text('暂无电池数据', style: TextStyle(color: Colors.grey)),
-                        const SizedBox(height: 6),
-                        TextButton.icon(
-                          onPressed: () => ble.ble.send(Op.gaugeDisp, const [0x02]),
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('重新请求'),
-                        ),
+                        _grid(ov),
                       ],
                     ),
-                  )
-                : ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      _overviewCard(ov),
-                      const SizedBox(height: 12),
-                      _grid(ov),
-                    ],
-                  ),
-          ),
-        ],
+            ),
+          ],
         ),
       ),
     );
@@ -197,7 +198,8 @@ class _BatteryPageState extends State<BatteryPage> {
             const SizedBox(height: 12),
             if (ov.heating)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 decoration: BoxDecoration(
                   color: Colors.orange.withValues(alpha: .15),
                   borderRadius: BorderRadius.circular(12),
@@ -248,7 +250,9 @@ class _BatteryPageState extends State<BatteryPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(k, style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                    Text(k,
+                        style:
+                            const TextStyle(color: Colors.grey, fontSize: 13)),
                     Text(v,
                         style: const TextStyle(
                             fontFamily: 'monospace',

@@ -1,5 +1,6 @@
 /// 快捷指令 / 蓝牙按钮 256B 配置编解码（对齐官方 & 韩文复刻）
 library;
+
 ///
 /// 256B = 127 槽 × 2B，槽 N: [0]=按钮码(btn) [1]=动作码(fun)；末 2 字节保留。
 /// 读取：0xAB [0x02] → 模块回 256B
@@ -32,8 +33,9 @@ class ShortcutCodec {
 
   /// 由条目列表构建 256B（槽按 index 填，多余槽清零，末 2 字节保留原值）
   static Uint8List buildBytes(List<ShortcutEntry> entries, Uint8List base) {
-    final b =
-        base.length == configLen ? Uint8List.fromList(base) : Uint8List(configLen);
+    final b = base.length == configLen
+        ? Uint8List.fromList(base)
+        : Uint8List(configLen);
     for (var s = 0; s < maxSlots; s++) {
       if (s < entries.length) {
         b[s * 2] = entries[s].btn;

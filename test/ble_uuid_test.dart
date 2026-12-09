@@ -19,7 +19,8 @@ void main() {
     });
 
     test('32-bit 短格式 == 完整格式', () {
-      expect(BleService.uuidEq('12345678', '12345678-0000-1000-8000-00805f9b34fb'),
+      expect(
+          BleService.uuidEq('12345678', '12345678-0000-1000-8000-00805f9b34fb'),
           isTrue);
     });
 

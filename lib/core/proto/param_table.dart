@@ -23,8 +23,11 @@ class ParamField {
   final int defaultValue;
 
   const ParamField(this.id, this.name, this.offset,
-      {this.bitShift = 0, this.bitMask = 0xFF, this.length = 1,
-      this.signed = false, this.defaultValue = 0});
+      {this.bitShift = 0,
+      this.bitMask = 0xFF,
+      this.length = 1,
+      this.signed = false,
+      this.defaultValue = 0});
 
   int read(List<int> i) {
     if (length == 2) {

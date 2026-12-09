@@ -12,6 +12,7 @@ import '../core/ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
+import '../core/ble/ble_service.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/ota.dart';
 import '../core/proto/forceboot.dart';
@@ -1841,6 +1842,8 @@ class _OtaPageState extends State<OtaPage> {
 
     // 暂停 gauge 保活，避免 0xB0 帧在写页期间插入（尤其刷 BOOT 时 BLE 不断）
     ble.ble.suspendGauge();
+    // 刷写独占链路：屏蔽 0xD0/0xB0 轮询帧（首页 500ms 电量轮询会插进页分包）
+    BleService.otaBusy = true;
 
     final uid = ble.uid;
     if (uid == null || uid.length < 12) {
@@ -1887,6 +1890,7 @@ class _OtaPageState extends State<OtaPage> {
         }
         // 恢复 gauge 保活（刷运行固件时已断开→refs 清零，恢复为空操作）
         ble.ble.resumeGauge();
+        BleService.otaBusy = false;
         if (!mounted) return;
         setState(() {
           _running = false;

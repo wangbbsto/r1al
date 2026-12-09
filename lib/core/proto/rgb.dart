@@ -34,8 +34,11 @@ class RgbCodec {
   static const int itemCount = 36;
   static const int itemSize = 7;
 
-  static String normalizeColor(String s) =>
-      s.replaceAll(RegExp(r'[^0-9a-fA-F]'), '').padRight(6, '0').substring(0, 6).toUpperCase();
+  static String normalizeColor(String s) => s
+      .replaceAll(RegExp(r'[^0-9a-fA-F]'), '')
+      .padRight(6, '0')
+      .substring(0, 6)
+      .toUpperCase();
 
   static int clamp(int v, int min, int max) =>
       v < min ? min : (v > max ? max : v);
@@ -77,7 +80,9 @@ class RgbCodec {
     items.take(itemCount).forEach((it) {
       final i = items.indexOf(it);
       final c = 7 * i;
-      final addrField = (clamp(it.addr, 0, 63)) << 10 | (clamp(it.run, 0, 1) << 9) | (clamp(it.cmd, 0, 511));
+      final addrField = (clamp(it.addr, 0, 63)) << 10 |
+          (clamp(it.run, 0, 1) << 9) |
+          (clamp(it.cmd, 0, 511));
       out[c] = addrField & 0xFF;
       out[c + 1] = (addrField >> 8) & 0xFF;
       final color = normalizeColor(it.color);
@@ -103,8 +108,7 @@ class RgbCodec {
     return out;
   }
 
-  static String _hex3(Uint8List b, int o) =>
-      [b[o], b[o + 1], b[o + 2]]
-          .map((v) => v.toRadixString(16).padLeft(2, '0').toUpperCase())
-          .join();
+  static String _hex3(Uint8List b, int o) => [b[o], b[o + 1], b[o + 2]]
+      .map((v) => v.toRadixString(16).padLeft(2, '0').toUpperCase())
+      .join();
 }

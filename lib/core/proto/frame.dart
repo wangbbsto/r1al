@@ -33,8 +33,7 @@ class TslFrame {
 
   /// 尝试从缓冲中解析一帧。返回 (type, data, 消耗字节数)。
   /// 不完整返回 null（继续攒包），校验失败抛 [FrameChecksumError]。
-  static ({int type, Uint8List data, int consumed})? tryParse(
-      Uint8List buf) {
+  static ({int type, Uint8List data, int consumed})? tryParse(Uint8List buf) {
     if (buf.length < 5) return null; // 至少 55 7F type lenHi lenLo
     if (buf[0] != frameHead1 || buf[1] != frameHead2) return null;
     final type = buf[2];

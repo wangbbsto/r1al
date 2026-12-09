@@ -35,7 +35,8 @@ void main() {
 
     test('脏字节重同步：前面混入 D933 裸回帧后仍能解析', () {
       final acc = FrameAccumulator();
-      final dirty = Uint8List.fromList(const [0x07, 0xFE, 0xD9, 0x01, 0x20, 0xFF]);
+      final dirty =
+          Uint8List.fromList(const [0x07, 0xFE, 0xD9, 0x01, 0x20, 0xFF]);
       expect(acc.push(dirty), isEmpty);
 
       final good = TslFrame.encode(0xA0, List<int>.filled(76, 0x11));
@@ -56,7 +57,8 @@ void main() {
 
     test('校验错误只跳 1 字节，不丢后续合法帧', () {
       final acc = FrameAccumulator();
-      final bad = Uint8List.fromList(const [0x55, 0x7F, 0xA0, 0x00, 0x01, 0x00, 0x00]);
+      final bad =
+          Uint8List.fromList(const [0x55, 0x7F, 0xA0, 0x00, 0x01, 0x00, 0x00]);
       final good = TslFrame.encode(0xA8, const [1]);
       expect(acc.push(bad), isEmpty);
       final frames = acc.push(good);
@@ -144,8 +146,8 @@ void main() {
 
       final buckle =
           A3Settings.fields.firstWhere((f) => f.id == 'frontLeftBuckle');
-      expect(
-          A3Settings.visibleInSettings(buckle, labOn: false, hwVer: 0), isFalse);
+      expect(A3Settings.visibleInSettings(buckle, labOn: false, hwVer: 0),
+          isFalse);
       expect(
           A3Settings.visibleInSettings(buckle, labOn: true, hwVer: 0), isTrue);
 
@@ -172,15 +174,19 @@ void main() {
 
     test('实测向量：04DC2978… → 0xB762（模块回 01）', () {
       const hex = '04DC297839E339E3DC41495A';
-      final u = [for (var i = 0; i < 24; i += 2)
-        int.parse(hex.substring(i, i + 2), radix: 16)];
+      final u = [
+        for (var i = 0; i < 24; i += 2)
+          int.parse(hex.substring(i, i + 2), radix: 16)
+      ];
       expect(uidToKey(u), 0xB762);
     });
 
     test('实测向量：04DC8778… → 0x1F08（模块回 01）', () {
       const hex = '04DC877839E339E33A42495A';
-      final u = [for (var i = 0; i < 24; i += 2)
-        int.parse(hex.substring(i, i + 2), radix: 16)];
+      final u = [
+        for (var i = 0; i < 24; i += 2)
+          int.parse(hex.substring(i, i + 2), radix: 16)
+      ];
       expect(uidToKey(u), 0x1F08);
     });
 
@@ -215,7 +221,10 @@ void main() {
     test('调试输入串与解析回环', () {
       final f0 = D933Frame.encode(D933Frame.subBitOp, 0x02, 0x01);
       final txt = 'D933,' +
-          f0.sublist(2).map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase()).join(' ');
+          f0
+              .sublist(2)
+              .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+              .join(' ');
       expect(txt.startsWith('D933,'), isTrue);
       final bytes = parseDebugInput(txt);
       expect(bytes, isNotNull);
@@ -255,7 +264,8 @@ void main() {
 
     test('准备/开始/完成帧 = [isApp] + 14B UID', () {
       final b = OtaBuilder(
-          pageSize: 1026, uid: Uint8List.fromList(List<int>.generate(14, (i) => i)));
+          pageSize: 1026,
+          uid: Uint8List.fromList(List<int>.generate(14, (i) => i)));
       expect(b.buildPrepare().length, 15);
       expect(b.buildStart().length, 15);
       expect(b.buildDone().length, 15);
@@ -268,10 +278,39 @@ void main() {
     // 由官方 parseGaugeFrame 的位定义构造：速度60 D档 左转 SOC80 里程1234.5
     // 四轮 0x2C(44 → 1.1bar) 电门125/250 后电机20kW 前电机10kW
     final hex = [
-      0x3c, 0x18, 0x00, 0x50, 0x40, 0x0e, 0x0c, 0x00,
-      0x2c, 0x2c, 0x2c, 0x2c, 0x7d, 0x28, 0xa0, 0x00,
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x3c,
+      0x18,
+      0x00,
+      0x50,
+      0x40,
+      0x0e,
+      0x0c,
+      0x00,
+      0x2c,
+      0x2c,
+      0x2c,
+      0x2c,
+      0x7d,
+      0x28,
+      0xa0,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
     ];
 
     test('基础字段', () {

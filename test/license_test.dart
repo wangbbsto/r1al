@@ -5,8 +5,22 @@ import 'package:real_tsl/core/license.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 测试用固定 UID：11 22 33 44 55 66 77 88 99 AA BB CC DD EE
-Uint8List uidA() => Uint8List.fromList([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-    0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE]);
+Uint8List uidA() => Uint8List.fromList([
+      0x11,
+      0x22,
+      0x33,
+      0x44,
+      0x55,
+      0x66,
+      0x77,
+      0x88,
+      0x99,
+      0xAA,
+      0xBB,
+      0xCC,
+      0xDD,
+      0xEE
+    ]);
 
 Uint8List uidB() => Uint8List.fromList(List.filled(14, 0x01));
 

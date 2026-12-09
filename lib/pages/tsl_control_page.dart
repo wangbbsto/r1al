@@ -113,8 +113,8 @@ class _TslControlPageState extends State<TslControlPage> {
   }
 
   // ---------- 开关 ----------
-  Future<void> _toggle(String id, String name, String onCmd, String offCmd,
-      bool target) async {
+  Future<void> _toggle(
+      String id, String name, String onCmd, String offCmd, bool target) async {
     if (!ble.ble.isConnected) {
       _toast('请先连接模块', ok: false);
       return;
@@ -128,16 +128,15 @@ class _TslControlPageState extends State<TslControlPage> {
     var ok = false;
     if (bytes != null) {
       try {
-        await ble.ble.sendDebugCan((bytes[0] << 8) | bytes[1], bytes.sublist(2));
+        await ble.ble
+            .sendDebugCan((bytes[0] << 8) | bytes[1], bytes.sublist(2));
         await ble.ble.closeDebugChannel();
         ok = true;
       } catch (_) {}
     }
     _busy = false;
     if (!mounted) return;
-    _toast(ok ? '$name ${target ? '已开启' : '已关闭'}'
-              : '$name 发送失败，已恢复',
-        ok: ok);
+    _toast(ok ? '$name ${target ? '已开启' : '已关闭'}' : '$name 发送失败，已恢复', ok: ok);
     if (!ok) {
       setState(() => _state[id] = !target);
       await _saveState(id, !target);
@@ -242,7 +241,9 @@ class _TslControlPageState extends State<TslControlPage> {
           child: TextButton(
             onPressed: on
                 ? _disconnect
-                : (_expanded ? () => setState(() => _expanded = false) : _openScan),
+                : (_expanded
+                    ? () => setState(() => _expanded = false)
+                    : _openScan),
             style: TextButton.styleFrom(
               backgroundColor: const Color(0xFFDCEBFB),
               foregroundColor: _blue,
@@ -250,11 +251,9 @@ class _TslControlPageState extends State<TslControlPage> {
                   borderRadius: BorderRadius.circular(12)),
             ),
             child: Text(
-              on
-                  ? '断开连接'
-                  : (_expanded ? '收起' : '连接设备'),
-              style: const TextStyle(
-                  fontSize: 15.5, fontWeight: FontWeight.w600),
+              on ? '断开连接' : (_expanded ? '收起' : '连接设备'),
+              style:
+                  const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -400,17 +399,14 @@ class _TslControlPageState extends State<TslControlPage> {
                     if (i != _switches.length - 1)
                       const Padding(
                         padding: EdgeInsets.only(left: 16),
-                        child: Divider(
-                            height: 1, thickness: 1, color: _line),
+                        child: Divider(height: 1, thickness: 1, color: _line),
                       ),
                   ],
                 ],
               ),
               const SizedBox(height: 14),
               Text(
-                ble.ble.isConnected
-                    ? '已连接 · 开关状态仅本地记录'
-                    : '未连接 · 请先连接设备',
+                ble.ble.isConnected ? '已连接 · 开关状态仅本地记录' : '未连接 · 请先连接设备',
                 style: TextStyle(fontSize: 11.5, color: R1Theme.sub),
               ),
             ],

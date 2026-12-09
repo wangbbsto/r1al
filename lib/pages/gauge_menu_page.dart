@@ -89,8 +89,15 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
   static const List<String> _intervalOpts = ['1', '2', '3', '5'];
   static const List<String> _repeatOpts = ['1', '2', '3', '4', '5'];
   static const List<String> _loopOpts = ['1', '2', '3', '4', '5'];
-  static const List<String> _intervalMsOpts =
-      ['300', '500', '800', '1000', '1200', '1500', '2000'];
+  static const List<String> _intervalMsOpts = [
+    '300',
+    '500',
+    '800',
+    '1000',
+    '1200',
+    '1500',
+    '2000'
+  ];
   static const List<String> _beatOpts = ['1', '2', '3', '4', '5'];
 
   @override
@@ -141,7 +148,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
     }
     final c = Completer<Uint8List>();
     final sub = ble.ble.rxFrames.listen((f) {
-      if (f.type == Op.shortcutCfg && f.data.length == ShortcutCodec.configLen) {
+      if (f.type == Op.shortcutCfg &&
+          f.data.length == ShortcutCodec.configLen) {
         if (!c.isCompleted) c.complete(f.data);
       }
     });
@@ -295,11 +303,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         final t = int.parse(v);
         setState(() => _gauge['gaugeAutoCameraTrigger'] = t);
         unawaited(_save());
-        unawaited(_writeModule(
-            (b) => _cameraEnabled(b, t),
-            t == 0
-                ? '低速摄像头快捷指令已移除'
-                : '低速摄像头快捷指令已写入模块'));
+        unawaited(_writeModule((b) => _cameraEnabled(b, t),
+            t == 0 ? '低速摄像头快捷指令已移除' : '低速摄像头快捷指令已写入模块'));
       }, selected: '$cur');
     } else {
       setState(() => _gauge['gaugeAutoCameraTrigger'] = 0);
@@ -309,11 +314,14 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
   }
 
   void _toggleTurnCamera() {
-    final on = (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0;
+    final on =
+        (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0;
     if (on) {
       // 开启时若交替闪开 → 关交替闪（官方互斥）
       final altOn =
-          (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ?? 0) != 0;
+          (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ??
+                  0) !=
+              0;
       setState(() {
         _gauge['gaugeTurnCameraEnabled'] = 0;
         if (altOn) _gauge['gaugeTurnAlternationEnabled'] = 0;
@@ -331,7 +339,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
 
   void _toggleAlternation() {
     final on =
-        (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ?? 0) != 0;
+        (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ?? 0) !=
+            0;
     if (on) {
       final camOn =
           (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0;
@@ -351,7 +360,10 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
   }
 
   void _toggleSeatbelt() {
-    final on = (int.tryParse('${_gauge['gaugeAutoDriverDoorSeatbeltRequired'] ?? 0}') ?? 0) != 0;
+    final on = (int.tryParse(
+                '${_gauge['gaugeAutoDriverDoorSeatbeltRequired'] ?? 0}') ??
+            0) !=
+        0;
     if (on) {
       setState(() => _gauge['gaugeAutoDriverDoorSeatbeltRequired'] = 0);
       unawaited(_save());
@@ -364,7 +376,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
   }
 
   void _toggleAutoDoor() {
-    final on = (int.tryParse('${_gauge['gaugeAutoDriverDoorDelay'] ?? 0}') ?? 0) != 0;
+    final on =
+        (int.tryParse('${_gauge['gaugeAutoDriverDoorDelay'] ?? 0}') ?? 0) != 0;
     setState(() => _gauge['gaugeAutoDriverDoorDelay'] = on ? 0 : 3);
     unawaited(_save());
     _toast(on ? '自动开门已关闭' : '自动开门已开启');
@@ -377,11 +390,12 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
     );
     if (res == null || res.files.isEmpty || !mounted) return;
     final f = res.files.first;
-    final dir = Directory(
-        '${await _appDocDir()}/speed-ring-background');
+    final dir = Directory('${await _appDocDir()}/speed-ring-background');
     if (!await dir.exists()) await dir.create(recursive: true);
-    final ext = f.name.contains('.') ? f.name.split('.').last.toLowerCase() : 'jpg';
-    final dest = File('${dir.path}/speed-ring-background-${DateTime.now().millisecondsSinceEpoch}.$ext');
+    final ext =
+        f.name.contains('.') ? f.name.split('.').last.toLowerCase() : 'jpg';
+    final dest = File(
+        '${dir.path}/speed-ring-background-${DateTime.now().millisecondsSinceEpoch}.$ext');
     await dest.writeAsBytes(f.bytes!);
     setState(() {
       _gauge['gaugeSpeedBgPath'] = dest.path;
@@ -415,7 +429,11 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
   }
 
   // ---- 问候语 ----
-  static const List<String> _defaultGreetings = ['长风破浪会有时', '轻舟已过万重山', '一路清风伴月明'];
+  static const List<String> _defaultGreetings = [
+    '长风破浪会有时',
+    '轻舟已过万重山',
+    '一路清风伴月明'
+  ];
 
   void _editGreeting() {
     final cur = (_gauge['gaugeGreetings'] as List?)?.cast<String>() ??
@@ -435,8 +453,7 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(
               onPressed: () {
                 final lines = ctrl.text
@@ -493,8 +510,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         _gauge['gaugeTurnCameraEnabled'] = 0;
       });
       unawaited(_save());
-      unawaited(_writeModule(
-          (b) => _turnDisabled(_cameraDisabled(b)), '仪表设置已恢复默认'));
+      unawaited(
+          _writeModule((b) => _turnDisabled(_cameraDisabled(b)), '仪表设置已恢复默认'));
     } else {
       setState(() => _gauge = {});
       unawaited(_save());
@@ -514,8 +531,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         actions: [
           TextButton(
             onPressed: _busy ? null : _reset,
-            child: const Text('恢复默认',
-                style: TextStyle(color: Colors.redAccent)),
+            child:
+                const Text('恢复默认', style: TextStyle(color: Colors.redAccent)),
           ),
         ],
       ),
@@ -524,22 +541,22 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         children: [
           // 外观与布局
           _section('外观与布局', [
-            _pickTile('HUD外观', '仪表盘深浅色外观来源', _hudStyleOpts,
-                'gaugeHudStyle', '1', 'gaugeHudStyle'),
-            _pickTile('HUD布局', '信息在仪表盘上的排布', _layoutOpts, 'gaugeHudLayout',
-                '0', 'gaugeHudLayout'),
-            _pickTile('仪表盘字体大小', '仪表盘文字大小', _fontOpts, 'gaugeHudFontSize',
-                '1', 'gaugeHudFontSize'),
+            _pickTile('HUD外观', '仪表盘深浅色外观来源', _hudStyleOpts, 'gaugeHudStyle',
+                '1', 'gaugeHudStyle'),
+            _pickTile('HUD布局', '信息在仪表盘上的排布', _layoutOpts, 'gaugeHudLayout', '0',
+                'gaugeHudLayout'),
+            _pickTile('仪表盘字体大小', '仪表盘文字大小', _fontOpts, 'gaugeHudFontSize', '1',
+                'gaugeHudFontSize'),
           ]),
           const SizedBox(height: 12),
           // 显示内容
           _section('显示内容', [
             _pickTile('限速提醒', '超速时的提醒方式', _speedAlertOpts,
                 'gaugeSpeedAlertOffset', '0', 'gaugeSpeedAlertOffset'),
-            _pickTile('方向盘手扶提示', '车机提示接管时顶部蓝色呼吸条', _handsOnOpts,
-                'gaugeHandsOn', '0', 'gaugeHandsOn'),
-            _pickTile('里程模块快显', '左下角信息模块内容', _leftBottomOpts,
-                'gaugeLeftBottom', '0', 'gaugeLeftBottom'),
+            _pickTile('方向盘手扶提示', '车机提示接管时顶部蓝色呼吸条', _handsOnOpts, 'gaugeHandsOn',
+                '0', 'gaugeHandsOn'),
+            _pickTile('里程模块快显', '左下角信息模块内容', _leftBottomOpts, 'gaugeLeftBottom',
+                '0', 'gaugeLeftBottom'),
             _pickTile('剩余模块快显', '右下角信息模块内容', _rightBottomOpts,
                 'gaugeRightBottom', '0', 'gaugeRightBottom'),
           ]),
@@ -551,23 +568,45 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
               _cameraTriggerLabel(),
               (_busy ? null : _toggleCamera),
             ),
-            _switchTile('转向灯全屏摄像头',
-                '开启时转向交替闪将关闭',
-                _busy ? null : _toggleTurnCamera,
-                on: (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0),
-            _switchTile('转向交替闪',
-                '开启时转向灯全屏摄像头将关闭',
-                _busy ? null : _toggleAlternation,
-                on: (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ?? 0) != 0),
-            if ((int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ?? 0) != 0) ...[
-              _numTile('循环次数', '${_gauge['gaugeTurnAlternationLoopCount'] ?? 1}', _loopOpts,
-                  'gaugeTurnAlternationLoopCount', '次'),
-              _numTile('单拍时间', '${_gauge['gaugeTurnAlternationIntervalMs'] ?? 800}', _intervalMsOpts,
-                  'gaugeTurnAlternationIntervalMs', 'ms'),
-              _numTile('左侧节拍', '${_gauge['gaugeTurnAlternationLeftBeatCount'] ?? 1}', _beatOpts,
-                  'gaugeTurnAlternationLeftBeatCount', '拍'),
-              _numTile('右侧节拍', '${_gauge['gaugeTurnAlternationRightBeatCount'] ?? 1}', _beatOpts,
-                  'gaugeTurnAlternationRightBeatCount', '拍'),
+            _switchTile(
+                '转向灯全屏摄像头', '开启时转向交替闪将关闭', _busy ? null : _toggleTurnCamera,
+                on: (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ??
+                        0) !=
+                    0),
+            _switchTile(
+                '转向交替闪', '开启时转向灯全屏摄像头将关闭', _busy ? null : _toggleAlternation,
+                on: (int.tryParse(
+                            '${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ??
+                        0) !=
+                    0),
+            if ((int.tryParse(
+                        '${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ??
+                    0) !=
+                0) ...[
+              _numTile(
+                  '循环次数',
+                  '${_gauge['gaugeTurnAlternationLoopCount'] ?? 1}',
+                  _loopOpts,
+                  'gaugeTurnAlternationLoopCount',
+                  '次'),
+              _numTile(
+                  '单拍时间',
+                  '${_gauge['gaugeTurnAlternationIntervalMs'] ?? 800}',
+                  _intervalMsOpts,
+                  'gaugeTurnAlternationIntervalMs',
+                  'ms'),
+              _numTile(
+                  '左侧节拍',
+                  '${_gauge['gaugeTurnAlternationLeftBeatCount'] ?? 1}',
+                  _beatOpts,
+                  'gaugeTurnAlternationLeftBeatCount',
+                  '拍'),
+              _numTile(
+                  '右侧节拍',
+                  '${_gauge['gaugeTurnAlternationRightBeatCount'] ?? 1}',
+                  _beatOpts,
+                  'gaugeTurnAlternationRightBeatCount',
+                  '拍'),
             ],
           ]),
           const SizedBox(height: 12),
@@ -577,18 +616,22 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
               '自动开门',
               '挂 P 挡开门延时触发',
               _busy ? null : _toggleAutoDoor,
-              on: (int.tryParse('${_gauge['gaugeAutoDriverDoorDelay'] ?? 0}') ?? 0) != 0,
+              on: (int.tryParse('${_gauge['gaugeAutoDriverDoorDelay'] ?? 0}') ??
+                      0) !=
+                  0,
             ),
-            _numTile('首次延时', '${_gauge['gaugeAutoDriverDoorDelay'] ?? 3}', _delayOpts,
-                'gaugeAutoDriverDoorDelay', '秒'),
-            _numTile('重复间隔', '${_gauge['gaugeAutoDriverDoorInterval'] ?? 2}', _intervalOpts,
-                'gaugeAutoDriverDoorInterval', '秒'),
-            _numTile('触发次数', '${_gauge['gaugeAutoDriverDoorRepeat'] ?? 1}', _repeatOpts,
-                'gaugeAutoDriverDoorRepeat', '次'),
-            _switchTile('安全带未系条件',
-                '安全带未系时跳过自动开门（写模块）',
-                _busy ? null : _toggleSeatbelt,
-                on: (int.tryParse('${_gauge['gaugeAutoDriverDoorSeatbeltRequired'] ?? 0}') ?? 0) != 0),
+            _numTile('首次延时', '${_gauge['gaugeAutoDriverDoorDelay'] ?? 3}',
+                _delayOpts, 'gaugeAutoDriverDoorDelay', '秒'),
+            _numTile('重复间隔', '${_gauge['gaugeAutoDriverDoorInterval'] ?? 2}',
+                _intervalOpts, 'gaugeAutoDriverDoorInterval', '秒'),
+            _numTile('触发次数', '${_gauge['gaugeAutoDriverDoorRepeat'] ?? 1}',
+                _repeatOpts, 'gaugeAutoDriverDoorRepeat', '次'),
+            _switchTile(
+                '安全带未系条件', '安全带未系时跳过自动开门（写模块）', _busy ? null : _toggleSeatbelt,
+                on: (int.tryParse(
+                            '${_gauge['gaugeAutoDriverDoorSeatbeltRequired'] ?? 0}') ??
+                        0) !=
+                    0),
           ]),
           const SizedBox(height: 12),
           // 个性化
@@ -617,7 +660,8 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
                   : TextButton(
                       onPressed: _clearSpeedBackground,
                       child: const Text('移除',
-                          style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                          style:
+                              TextStyle(color: Colors.redAccent, fontSize: 12)),
                     ),
               onTap: _pickSpeedBackground,
             ),
@@ -638,7 +682,7 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
     final o = _cameraTriggerOpts.firstWhere((e) => int.parse(e.$1) == t,
         orElse: () => ('0', '关闭'));
     return '车速 ${o.$2.replaceAll('车速 ', '')} 触发';
-    // (lint: 保持可读) 
+    // (lint: 保持可读)
   }
 
   Widget _section(String title, List<Widget> children) {
@@ -670,8 +714,7 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
     String labelKey,
   ) {
     final cur = '${_gauge[key] ?? def}';
-    final label = opts.firstWhere((e) => e.$1 == cur,
-        orElse: () => (cur, cur));
+    final label = opts.firstWhere((e) => e.$1 == cur, orElse: () => (cur, cur));
     return ListTile(
       dense: true,
       title: Text(title, style: const TextStyle(fontSize: 14)),
@@ -716,15 +759,13 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
           const Icon(Icons.chevron_right, size: 18),
         ],
       ),
-      onTap: () => _pick(
-          title,
-          opts.map((e) => (e, '$e $unit')).toList(),
+      onTap: () => _pick(title, opts.map((e) => (e, '$e $unit')).toList(),
           (v) => _setField(key, v),
           selected: cur),
     );
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 }
-
-

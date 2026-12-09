@@ -22,6 +22,7 @@ class ApSettingsPage extends StatefulWidget {
 class _ApSettingsPageState extends State<ApSettingsPage> {
   Uint8List? _buf;
   final Map<String, int> _values = {};
+
   /// 长按 2 秒强制解锁过的字段（本次页面会话有效）
   final Set<String> _forced = <String>{};
   String _msg = '正在读取模块参数…';
@@ -131,7 +132,9 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
     return !_forced.contains(id);
   }
 
-  void _toast(String s) { R1Toast.show(context, s); }
+  void _toast(String s) {
+    R1Toast.show(context, s);
+  }
 
   Future<void> _write(Map<String, int> patches, String label) async {
     if (!ble.ble.isConnected) {
@@ -273,13 +276,12 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
   Widget _card(String section, IconData icon) {
     final order = _order[section] ?? const <String>[];
     // rand 是「滚轮操作时间」的二级开关，不单独成行、不计入项数
-    final items = _fields()
-        .where((f) => f.section == section && f.id != 'rand')
-        .toList()
-      ..sort((a, b) {
-        final ia = order.indexOf(a.id), ib = order.indexOf(b.id);
-        return (ia < 0 ? 999 : ia).compareTo(ib < 0 ? 999 : ib);
-      });
+    final items =
+        _fields().where((f) => f.section == section && f.id != 'rand').toList()
+          ..sort((a, b) {
+            final ia = order.indexOf(a.id), ib = order.indexOf(b.id);
+            return (ia < 0 ? 999 : ia).compareTo(ib < 0 ? 999 : ib);
+          });
     return Container(
       decoration: BoxDecoration(
         color: R1Theme.card,
@@ -334,8 +336,7 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
           Expanded(
             child: Text('时间随机',
                 style: TextStyle(
-                    fontSize: 12.2,
-                    color: on ? R1Theme.main : R1Theme.sub)),
+                    fontSize: 12.2, color: on ? R1Theme.main : R1Theme.sub)),
           ),
           Transform.scale(
             scale: .82,
@@ -375,8 +376,8 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(f.desc,
-                            style: TextStyle(
-                                fontSize: 11.8, color: R1Theme.sub)),
+                            style:
+                                TextStyle(fontSize: 11.8, color: R1Theme.sub)),
                       ),
                   ],
                 ),
@@ -408,9 +409,7 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
                               ? R1Theme.pri.withValues(alpha: .14)
                               : Colors.transparent,
                           border: Border.all(
-                            color: v == val
-                                ? R1Theme.pri
-                                : R1Theme.line,
+                            color: v == val ? R1Theme.pri : R1Theme.line,
                           ),
                           borderRadius: BorderRadius.circular(16),
                         ),
@@ -418,9 +417,8 @@ class _ApSettingsPageState extends State<ApSettingsPage> {
                           name,
                           style: TextStyle(
                             fontSize: 12.5,
-                            fontWeight: v == val
-                                ? FontWeight.w700
-                                : FontWeight.w400,
+                            fontWeight:
+                                v == val ? FontWeight.w700 : FontWeight.w400,
                             color: on
                                 ? (v == val ? R1Theme.pri : R1Theme.main)
                                 : R1Theme.sub,
@@ -486,11 +484,11 @@ class _HoldRing extends StatefulWidget {
 
 class _HoldRingState extends State<_HoldRing>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(seconds: 2))
-    ..addStatusListener((st) {
-      if (st == AnimationStatus.completed) widget.onComplete();
-    });
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(seconds: 2))
+        ..addStatusListener((st) {
+          if (st == AnimationStatus.completed) widget.onComplete();
+        });
 
   @override
   void dispose() {

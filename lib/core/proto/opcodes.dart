@@ -120,6 +120,7 @@ abstract final class VehicleCmd {
   /// 关闭前电机 = 47（官方 `offMotor(47)`；开启 = 46）
   static const int offFrontMotor = 47;
   static const int onFrontMotor = 46;
+
   /// 关闭后电机 = 51（官方 `offMotor(51)`；开启 = 50）
   static const int offRearMotor = 51;
   static const int onRearMotor = 50;
@@ -232,12 +233,16 @@ abstract final class FunCmd {
 abstract final class OpOta {
   /// 准备升级 [is_app, UID×14]
   static const int prepare = 0x55;
+
   /// 开始升级 [is_app, UID×14]
   static const int start = 0x53;
+
   /// 写数据页 [seqHi, seqLo, data...]（页大小 1024+2）
   static const int page = 0x57;
+
   /// 校验读取 [indexHi, indexLo, UID×14]
   static const int verify = 0x52;
+
   /// 升级完成 [is_app, UID×14]
   static const int done = 0x45;
 }

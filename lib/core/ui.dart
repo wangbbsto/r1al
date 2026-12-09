@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-
 /// 居中提示卡（对齐《提示卡（居中提醒）弹出动画·制作要点》定稿规范）。
 ///
 /// 三段独立时间线叠加（不是简单淡入淡出）：
@@ -38,12 +37,12 @@ class R1Toast {
     String message, {
     bool ok = false,
     String? subtitle,
+
     /// 失败类 950ms、成功类 700ms（更利落，一眼即收）
     bool err = false,
     Duration? duration,
   }) {
-    final d = duration ??
-        Duration(milliseconds: err ? 950 : 700);
+    final d = duration ?? Duration(milliseconds: err ? 950 : 700);
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
     // 同内容防抖：2s 内重复触发同一提示直接忽略，
@@ -124,8 +123,7 @@ class _ToastHost extends StatefulWidget {
   State<_ToastHost> createState() => _ToastHostState();
 }
 
-class _ToastHostState extends State<_ToastHost>
-    with TickerProviderStateMixin {
+class _ToastHostState extends State<_ToastHost> with TickerProviderStateMixin {
   late final AnimationController _in = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: _kScaleMs),
@@ -213,127 +211,128 @@ class _ToastHostState extends State<_ToastHost>
         child: DefaultTextStyle.merge(
           style: widget.baseStyle,
           child: Center(
-          child: AnimatedBuilder(
-            animation: _in,
-            builder: (_, child) {
-              // 透明度按 t/0.4 映射：前 160ms 淡入，之后恒为 1；
-              // 反播时前 160ms 归零、缩放继续走完剩余 240ms，天然等价 CSS 的
-              // 0.16s 淡出 + 0.40s 缩放回退。
-              final opacity = (_in.value / 0.4).clamp(0.0, 1.0);
-              return Opacity(
-                opacity: opacity,
-                child: Transform.scale(scale: _scale.value, child: child),
-              );
-            },
-            child: Container(
-              width: _width,
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
-              decoration: BoxDecoration(
-                color: cardBg,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF0C101A).withValues(alpha: 0.40),
-                    blurRadius: 60,
-                    spreadRadius: -18,
-                    offset: const Offset(0, 24),
-                  ),
-                  BoxShadow(
-                    color: const Color(0xFF121418).withValues(alpha: 0.05),
-                    blurRadius: 0,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: ringBg,
-                      shape: BoxShape.circle,
+            child: AnimatedBuilder(
+              animation: _in,
+              builder: (_, child) {
+                // 透明度按 t/0.4 映射：前 160ms 淡入，之后恒为 1；
+                // 反播时前 160ms 归零、缩放继续走完剩余 240ms，天然等价 CSS 的
+                // 0.16s 淡出 + 0.40s 缩放回退。
+                final opacity = (_in.value / 0.4).clamp(0.0, 1.0);
+                return Opacity(
+                  opacity: opacity,
+                  child: Transform.scale(scale: _scale.value, child: child),
+                );
+              },
+              child: Container(
+                width: _width,
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+                decoration: BoxDecoration(
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF0C101A).withValues(alpha: 0.40),
+                      blurRadius: 60,
+                      spreadRadius: -18,
+                      offset: const Offset(0, 24),
                     ),
-                    child: AnimatedBuilder(
-                      animation: _tick,
-                      builder: (_, __) => CustomPaint(
-                        size: const Size.square(42),
-                        painter: _StrokePainter(
-                          // 延迟 80ms 在控制器里建模，禁止 initState + Future.delayed
-                          progress: ((_tick.value * _kTickMs - _kTickDelayMs) /
-                                  (_kTickMs - _kTickDelayMs))
-                              .clamp(0.0, 1.0),
-                          ok: widget.ok,
-                          color: iconC,
+                    BoxShadow(
+                      color: const Color(0xFF121418).withValues(alpha: 0.05),
+                      blurRadius: 0,
+                      spreadRadius: 1,
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: ringBg,
+                        shape: BoxShape.circle,
+                      ),
+                      child: AnimatedBuilder(
+                        animation: _tick,
+                        builder: (_, __) => CustomPaint(
+                          size: const Size.square(42),
+                          painter: _StrokePainter(
+                            // 延迟 80ms 在控制器里建模，禁止 initState + Future.delayed
+                            progress:
+                                ((_tick.value * _kTickMs - _kTickDelayMs) /
+                                        (_kTickMs - _kTickDelayMs))
+                                    .clamp(0.0, 1.0),
+                            ok: widget.ok,
+                            color: iconC,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    widget.message,
-                    textAlign: TextAlign.center,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      height: 1.2,
-                      letterSpacing: 0.3,
-                      fontWeight: FontWeight.w600,
-                      color: titleC,
-                      // 防止根部 errorTextStyle 的黄色双下划线透上来
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-                  if (widget.subtitle != null &&
-                      widget.subtitle!.isNotEmpty) ...[
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 10),
                     Text(
-                      widget.subtitle!,
+                      widget.message,
                       textAlign: TextAlign.center,
-                      maxLines: 2,
+                      maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.45,
-                        letterSpacing: 0.2,
-                        color: subC,
+                        fontSize: 15,
+                        height: 1.2,
+                        letterSpacing: 0.3,
+                        fontWeight: FontWeight.w600,
+                        color: titleC,
+                        // 防止根部 errorTextStyle 的黄色双下划线透上来
                         decoration: TextDecoration.none,
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    height: 2,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(2),
-                      child: Stack(
-                        children: [
-                          Positioned.fill(child: ColoredBox(color: trackC)),
-                          Positioned.fill(
-                            child: AnimatedBuilder(
-                              animation: _bar,
-                              builder: (_, __) => FractionallySizedBox(
-                                // 必须显式 centerLeft：默认 center 会两端对称收缩
-                                alignment: Alignment.centerLeft,
-                                widthFactor: 1 - _bar.value,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: fillC,
-                                    borderRadius: BorderRadius.circular(2),
+                    if (widget.subtitle != null &&
+                        widget.subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.subtitle!,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.45,
+                          letterSpacing: 0.2,
+                          color: subC,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 2,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: Stack(
+                          children: [
+                            Positioned.fill(child: ColoredBox(color: trackC)),
+                            Positioned.fill(
+                              child: AnimatedBuilder(
+                                animation: _bar,
+                                builder: (_, __) => FractionallySizedBox(
+                                  // 必须显式 centerLeft：默认 center 会两端对称收缩
+                                  alignment: Alignment.centerLeft,
+                                  widthFactor: 1 - _bar.value,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: fillC,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
             ),
           ),
         ),

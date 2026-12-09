@@ -84,6 +84,7 @@ class GaugeState {
       '0x${light.toRadixString(16).toUpperCase().padLeft(2, '0')}';
   String get frunk => frunkOpen ? '开' : '关';
   String get trunk => trunkOpen ? '开' : '关';
+
   /// 兼容：旧代码把胎压当单个字符串用（左前）
   String get pressure => pressures.first;
   String get powerKw => '$totalKw KW';

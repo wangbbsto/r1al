@@ -47,10 +47,13 @@ class R1Theme {
   static Color get sub => _dark ? _dSub : _lSub;
   static Color get pri => _dark ? _dPri : _lPri;
   static Color get pri2 => _dark ? _dPri2 : _lPri2;
-  static Color get green => _dark ? const Color(0xFF34D399) : const Color(0xFF059669);
+  static Color get green =>
+      _dark ? const Color(0xFF34D399) : const Color(0xFF059669);
   static Color get greenBright => const Color(0xFF22D37E);
-  static Color get danger => _dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
-  static Color get warn => _dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+  static Color get danger =>
+      _dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+  static Color get warn =>
+      _dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
   static Color get swon => _dark ? _dPri : _lPri;
   static Color get swoff => _dark ? _dSwOff : _lSwOff;
   static Color get line => _dark ? _dLine : _lLine;
@@ -117,7 +120,9 @@ class R1Theme {
         scrolledUnderElevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(
-            fontSize: 22, fontWeight: FontWeight.w800, color: mainc,
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            color: mainc,
             fontFamily: fontFamily),
         iconTheme: IconThemeData(color: pric),
       ),
@@ -132,8 +137,7 @@ class R1Theme {
           borderRadius: BorderRadius.circular(20),
           side: BorderSide(color: line2c),
         ),
-        insetPadding:
-            const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
         clipBehavior: Clip.antiAlias,
         titleTextStyle: TextStyle(
           fontSize: 16,
@@ -173,8 +177,7 @@ class R1Theme {
               ? swonc
               : swoffc.withValues(alpha: 0.9),
         ),
-        trackOutlineColor:
-            const WidgetStatePropertyAll(Colors.transparent),
+        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: cardc,
@@ -202,8 +205,7 @@ class R1Theme {
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(radius)),
           padding: const EdgeInsets.symmetric(vertical: 14),
-          textStyle:
-              const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -271,9 +273,7 @@ class R1Section extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
         child: Text(title,
             style: TextStyle(
-                fontSize: 12,
-                color: R1Theme.sub,
-                fontWeight: FontWeight.w700)),
+                fontSize: 12, color: R1Theme.sub, fontWeight: FontWeight.w700)),
       );
 }
 

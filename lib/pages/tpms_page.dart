@@ -84,13 +84,14 @@ class _TpmsPageState extends State<TpmsPage> {
         scrolledUnderElevation: 0,
         title: Text('TPMS 胎压',
             style: TextStyle(
-                fontSize: 17, fontWeight: FontWeight.w700, color: R1Theme.main)),
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: R1Theme.main)),
         actions: [
           IconButton(
             tooltip: _acquired ? '停止订阅' : '订阅',
             onPressed: _acquired ? _stop : _subscribe,
-            icon: Icon(
-                _acquired ? Icons.pause_circle : Icons.play_circle,
+            icon: Icon(_acquired ? Icons.pause_circle : Icons.play_circle,
                 color: R1Theme.pri),
           ),
         ],
@@ -110,45 +111,46 @@ class _TpmsPageState extends State<TpmsPage> {
                   ],
                 ),
               ),
-          Divider(height: 12, color: R1Theme.line2),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(12),
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: _tireCard(0, '左前')),
-                    const SizedBox(width: 10),
-                    Expanded(child: _tireCard(1, '右前')),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(child: _tireCard(2, '左后')),
-                    const SizedBox(width: 10),
-                    Expanded(child: _tireCard(3, '右后')),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _grid([
-                  ('车机 SOC', _g.batteryPercent),
-                  ('剩余续航', _g.remainRange),
-                  ('电池温度', _g.batteryTemp),
-                  ('电芯电压', _g.cellVoltage),
-                  ('里程', _g.odometer),
-                  ('胎压单位', 'bar'),
-                ]),
-                const SizedBox(height: 8),
-                Text(
-                  '胎压来源：0xB0 车辆状态帧 byte8-11（0x00/0xFF 视为无传感器）。'
-                  '直读蓝牙胎压传感器需要模块额外协议支持。',
-                  style: TextStyle(color: R1Theme.sub, fontSize: 11, height: 1.6),
-                ),
-              ],
+            Divider(height: 12, color: R1Theme.line2),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _tireCard(0, '左前')),
+                      const SizedBox(width: 10),
+                      Expanded(child: _tireCard(1, '右前')),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: _tireCard(2, '左后')),
+                      const SizedBox(width: 10),
+                      Expanded(child: _tireCard(3, '右后')),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  _grid([
+                    ('车机 SOC', _g.batteryPercent),
+                    ('剩余续航', _g.remainRange),
+                    ('电池温度', _g.batteryTemp),
+                    ('电芯电压', _g.cellVoltage),
+                    ('里程', _g.odometer),
+                    ('胎压单位', 'bar'),
+                  ]),
+                  const SizedBox(height: 8),
+                  Text(
+                    '胎压来源：0xB0 车辆状态帧 byte8-11（0x00/0xFF 视为无传感器）。'
+                    '直读蓝牙胎压传感器需要模块额外协议支持。',
+                    style: TextStyle(
+                        color: R1Theme.sub, fontSize: 11, height: 1.6),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
         ),
       ),
     );

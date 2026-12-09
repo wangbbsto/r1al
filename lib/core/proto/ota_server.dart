@@ -15,7 +15,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class OtaServer {
   static const String defaultHost = 'www.iffrc.com';
   static const String path = '/ffkj/user/ble.php';
-  static const Duration timeout = Duration(seconds: 15); // 官方 update=15s / getinfo=10s
+  static const Duration timeout =
+      Duration(seconds: 15); // 官方 update=15s / getinfo=10s
 
   OtaServerException? lastError;
 
@@ -60,13 +61,13 @@ class OtaServer {
       };
 
   static Future<Map<String, dynamic>> post(Map<String, Object> params) async {
-    final body =
-        params.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent('${e.value}')}').join('&');
+    final body = params.entries
+        .map((e) => '${e.key}=${Uri.encodeQueryComponent('${e.value}')}')
+        .join('&');
     final client = HttpClient()..connectionTimeout = timeout;
     try {
-      final req = await client
-          .postUrl(Uri.parse(await baseUrl()))
-          .timeout(timeout);
+      final req =
+          await client.postUrl(Uri.parse(await baseUrl())).timeout(timeout);
       req.headers.contentType =
           ContentType('application', 'x-www-form-urlencoded', charset: 'utf-8');
       req.add(utf8.encode(body));
@@ -136,10 +137,13 @@ class OtaServer {
       final hex = resp['hex'];
       if (hex is List && hex.isNotEmpty) {
         noProgress = 0;
-        final check = resp['CheckCode'] is List ? resp['CheckCode'] as List : null;
+        final check =
+            resp['CheckCode'] is List ? resp['CheckCode'] as List : null;
         for (var i = 0; i < hex.length; i++) {
           fullHex.add('${hex[i]}');
-          fullChk.add(check != null && i < check.length ? (check[i] as num).toInt() : 0);
+          fullChk.add(check != null && i < check.length
+              ? (check[i] as num).toInt()
+              : 0);
         }
         onProgress?.call(fullHex.length, pageCount);
       } else {
@@ -212,8 +216,8 @@ class OtaServer {
     final t = s.trim();
     if (t.isEmpty || t.length.isOdd) return null;
     try {
-      return Uint8List.fromList(
-          List.generate(t.length ~/ 2, (i) => int.parse(t.substring(i * 2, i * 2 + 2), radix: 16)));
+      return Uint8List.fromList(List.generate(t.length ~/ 2,
+          (i) => int.parse(t.substring(i * 2, i * 2 + 2), radix: 16)));
     } catch (_) {
       return null;
     }

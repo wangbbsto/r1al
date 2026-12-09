@@ -77,7 +77,8 @@ class _AssistPageState extends State<AssistPage> {
       _toast('先连接蓝牙');
       return;
     }
-    final out = A3Settings.merge(_buf ?? Uint8List(A3Settings.frameLen), {f.id: value});
+    final out =
+        A3Settings.merge(_buf ?? Uint8List(A3Settings.frameLen), {f.id: value});
     try {
       await ble.ble.writeParams(out);
       setState(() {
@@ -100,7 +101,7 @@ class _AssistPageState extends State<AssistPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
               child: Text(f.name,
-                  style:  TextStyle(
+                  style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: R1Theme.main)),
@@ -122,8 +123,7 @@ class _AssistPageState extends State<AssistPage> {
                                       ? FontWeight.w700
                                       : FontWeight.w400)),
                       trailing: (_values[f.id] ?? f.defaultValue) == val
-                          ?  Icon(Icons.check,
-                              color: R1Theme.pri, size: 20)
+                          ? Icon(Icons.check, color: R1Theme.pri, size: 20)
                           : null,
                       onTap: () => Navigator.pop(ctx, val),
                     ),
@@ -138,7 +138,9 @@ class _AssistPageState extends State<AssistPage> {
     await _writeField(f, idx);
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -155,7 +157,7 @@ class _AssistPageState extends State<AssistPage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(_msg,
-                    style:  TextStyle(fontSize: 12, color: R1Theme.sub)),
+                    style: TextStyle(fontSize: 12, color: R1Theme.sub)),
               ),
             Card(
               child: Column(
@@ -185,7 +187,7 @@ class _AssistPageState extends State<AssistPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(f.name,
-                    style:  TextStyle(
+                    style: TextStyle(
                         fontSize: 14,
                         color: R1Theme.main,
                         fontWeight: FontWeight.w600)),
@@ -195,8 +197,7 @@ class _AssistPageState extends State<AssistPage> {
                     child: Text(f.desc,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style:  TextStyle(
-                            fontSize: 11, color: R1Theme.sub)),
+                        style: TextStyle(fontSize: 11, color: R1Theme.sub)),
                   ),
               ],
             ),
@@ -225,14 +226,13 @@ class _AssistPageState extends State<AssistPage> {
                       f.options.any((o) => o.$1 == cur)
                           ? f.options.firstWhere((o) => o.$1 == cur).$2
                           : (f.options.isEmpty ? '' : f.options.first.$2),
-                      style:  TextStyle(
+                      style: TextStyle(
                           fontSize: 12,
                           color: R1Theme.pri,
                           fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(width: 4),
-                     Icon(Icons.arrow_drop_down,
-                        size: 16, color: R1Theme.pri),
+                    Icon(Icons.arrow_drop_down, size: 16, color: R1Theme.pri),
                   ],
                 ),
               ),

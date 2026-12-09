@@ -58,8 +58,7 @@ Widget _bg() => Container(
 Widget _app(String msg, {String? sub, bool ok = false, bool dark = false}) =>
     MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: (dark ? R1Theme.dark : R1Theme.light)(
-          fontFamily: 'NotoSansCJK'),
+      theme: (dark ? R1Theme.dark : R1Theme.light)(fontFamily: 'NotoSansCJK'),
       home: Scaffold(
         body: Builder(builder: (ctx) {
           return Stack(
@@ -92,8 +91,8 @@ Future<void> _shoot(WidgetTester tester, Widget app, String name,
   await tester.pump(const Duration(milliseconds: 700));
   // ignore: avoid_print
   if (keepShadows) debugDisableShadows = false;
-  await expectLater(find.byType(MaterialApp),
-      matchesGoldenFile('goldens/$name.png'));
+  await expectLater(
+      find.byType(MaterialApp), matchesGoldenFile('goldens/$name.png'));
   if (keepShadows) debugDisableShadows = true;
   // 走完停留 + 收起，避免 Timer 泄漏
   await tester.pump(const Duration(milliseconds: 1200));
@@ -118,7 +117,8 @@ void main() {
     await _shoot(
         tester,
         _app('开启强制升级模式失败',
-            sub: 'MissingPluginException: No implementation found for method start'),
+            sub:
+                'MissingPluginException: No implementation found for method start'),
         'toast_02_fail',
         keepShadows: true);
   });

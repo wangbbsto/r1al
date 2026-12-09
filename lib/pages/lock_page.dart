@@ -78,8 +78,7 @@ class _LockPageState extends State<LockPage> {
     });
   }
 
-  static String _mmss(int s) =>
-      s >= 60 ? '${s ~/ 60} 分 ${s % 60} 秒' : '$s 秒';
+  static String _mmss(int s) => s >= 60 ? '${s ~/ 60} 分 ${s % 60} 秒' : '$s 秒';
 
   /// 冷却 / 锁定期间每秒刷新一次
   void _startTick() {
@@ -219,7 +218,8 @@ class _LockPageState extends State<LockPage> {
                         if (connected)
                           const Text('已连接',
                               style: TextStyle(
-                                  fontSize: 12, color: Colors.green,
+                                  fontSize: 12,
+                                  color: Colors.green,
                                   fontWeight: FontWeight.w600)),
                       ],
                     ),
@@ -248,19 +248,16 @@ class _LockPageState extends State<LockPage> {
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(
-                                      strokeWidth: 2))
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2))
                               : const Icon(Icons.chevron_right, size: 18),
-                          onTap: _connecting.isEmpty
-                              ? () => _connect(d)
-                              : null,
+                          onTap: _connecting.isEmpty ? () => _connect(d) : null,
                         ),
                     if (!connected && !_scanning && results.isEmpty)
                       const Padding(
                         padding: EdgeInsets.only(top: 8),
                         child: Text('没有找到设备，确认模块已上电后再扫一次',
-                            style:
-                                TextStyle(fontSize: 12, color: Colors.grey)),
+                            style: TextStyle(fontSize: 12, color: Colors.grey)),
                       ),
                   ],
                 ),
@@ -350,7 +347,8 @@ class _LockPageState extends State<LockPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(_err,
-                        style: const TextStyle(color: Colors.red, fontSize: 13)),
+                        style:
+                            const TextStyle(color: Colors.red, fontSize: 13)),
                     if (_err.contains('权限') || _err.contains('授权'))
                       TextButton.icon(
                         onPressed: () => openAppSettings(),

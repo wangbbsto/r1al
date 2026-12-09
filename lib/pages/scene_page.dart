@@ -93,7 +93,8 @@ class _ScenePageState extends State<ScenePage> {
     });
     final c = Completer<Uint8List>();
     final sub = ble.ble.rxFrames.listen((f) {
-      if (f.type == Op.shortcutCfg && f.data.length == ShortcutCodec.configLen) {
+      if (f.type == Op.shortcutCfg &&
+          f.data.length == ShortcutCodec.configLen) {
         if (!c.isCompleted) c.complete(f.data);
       }
     });
@@ -177,7 +178,8 @@ class _ScenePageState extends State<ScenePage> {
         title: const Text('重命名场景'),
         content: TextField(
           controller: ctrl,
-          decoration: const InputDecoration(hintText: '场景名称', border: OutlineInputBorder()),
+          decoration: const InputDecoration(
+              hintText: '场景名称', border: OutlineInputBorder()),
         ),
         actions: [
           TextButton(
@@ -209,7 +211,8 @@ class _ScenePageState extends State<ScenePage> {
               child: const Text('取消')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
+              child:
+                  const Text('删除', style: TextStyle(color: Colors.redAccent))),
         ],
       ),
     );
@@ -331,7 +334,8 @@ class _ScenePageState extends State<ScenePage> {
   }
 
   // ---- 编解码（官方 C914FCA5 mergeEntries/removeEntries）----
-  List<ShortcutEntry> _mergeEntries(List<ShortcutEntry> base, List<ShortcutEntry> add) {
+  List<ShortcutEntry> _mergeEntries(
+      List<ShortcutEntry> base, List<ShortcutEntry> add) {
     final out = List.of(base);
     for (final e in add) {
       if (!out.any((x) => x.btn == e.btn && x.fun == e.fun)) out.add(e);
@@ -339,18 +343,23 @@ class _ScenePageState extends State<ScenePage> {
     return out;
   }
 
-  List<ShortcutEntry> _removeEntries(List<ShortcutEntry> base, List<ShortcutEntry> rm) {
+  List<ShortcutEntry> _removeEntries(
+      List<ShortcutEntry> base, List<ShortcutEntry> rm) {
     return base
         .where((x) => !rm.any((e) => e.btn == x.btn && e.fun == x.fun))
         .toList();
   }
 
   String _btnName(int code) =>
-      ModuleCatalog.buttonName(code) ?? 'TSL 按钮 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      ModuleCatalog.buttonName(code) ??
+      'TSL 按钮 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
   String _funName(int code) =>
-      ModuleCatalog.actionName(code) ?? '模块动作 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      ModuleCatalog.actionName(code) ??
+      '模块动作 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -504,8 +513,7 @@ class _ScenePageState extends State<ScenePage> {
                     ),
                     IconButton(
                       icon: const Icon(Icons.close, size: 20),
-                      onPressed: () =>
-                          setState(() => _bindOpen = false),
+                      onPressed: () => setState(() => _bindOpen = false),
                     ),
                   ],
                 ),
@@ -594,10 +602,8 @@ class _SceneRule {
     if (raw is! List) return [];
     return raw
         .whereType<Map<String, dynamic>>()
-        .map((e) => ShortcutEntry(
-            int.tryParse('${e['slot']}') ?? 0,
-            int.tryParse('${e['btn']}') ?? 0,
-            int.tryParse('${e['fun']}') ?? 0))
+        .map((e) => ShortcutEntry(int.tryParse('${e['slot']}') ?? 0,
+            int.tryParse('${e['btn']}') ?? 0, int.tryParse('${e['fun']}') ?? 0))
         .toList();
   }
 }

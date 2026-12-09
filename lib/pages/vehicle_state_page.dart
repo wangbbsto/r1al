@@ -90,7 +90,9 @@ class _VehicleStatePageState extends State<VehicleStatePage> {
         scrolledUnderElevation: 0,
         title: Text('仪表盘',
             style: TextStyle(
-                fontSize: 17, fontWeight: FontWeight.w700, color: R1Theme.main)),
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: R1Theme.main)),
         actions: [
           if (_lastAt != null)
             Padding(
@@ -105,8 +107,7 @@ class _VehicleStatePageState extends State<VehicleStatePage> {
           IconButton(
             tooltip: _acquired ? '停止订阅' : '订阅',
             onPressed: _acquired ? _stop : _subscribe,
-            icon: Icon(
-                _acquired ? Icons.pause_circle : Icons.play_circle,
+            icon: Icon(_acquired ? Icons.pause_circle : Icons.play_circle,
                 color: R1Theme.green),
           ),
         ],
@@ -128,61 +129,61 @@ class _VehicleStatePageState extends State<VehicleStatePage> {
               ),
             Divider(height: 12, color: R1Theme.line2),
             Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(12),
-              children: [
-                _gaugeCard(),
-                const SizedBox(height: 10),
-                _tireCard(),
-                const SizedBox(height: 10),
-                _doorsCard(),
-                const SizedBox(height: 10),
-                _gridCard([
-                  ('档位', _g.gearLabel),
-                  ('转向', _g.turnLabel),
-                  ('自动驾驶', _g.autoPilotLabel),
-                  ('超速', _g.speedLimit > 0 ? '${_g.speedLimit} km/h' : '- -'),
-                ]),
-                const SizedBox(height: 10),
-                _gridCard([
-                  ('加速踏板', _g.accel),
-                  ('前电机', '${_g.frontKw} kW'),
-                  ('后电机', '${_g.rearKw} kW'),
-                  ('合计功率', '${_g.totalKw} kW'),
-                ]),
-                const SizedBox(height: 10),
-                _gridCard([
-                  ('里程', _g.odometer),
-                  ('海拔', _g.altitude),
-                  ('灯光', _g.lightHex),
-                  ('手扶提醒', _g.handsOn ? '提示' : '正常'),
-                ]),
-                const SizedBox(height: 10),
-                _gridCard([
-                  ('电池加热', _g.battHeatLabel),
-                  ('电芯电压', _g.cellVoltage),
-                  ('电池温度', _g.batteryTemp),
-                  ('剩余续航', _g.remainRange),
-                ]),
-                const SizedBox(height: 10),
-                _gridCard([
-                  ('鼓风机', '${_g.hvacBlowerRpm} RPM'),
-                  ('蒸发器', '${_g.evapWatts} W'),
-                  ('座舱温度', _g.cabinTemp),
-                  ('环境温度', _g.ambient),
-                ]),
-                const SizedBox(height: 10),
-                _gridCard([
-                  ('盲区', _g.blindSpotText),
-                  ('屏幕常亮', _g.keepScreenOn ? '开' : '关'),
-                  ('前备箱', _g.frunk),
-                  ('后备箱', _g.trunk),
-                ]),
-              ],
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  _gaugeCard(),
+                  const SizedBox(height: 10),
+                  _tireCard(),
+                  const SizedBox(height: 10),
+                  _doorsCard(),
+                  const SizedBox(height: 10),
+                  _gridCard([
+                    ('档位', _g.gearLabel),
+                    ('转向', _g.turnLabel),
+                    ('自动驾驶', _g.autoPilotLabel),
+                    ('超速', _g.speedLimit > 0 ? '${_g.speedLimit} km/h' : '- -'),
+                  ]),
+                  const SizedBox(height: 10),
+                  _gridCard([
+                    ('加速踏板', _g.accel),
+                    ('前电机', '${_g.frontKw} kW'),
+                    ('后电机', '${_g.rearKw} kW'),
+                    ('合计功率', '${_g.totalKw} kW'),
+                  ]),
+                  const SizedBox(height: 10),
+                  _gridCard([
+                    ('里程', _g.odometer),
+                    ('海拔', _g.altitude),
+                    ('灯光', _g.lightHex),
+                    ('手扶提醒', _g.handsOn ? '提示' : '正常'),
+                  ]),
+                  const SizedBox(height: 10),
+                  _gridCard([
+                    ('电池加热', _g.battHeatLabel),
+                    ('电芯电压', _g.cellVoltage),
+                    ('电池温度', _g.batteryTemp),
+                    ('剩余续航', _g.remainRange),
+                  ]),
+                  const SizedBox(height: 10),
+                  _gridCard([
+                    ('鼓风机', '${_g.hvacBlowerRpm} RPM'),
+                    ('蒸发器', '${_g.evapWatts} W'),
+                    ('座舱温度', _g.cabinTemp),
+                    ('环境温度', _g.ambient),
+                  ]),
+                  const SizedBox(height: 10),
+                  _gridCard([
+                    ('盲区', _g.blindSpotText),
+                    ('屏幕常亮', _g.keepScreenOn ? '开' : '关'),
+                    ('前备箱', _g.frunk),
+                    ('后备箱', _g.trunk),
+                  ]),
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
   }
@@ -236,8 +237,7 @@ class _VehicleStatePageState extends State<VehicleStatePage> {
                                 color: R1Theme.main)),
                       ),
                       Text(' ${_g.unit}',
-                          style:
-                              TextStyle(fontSize: 12, color: R1Theme.sub)),
+                          style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                     ],
                   ),
                   const SizedBox(height: 2),
@@ -270,9 +270,7 @@ class _VehicleStatePageState extends State<VehicleStatePage> {
         ),
         child: Text(text,
             style: TextStyle(
-                color: R1Theme.pri,
-                fontSize: 12,
-                fontWeight: FontWeight.w700)),
+                color: R1Theme.pri, fontSize: 12, fontWeight: FontWeight.w700)),
       );
 
   /// 四轮胎压 + 刹车温度（官方 gauge tires 区）
@@ -355,8 +353,7 @@ class _VehicleStatePageState extends State<VehicleStatePage> {
                 child: Row(
                   children: [
                     Expanded(child: _kv(rows[i])),
-                    if (i + 1 < rows.length)
-                      Expanded(child: _kv(rows[i + 1])),
+                    if (i + 1 < rows.length) Expanded(child: _kv(rows[i + 1])),
                   ],
                 ),
               ),

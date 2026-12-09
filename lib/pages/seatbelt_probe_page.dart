@@ -78,8 +78,8 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
     final fr = _decode(raw);
     if (fr == null) return false;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final eligible =
-        (t.stage == 'buckled' || t.stage == 'unbuckled') && now >= t.settleUntil;
+    final eligible = (t.stage == 'buckled' || t.stage == 'unbuckled') &&
+        now >= t.settleUntil;
     final frame = _Frame(
       at: now,
       elapsedMs: max(0, now - t.startedAt),
@@ -116,18 +116,29 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
           if (r == null) {
             if (t.bitStats.length >= 4096) return;
             r = _BitStat(
-                canIdHex: fr.canIdHex, byteIndex: byteIndex, bit: bit, mask: 1 << bit);
+                canIdHex: fr.canIdHex,
+                byteIndex: byteIndex,
+                bit: bit,
+                mask: 1 << bit);
             t.bitStats[key] = r;
           }
           final seg = t.activeSegmentStats[key] ?? (on: 0, total: 0);
           final on = (byte & r.mask) != 0;
-          final cntKey = t.stage == 'buckled' ? 'buckledTotal' : 'unbuckledTotal';
+          final cntKey =
+              t.stage == 'buckled' ? 'buckledTotal' : 'unbuckledTotal';
           final onKey = t.stage == 'buckled' ? 'buckledOn' : 'unbuckledOn';
-          r.buckledTotal = cntKey == 'buckledTotal' ? r.buckledTotal + 1 : r.buckledTotal;
-          r.unbuckledTotal = cntKey == 'unbuckledTotal' ? r.unbuckledTotal + 1 : r.unbuckledTotal;
-          r.buckledOn = onKey == 'buckledOn' ? r.buckledOn + (on ? 1 : 0) : r.buckledOn;
-          r.unbuckledOn = onKey == 'unbuckledOn' ? r.unbuckledOn + (on ? 1 : 0) : r.unbuckledOn;
-          t.activeSegmentStats[key] = (on: seg.on + (on ? 1 : 0), total: seg.total + 1);
+          r.buckledTotal =
+              cntKey == 'buckledTotal' ? r.buckledTotal + 1 : r.buckledTotal;
+          r.unbuckledTotal = cntKey == 'unbuckledTotal'
+              ? r.unbuckledTotal + 1
+              : r.unbuckledTotal;
+          r.buckledOn =
+              onKey == 'buckledOn' ? r.buckledOn + (on ? 1 : 0) : r.buckledOn;
+          r.unbuckledOn = onKey == 'unbuckledOn'
+              ? r.unbuckledOn + (on ? 1 : 0)
+              : r.unbuckledOn;
+          t.activeSegmentStats[key] =
+              (on: seg.on + (on ? 1 : 0), total: seg.total + 1);
         }
       });
     }
@@ -147,7 +158,11 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
     if (changed) t.segmentNo += 1;
     t.settleUntil = DateTime.now().millisecondsSinceEpoch + _settleMs;
     t.activeSegmentStats = {};
-    t.markers.add((at: DateTime.now().millisecondsSinceEpoch, stage: stage, label: label));
+    t.markers.add((
+      at: DateTime.now().millisecondsSinceEpoch,
+      stage: stage,
+      label: label
+    ));
     if (mounted) setState(() {});
     _toast('已标记：$label');
   }
@@ -155,12 +170,19 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
   /// 官方 u()：当前段结算到 bitStats 的段统计
   void _settleActive(_ProbeSession t) {
     if (t.stage != 'buckled' && t.stage != 'unbuckled') return;
-    final segKey = t.stage == 'buckled' ? 'buckledSegments' : 'unbuckledSegments';
+    final segKey =
+        t.stage == 'buckled' ? 'buckledSegments' : 'unbuckledSegments';
     t.activeSegmentStats.forEach((key, v) {
       final r = t.bitStats[key];
       if (r == null) return;
       final segMap = r.segments[segKey];
-      final st = v.total >= 2 ? (v.on / v.total >= 0.9 ? 'on' : v.on / v.total <= 0.1 ? 'off' : 'unstable') : '';
+      final st = v.total >= 2
+          ? (v.on / v.total >= 0.9
+              ? 'on'
+              : v.on / v.total <= 0.1
+                  ? 'off'
+                  : 'unstable')
+          : '';
       if (st.isNotEmpty && segMap != null) segMap[st] = (segMap[st] ?? 0) + 1;
     });
     t.activeSegmentStats = {};
@@ -190,7 +212,11 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
       t.bitStats = {};
     }
     t.listening = false;
-    t.markers.add((at: DateTime.now().millisecondsSinceEpoch, stage: t.stage, label: '停止采集'));
+    t.markers.add((
+      at: DateTime.now().millisecondsSinceEpoch,
+      stage: t.stage,
+      label: '停止采集'
+    ));
     if (mounted) setState(() {});
     _toast('采集已停止，可以复制报告');
   }
@@ -213,23 +239,26 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
       if (t.stage == 'buckled' || t.stage == 'unbuckled') {
         final s = _segLabel(t.activeSegmentStats[key]);
         if (s.isNotEmpty) {
-          final segMap =
-              r.segments[t.stage == 'buckled' ? 'buckledSegments' : 'unbuckledSegments'];
+          final segMap = r.segments[
+              t.stage == 'buckled' ? 'buckledSegments' : 'unbuckledSegments'];
           if (segMap != null) segMap[s] = (segMap[s] ?? 0) + 1;
         }
       }
       if (r.buckledTotal < 2 || r.unbuckledTotal < 2) return;
       if (_segCount(r.segments['buckledSegments']) < 2) return;
       if (_segCount(r.segments['unbuckledSegments']) < 2) return;
-      final buckledRate = r.buckledTotal == 0 ? 0.0 : r.buckledOn / r.buckledTotal;
-      final unbuckledRate = r.unbuckledTotal == 0 ? 0.0 : r.unbuckledOn / r.unbuckledTotal;
+      final buckledRate =
+          r.buckledTotal == 0 ? 0.0 : r.buckledOn / r.buckledTotal;
+      final unbuckledRate =
+          r.unbuckledTotal == 0 ? 0.0 : r.unbuckledOn / r.unbuckledTotal;
       final dir = buckledRate > unbuckledRate;
       final segMatch = dir
           ? (r.segments['buckledSegments']?['on'] ?? 0) +
               (r.segments['unbuckledSegments']?['off'] ?? 0)
           : (r.segments['buckledSegments']?['off'] ?? 0) +
               (r.segments['unbuckledSegments']?['on'] ?? 0);
-      final segTotal = _segCount(r.segments['buckledSegments']) + _segCount(r.segments['unbuckledSegments']);
+      final segTotal = _segCount(r.segments['buckledSegments']) +
+          _segCount(r.segments['unbuckledSegments']);
       final frameScore = (buckledRate - unbuckledRate).abs().toDouble();
       final segmentScore = segTotal == 0 ? 0.0 : segMatch / segTotal;
       final score = min(frameScore, segmentScore);
@@ -258,7 +287,11 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
   static String _segLabel(({int on, int total})? v) {
     if (v == null || v.total < 2) return '';
     final r = v.on / v.total;
-    return r >= 0.9 ? 'on' : r <= 0.1 ? 'off' : 'unstable';
+    return r >= 0.9
+        ? 'on'
+        : r <= 0.1
+            ? 'off'
+            : 'unstable';
   }
 
   static int _segCount(Map<String, int>? m) =>
@@ -281,13 +314,15 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
       buf.add('暂无稳定候选，请至少各保持已系/未系状态并重复多轮');
     } else {
       cands.asMap().forEach((i, e) {
-        buf.add('${i + 1}. ${e.canIdHex} data[${e.byteIndex}] mask=0x${e.mask.toRadixString(16).toUpperCase()} ${e.direction} score=${e.score.toStringAsFixed(3)} 帧=${e.buckledTotal}/${e.unbuckledTotal} 稳定段=${e.buckledSegmentTotal}/${e.unbuckledSegmentTotal}');
+        buf.add(
+            '${i + 1}. ${e.canIdHex} data[${e.byteIndex}] mask=0x${e.mask.toRadixString(16).toUpperCase()} ${e.direction} score=${e.score.toStringAsFixed(3)} 帧=${e.buckledTotal}/${e.unbuckledTotal} 稳定段=${e.buckledSegmentTotal}/${e.unbuckledSegmentTotal}');
       });
     }
     buf.add('');
     buf.add('阶段标记');
     for (final m in t.markers) {
-      buf.add('[${((m.at - t.startedAt) / 1000).toStringAsFixed(3)}s] ${m.label}');
+      buf.add(
+          '[${((m.at - t.startedAt) / 1000).toStringAsFixed(3)}s] ${m.label}');
     }
     buf.add('');
     buf.add('候选相关原始帧（各轮过渡期/稳定期按 CAN ID 保留首尾样本，最多 1200 条）');
@@ -310,7 +345,8 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
       sample = [for (var i = 0; i < 1200; i++) sample[(i * step).floor()]];
     }
     for (final e in sample) {
-      buf.add('[${(e.elapsedMs / 1000).toStringAsFixed(3)}s][$e.stage][${e.eligible ? '稳定' : '过渡'}] ${e.canIdHex} data=${_hex(e.data)} raw=${e.rawHex}');
+      buf.add(
+          '[${(e.elapsedMs / 1000).toStringAsFixed(3)}s][$e.stage][${e.eligible ? '稳定' : '过渡'}] ${e.canIdHex} data=${_hex(e.data)} raw=${e.rawHex}');
     }
     return buf.join('\n');
   }
@@ -328,7 +364,9 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
     return b.join();
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -363,11 +401,12 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
                   children: [
                     Row(
                       children: [
-                        Icon(stageText == '等待开始'
-                            ? Icons.bluetooth_disabled
-                            : t!.listening
-                                ? Icons.record_voice_over
-                                : Icons.check_circle,
+                        Icon(
+                            stageText == '等待开始'
+                                ? Icons.bluetooth_disabled
+                                : t!.listening
+                                    ? Icons.record_voice_over
+                                    : Icons.check_circle,
                             color: t == null || !t.listening
                                 ? Colors.grey
                                 : t.listening
@@ -406,8 +445,7 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed:
-                        t != null && t.listening ? _stop : null,
+                    onPressed: t != null && t.listening ? _stop : null,
                     icon: const Icon(Icons.stop, size: 18),
                     label: const Text('停止'),
                   ),
@@ -419,16 +457,18 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
               children: [
                 Expanded(
                   child: FilledButton.tonal(
-                    onPressed:
-                        t != null && t.listening ? () => _mark('unbuckled', '主驾安全带未系') : null,
+                    onPressed: t != null && t.listening
+                        ? () => _mark('unbuckled', '主驾安全带未系')
+                        : null,
                     child: const Text('标记未系'),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: FilledButton.tonal(
-                    onPressed:
-                        t != null && t.listening ? () => _mark('buckled', '主驾安全带已系') : null,
+                    onPressed: t != null && t.listening
+                        ? () => _mark('buckled', '主驾安全带已系')
+                        : null,
                     child: const Text('标记已系'),
                   ),
                 ),
@@ -589,12 +629,18 @@ class _BitStat {
       ..buckledTotal = o.buckledTotal
       ..unbuckledOn = o.unbuckledOn
       ..unbuckledTotal = o.unbuckledTotal;
-    n.segments['buckledSegments']!['on'] = o.segments['buckledSegments']!['on']!;
-    n.segments['buckledSegments']!['off'] = o.segments['buckledSegments']!['off']!;
-    n.segments['buckledSegments']!['unstable'] = o.segments['buckledSegments']!['unstable']!;
-    n.segments['unbuckledSegments']!['on'] = o.segments['unbuckledSegments']!['on']!;
-    n.segments['unbuckledSegments']!['off'] = o.segments['unbuckledSegments']!['off']!;
-    n.segments['unbuckledSegments']!['unstable'] = o.segments['unbuckledSegments']!['unstable']!;
+    n.segments['buckledSegments']!['on'] =
+        o.segments['buckledSegments']!['on']!;
+    n.segments['buckledSegments']!['off'] =
+        o.segments['buckledSegments']!['off']!;
+    n.segments['buckledSegments']!['unstable'] =
+        o.segments['buckledSegments']!['unstable']!;
+    n.segments['unbuckledSegments']!['on'] =
+        o.segments['unbuckledSegments']!['on']!;
+    n.segments['unbuckledSegments']!['off'] =
+        o.segments['unbuckledSegments']!['off']!;
+    n.segments['unbuckledSegments']!['unstable'] =
+        o.segments['unbuckledSegments']!['unstable']!;
     return n;
   }
 }

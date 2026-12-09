@@ -193,7 +193,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                 children: [
                   Expanded(
                     child: Text(items[i].$1,
-                        style:  TextStyle(
+                        style: TextStyle(
                             fontSize: 14,
                             color: R1Theme.main,
                             fontWeight: FontWeight.w600)),
@@ -235,7 +235,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                     ),
                     child: Center(
                       child: Text(items[i].$1,
-                          style:  TextStyle(
+                          style: TextStyle(
                               fontSize: 12,
                               color: R1Theme.main,
                               fontWeight: FontWeight.w600)),
@@ -257,7 +257,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
         padding: const EdgeInsets.all(12),
         child: Column(
           children: [
-             Row(
+            Row(
               children: [
                 Expanded(
                     child: Center(
@@ -470,7 +470,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                     ),
                     child: Center(
                       child: Text(doors[i].$2,
-                          style:  TextStyle(
+                          style: TextStyle(
                               fontSize: 12,
                               color: R1Theme.main,
                               fontWeight: FontWeight.w600)),
@@ -513,7 +513,6 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
       await ble.ble.execFun(code);
     } catch (_) {}
   }
-
 
   // ---------------- 车身控制（官方 body-car 热区图） ----------------
 
@@ -571,15 +570,13 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                 ? R1Theme.pri.withValues(alpha: .12)
                 : R1Theme.card.withValues(alpha: .92),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-                color: unlock ? R1Theme.pri : R1Theme.line2),
+            border: Border.all(color: unlock ? R1Theme.pri : R1Theme.line2),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(unlock ? Icons.lock_open : Icons.lock,
-                  size: 18,
-                  color: unlock ? R1Theme.pri : R1Theme.sub),
+                  size: 18, color: unlock ? R1Theme.pri : R1Theme.sub),
               const SizedBox(height: 2),
               Text(unlock ? '解锁' : '锁定',
                   style: TextStyle(
@@ -739,9 +736,13 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                         height: 26,
                         radius: BorderRadius.circular(8)),
                     Positioned(
-                        left: 88, top: 186, child: lockBtn('解锁', VehicleCmd.unlock, unlock: true)),
+                        left: 88,
+                        top: 186,
+                        child: lockBtn('解锁', VehicleCmd.unlock, unlock: true)),
                     Positioned(
-                        left: 152, top: 186, child: lockBtn('锁定', VehicleCmd.lock, unlock: false)),
+                        left: 152,
+                        top: 186,
+                        child: lockBtn('锁定', VehicleCmd.lock, unlock: false)),
                   ],
                 ),
               ),
@@ -816,8 +817,8 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                     decoration: BoxDecoration(
                         color: R1Theme.cardSoft,
                         borderRadius: BorderRadius.circular(8)),
-                    child: Icon(Icons.edit_outlined,
-                        size: 15, color: R1Theme.pri),
+                    child:
+                        Icon(Icons.edit_outlined, size: 15, color: R1Theme.pri),
                   ),
                 ),
                 const Spacer(),
@@ -863,8 +864,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                       cmd: dirs[i].$1,
                       label: dirs[i].$2,
                       onSend: (c) => _sendVehicle(c, dirs[i].$2),
-                      onStop: () =>
-                          _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
+                      onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
                     ),
                   ),
                 ],
@@ -967,8 +967,8 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                       color: on
                           ? R1Theme.pri.withValues(alpha: .14)
                           : Colors.transparent,
-                      border: Border.all(
-                          color: on ? R1Theme.pri : R1Theme.line),
+                      border:
+                          Border.all(color: on ? R1Theme.pri : R1Theme.line),
                       borderRadius: BorderRadius.circular(17),
                     ),
                     child: FittedBox(
@@ -1010,15 +1010,14 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
       );
     }
 
-    final fields = A3Settings.fields
-        .where((f) => f.section == '座舱便利')
-        .toList();
+    final fields = A3Settings.fields.where((f) => f.section == '座舱便利').toList();
     return Card(
       child: Column(
         children: [
           for (var i = 0; i < fields.length; i++) ...[
             if (i > 0)
-              Divider(height: 1, indent: 14, endIndent: 14, color: R1Theme.line),
+              Divider(
+                  height: 1, indent: 14, endIndent: 14, color: R1Theme.line),
             row(fields[i]),
           ],
         ],
@@ -1089,8 +1088,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                             color: R1Theme.main)),
                     const SizedBox(height: 3),
                     Text('当前操作 · ${_wheelSide == 0 ? '左滚轮' : '右滚轮'}',
-                        style:
-                            TextStyle(fontSize: 12, color: R1Theme.sub)),
+                        style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                   ],
                 ),
                 const Spacer(),
@@ -1140,13 +1138,17 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    Align(alignment: const Alignment(0, -0.66),
+                    Align(
+                        alignment: const Alignment(0, -0.66),
                         child: key(keys[1].$2, keys[1].$1)),
-                    Align(alignment: const Alignment(0, 0.66),
+                    Align(
+                        alignment: const Alignment(0, 0.66),
                         child: key(keys[2].$2, keys[2].$1)),
-                    Align(alignment: const Alignment(-0.66, 0),
+                    Align(
+                        alignment: const Alignment(-0.66, 0),
                         child: key(keys[3].$2, keys[3].$1, center: false)),
-                    Align(alignment: const Alignment(0.66, 0),
+                    Align(
+                        alignment: const Alignment(0.66, 0),
                         child: key(keys[4].$2, keys[4].$1, center: false)),
                     key('确认', keys[0].$1, center: true),
                   ],
@@ -1220,10 +1222,11 @@ class _HoldPadState extends State<_HoldPad> {
         duration: const Duration(milliseconds: 120),
         child: Container(
           decoration: BoxDecoration(
-            color: _holding ? R1Theme.pri.withValues(alpha: 0.12) : R1Theme.cardSoft,
+            color: _holding
+                ? R1Theme.pri.withValues(alpha: 0.12)
+                : R1Theme.cardSoft,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-                color: _holding ? R1Theme.pri : R1Theme.line2),
+            border: Border.all(color: _holding ? R1Theme.pri : R1Theme.line2),
           ),
           child: Center(
             child: Text(widget.label,
@@ -1236,5 +1239,4 @@ class _HoldPadState extends State<_HoldPad> {
       ),
     );
   }
-
 }

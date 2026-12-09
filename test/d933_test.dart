@@ -5,26 +5,26 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:real_tsl/core/proto/d933.dart';
 
-String _hexOf(Uint8List b) => b
-    .map((x) => x.toRadixString(16).padLeft(2, '0').toUpperCase())
-    .join(' ');
+String _hexOf(Uint8List b) =>
+    b.map((x) => x.toRadixString(16).padLeft(2, '0').toUpperCase()).join(' ');
 
 void main() {
   test('parseDebugInput 还原完整帧', () {
     // 官方输入格式 → 完整 8 字节帧
-    expect(_hexOf(Uint8List.fromList(
-            parseDebugInput('D933,01 01 01 01 00 EA')!)),
+    expect(
+        _hexOf(Uint8List.fromList(parseDebugInput('D933,01 01 01 01 00 EA')!)),
         'D9 33 01 01 01 01 00 EA');
-    expect(_hexOf(Uint8List.fromList(
-            parseDebugInput('D933,01 02 00 00 00 E9')!)),
+    expect(
+        _hexOf(Uint8List.fromList(parseDebugInput('D933,01 02 00 00 00 E9')!)),
         'D9 33 01 02 00 00 00 E9');
     // 0x 前缀 ID + 中文逗号
-    expect(_hexOf(Uint8List.fromList(
+    expect(
+        _hexOf(Uint8List.fromList(
             parseDebugInput('0x07FE，D9 01 0F 20 FF 00 00 00')!)),
         '07 FE D9 01 0F 20 FF 00 00 00');
     // 无逗号纯数据
-    expect(_hexOf(Uint8List.fromList(parseDebugInput('01 02 03')!)),
-        '01 02 03');
+    expect(
+        _hexOf(Uint8List.fromList(parseDebugInput('01 02 03')!)), '01 02 03');
     // 官方允许 3 位 CAN ID（D93 → 0x0093）
     expect(_hexOf(Uint8List.fromList(parseDebugInput('D93,01 01')!)),
         '0D 93 01 01');

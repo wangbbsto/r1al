@@ -85,18 +85,16 @@ void main() {
     expect(h.sent.last.$1, OpOta.start); // 不等待重连
   });
 
-  test('0x57 空帧（length=0）= ACK（官方 87&&0===length）', () {
+  test('0x57 空帧 = ACK（1.84 实测口径）', () {
     final h = _Harness(isApp: 1);
     h.ctrl.start(_Harness._bin);
     h.ctrl.onRx(OpOta.prepare, Uint8List.fromList([0]));
     h.ctrl.onRx(OpOta.start, Uint8List.fromList([1]));
-    final firstPage = h.sent.last.$2;
-    expect(firstPage.length, OtaBuilder.fixedPageSize);
-    // 空帧 ACK：应推进到下一页
+    expect(h.sent.last.$2.length, OtaBuilder.fixedPageSize);
     h.ctrl.onRx(OpOta.page, Uint8List(0));
     expect(h.sent.last.$1, OpOta.page);
-    // 第二页的序号应为 1
-    expect((h.sent.last.$2[0] << 8) | h.sent.last.$2[1], 1);
+    expect((h.sent.last.$2[0] << 8) | h.sent.last.$2[1], 1,
+        reason: '空帧 ACK 应推进到第 1 页');
   });
 
   test('0x57 回显整页（逐字节一致）= ACK', () {

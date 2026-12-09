@@ -34,8 +34,10 @@ class License {
   // Tsl控制 用独立存储键与独立盐，与 Tsl模块 的密码互不通用
   static const _kOk = kControl ? 'ctl_license_ok_v1' : 'r1al_license_ok_v1';
   static const _kId = kControl ? 'ctl_license_id_v1' : 'r1al_license_id_v1';
-  static const _kFail = kControl ? 'ctl_license_fail_v1' : 'r1al_license_fail_v1';
-  static const _kLock = kControl ? 'ctl_license_lock_v1' : 'r1al_license_lock_v1';
+  static const _kFail =
+      kControl ? 'ctl_license_fail_v1' : 'r1al_license_fail_v1';
+  static const _kLock =
+      kControl ? 'ctl_license_lock_v1' : 'r1al_license_lock_v1';
 
   /// 识别码 / 密码盐（两套算法不同，密码不可互换）
   static const _saltId2 = kControl ? '#TSLCTL' : '#R1AL';
@@ -144,8 +146,7 @@ class License {
     final sp = await SharedPreferences.getInstance();
     failCount = (sp.getInt(_kFail) ?? 0) + 1;
     if (failCount >= maxFails) {
-      lockUntilMs =
-          DateTime.now().millisecondsSinceEpoch + lockSeconds * 1000;
+      lockUntilMs = DateTime.now().millisecondsSinceEpoch + lockSeconds * 1000;
       failCount = 0;
       await sp.setInt(_kLock, lockUntilMs);
     }

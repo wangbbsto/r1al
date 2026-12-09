@@ -69,8 +69,10 @@ class _CfgPage {
   List<AdvRow> rows;
   _CfgPage(this.name, this.rows);
 
-  Map<String, dynamic> toJson() =>
-      {'name': name, 'rows': [for (final r in rows) r.toJson()]};
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'rows': [for (final r in rows) r.toJson()]
+      };
 
   static _CfgPage fromJson(Map<String, dynamic> m) => _CfgPage(
         (m['name'] as String?) ?? '',
@@ -329,8 +331,8 @@ class _D933PageState extends State<D933Page> {
                 onPressed: () {
                   for (final t in [onC.text.trim(), offC.text.trim()]) {
                     if (t.isNotEmpty && parseDebugInput(t) == null) {
-                      ScaffoldMessenger.of(ctx).showSnackBar(
-                          SnackBar(content: Text('命令格式无效：$t')));
+                      ScaffoldMessenger.of(ctx)
+                          .showSnackBar(SnackBar(content: Text('命令格式无效：$t')));
                       return;
                     }
                   }
@@ -416,8 +418,7 @@ class _D933PageState extends State<D933Page> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, c.text.trim()),
               child: const Text('保存')),
@@ -721,8 +722,7 @@ class _D933PageState extends State<D933Page> {
                             ),
                           ),
                           const SizedBox(width: 2),
-                          const Icon(Icons.expand_more,
-                              size: 15, color: _blue),
+                          const Icon(Icons.expand_more, size: 15, color: _blue),
                         ],
                       ),
                     ),
@@ -731,8 +731,8 @@ class _D933PageState extends State<D933Page> {
                   GestureDetector(
                     onTap: _toggleEdit,
                     child: Container(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 6),
                       decoration: BoxDecoration(
                         color: _editing ? _blue : const Color(0xFFEFEFF4),
                         borderRadius: BorderRadius.circular(999),
@@ -756,8 +756,8 @@ class _D933PageState extends State<D933Page> {
                 child: Text(
                   _editing ? '空白配置页\n点右上角 + 新增功能' : '该配置页暂无功能',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      fontSize: 13, color: _sub, height: 1.7),
+                  style:
+                      const TextStyle(fontSize: 13, color: _sub, height: 1.7),
                 ),
               )
             else
@@ -768,8 +768,7 @@ class _D933PageState extends State<D933Page> {
                     if (i != _rows.length - 1)
                       const Padding(
                         padding: EdgeInsets.only(left: 54),
-                        child:
-                            Divider(height: 1, thickness: 1, color: _line),
+                        child: Divider(height: 1, thickness: 1, color: _line),
                       ),
                   ],
                 ],

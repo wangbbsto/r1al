@@ -24,9 +24,8 @@ class BackupModel {
     BackupType(2, 'ble', '蓝牙按钮', 0xBA, [2], 0xBA),
   ];
 
-  static String hex(Uint8List b) => b
-      .map((v) => v.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join();
+  static String hex(Uint8List b) =>
+      b.map((v) => v.toRadixString(16).padLeft(2, '0').toUpperCase()).join();
 
   static Uint8List? unhex(String? s) {
     if (s == null || s.isEmpty) return null;
@@ -40,14 +39,17 @@ class BackupModel {
   }
 
   /// 生成官方 v3 兼容 JSON（可导出/导入）
-  static String toJson(String deviceId, List<({int id, String key, String name, String data})> items) {
+  static String toJson(String deviceId,
+      List<({int id, String key, String name, String data})> items) {
     final payload = jsonEncode({
       'app': 'TSL',
       'type': 'backup',
       'version': 3,
       'deviceId': deviceId,
-      'create_time':
-          DateTime.now().toIso8601String().replaceFirst('T', ' ').substring(0, 19),
+      'create_time': DateTime.now()
+          .toIso8601String()
+          .replaceFirst('T', ' ')
+          .substring(0, 19),
       'items': [
         for (final it in items)
           {

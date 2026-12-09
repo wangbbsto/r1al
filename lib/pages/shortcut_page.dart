@@ -50,9 +50,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
         _base = Uint8List.fromList(f.data);
         _entries = ShortcutCodec.parseEntries(_base);
         _loading = false;
-        _msg = _entries.isEmpty
-            ? '模块未配置快捷指令'
-            : '已加载 ${_entries.length} 条快捷指令';
+        _msg = _entries.isEmpty ? '模块未配置快捷指令' : '已加载 ${_entries.length} 条快捷指令';
       });
     }
   }
@@ -171,7 +169,8 @@ class _ShortcutPageState extends State<ShortcutPage> {
                 title: Text(group,
                     style: const TextStyle(fontWeight: FontWeight.w700))),
             for (final (name, _) in items)
-              ListTile(title: Text(name), onTap: () => Navigator.pop(ctx, name)),
+              ListTile(
+                  title: Text(name), onTap: () => Navigator.pop(ctx, name)),
           ],
         ),
       ),
@@ -235,10 +234,13 @@ class _ShortcutPageState extends State<ShortcutPage> {
         title: const Text('删除所有快捷指令？'),
         content: Text('将清空全部 ${_entries.length} 条快捷指令并写入模块'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
           TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
+              child:
+                  const Text('删除', style: TextStyle(color: Colors.redAccent))),
         ],
       ),
     );
@@ -247,12 +249,16 @@ class _ShortcutPageState extends State<ShortcutPage> {
     await _save();
   }
 
-  void _toast(String msg) { R1Toast.show(context, msg); }
+  void _toast(String msg) {
+    R1Toast.show(context, msg);
+  }
 
   String _btnName(int code) =>
-      ModuleCatalog.buttonName(code) ?? 'TSL 按钮 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      ModuleCatalog.buttonName(code) ??
+      'TSL 按钮 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
   String _funName(int code) =>
-      ModuleCatalog.actionName(code) ?? '模块动作 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      ModuleCatalog.actionName(code) ??
+      '模块动作 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
 
   @override
   Widget build(BuildContext context) {
@@ -289,139 +295,137 @@ class _ShortcutPageState extends State<ShortcutPage> {
                       child: Text(_msg,
                           style: TextStyle(
                               fontSize: 12,
-                              color: _loading
-                                  ? Colors.amber
-                                  : Colors.grey)),
+                              color: _loading ? Colors.amber : Colors.grey)),
                     ),
                   ],
                 ),
               ),
             const Divider(height: 12),
             Expanded(
-            child: _entries.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.touch_app_outlined,
-                            size: 48, color: Colors.grey),
-                        const SizedBox(height: 12),
-                        Text(_loading ? '同步中…' : '暂无快捷指令',
-                            style: const TextStyle(color: Colors.grey)),
-                        const SizedBox(height: 6),
-                        if (!_loading)
-                          TextButton.icon(
-                            onPressed: _load,
-                            icon: const Icon(Icons.refresh),
-                            label: const Text('重新同步模块'),
+              child: _entries.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.touch_app_outlined,
+                              size: 48, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          Text(_loading ? '同步中…' : '暂无快捷指令',
+                              style: const TextStyle(color: Colors.grey)),
+                          const SizedBox(height: 6),
+                          if (!_loading)
+                            TextButton.icon(
+                              onPressed: _load,
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('重新同步模块'),
+                            ),
+                        ],
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: _entries.length,
+                      itemBuilder: (_, i) {
+                        final e = _entries[i];
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text('槽 ${e.slot + 1}',
+                                        style: const TextStyle(
+                                            color: Colors.blueGrey,
+                                            fontSize: 12,
+                                            fontFamily: 'monospace')),
+                                    const Spacer(),
+                                    IconButton(
+                                      tooltip: '删除',
+                                      iconSize: 18,
+                                      onPressed: () => _remove(i),
+                                      icon: const Icon(Icons.close,
+                                          color: Colors.grey),
+                                    ),
+                                  ],
+                                ),
+                                InkWell(
+                                  onTap: () => _edit(i, btn: true),
+                                  child: Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 4),
+                                    child: Row(
+                                      children: [
+                                        const SizedBox(
+                                            width: 64, child: Text('按钮/事件')),
+                                        Expanded(
+                                            child: Text(_btnName(e.btn),
+                                                style: const TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.w600))),
+                                        const Icon(Icons.chevron_right,
+                                            size: 18, color: Colors.grey),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: () => _edit(i, btn: false),
+                                  child: Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 4),
+                                    child: Row(
+                                      children: [
+                                        const SizedBox(
+                                            width: 64, child: Text('动作')),
+                                        Expanded(
+                                            child: Text(_funName(e.fun),
+                                                style: const TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.w600))),
+                                        IconButton(
+                                          tooltip: '执行测试',
+                                          iconSize: 18,
+                                          onPressed: () => _exec(e.slot),
+                                          icon: const Icon(Icons.play_arrow,
+                                              color: Color(0xFF3CBE7E)),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                      ],
+                        );
+                      },
                     ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: _entries.length,
-                    itemBuilder: (_, i) {
-                      final e = _entries[i];
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text('槽 ${e.slot + 1}',
-                                      style: const TextStyle(
-                                          color: Colors.blueGrey,
-                                          fontSize: 12,
-                                          fontFamily: 'monospace')),
-                                  const Spacer(),
-                                  IconButton(
-                                    tooltip: '删除',
-                                    iconSize: 18,
-                                    onPressed: () => _remove(i),
-                                    icon: const Icon(Icons.close,
-                                        color: Colors.grey),
-                                  ),
-                                ],
-                              ),
-                              InkWell(
-                                onTap: () => _edit(i, btn: true),
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 4),
-                                  child: Row(
-                                    children: [
-                                      const SizedBox(
-                                          width: 64,
-                                          child: Text('按钮/事件')),
-                                      Expanded(
-                                          child: Text(_btnName(e.btn),
-                                              style: const TextStyle(
-                                                  fontWeight:
-                                                      FontWeight.w600))),
-                                      const Icon(Icons.chevron_right,
-                                          size: 18, color: Colors.grey),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              InkWell(
-                                onTap: () => _edit(i, btn: false),
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 4),
-                                  child: Row(
-                                    children: [
-                                      const SizedBox(width: 64, child: Text('动作')),
-                                      Expanded(
-                                          child: Text(_funName(e.fun),
-                                              style: const TextStyle(
-                                                  fontWeight:
-                                                      FontWeight.w600))),
-                                      IconButton(
-                                        tooltip: '执行测试',
-                                        iconSize: 18,
-                                        onPressed: () => _exec(e.slot),
-                                        icon: const Icon(Icons.play_arrow,
-                                            color: Color(0xFF3CBE7E)),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _add,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新增指令'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                OutlinedButton(
-                  onPressed: _entries.isEmpty ? null : _removeAll,
-                  child: const Text('删除全部'),
-                ),
-              ],
             ),
-          ),
-        ],
-      ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _add,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('新增指令'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    onPressed: _entries.isEmpty ? null : _removeAll,
+                    child: const Text('删除全部'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
