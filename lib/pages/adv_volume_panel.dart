@@ -1,0 +1,710 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show FontFeature;
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+
+import '../app.dart';
+import '../core/proto/adv_volume.dart';
+import '../core/proto/opcodes.dart';
+import '../core/proto/settings.dart';
+import '../core/theme.dart';
+import '../core/ui.dart';
+
+/// 高级功能 · 音量开关面板（R1al 与 Tsl 共用）
+///
+/// - 顶部“当前提示音音量”胶囊，点数字原位弹出窄轮；
+/// - 4 路开关照搬指令开关的 1–4；
+/// - 音量写入 beep，D9 只读 S1–S4；
+/// - 只在用户操作时写 beep，进入页面不主动写。
+class AdvVolumePanel extends StatefulWidget {
+  final bool showHeading;
+  final EdgeInsets padding;
+
+  const AdvVolumePanel({
+    super.key,
+    this.showHeading = false,
+    this.padding = const EdgeInsets.fromLTRB(16, 14, 16, 18),
+  });
+
+  @override
+  State<AdvVolumePanel> createState() => _AdvVolumePanelState();
+}
+
+class _AdvVolumePanelState extends State<AdvVolumePanel> {
+  final GlobalKey _stackKey = GlobalKey();
+  final GlobalKey _chipKey = GlobalKey();
+
+  int _volume = 25;
+  bool _d9Ok = false;
+  bool _writing = false;
+  bool _wheelOpen = false;
+  double _wheelTop = 240;
+  double _wheelRight = 16;
+
+  final List<bool> _states = [true, false, true, false];
+
+  StreamSubscription? _rxSub;
+  Timer? _writeTimer;
+  Timer? _d9Timeout;
+  Timer? _closeTimer;
+
+  late FixedExtentScrollController _wheelCtrl =
+      FixedExtentScrollController(initialItem: _volume ~/ 5);
+
+  static const _icons = [
+    Icons.traffic,
+    Icons.speed,
+    Icons.autorenew,
+    Icons.directions_car,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    _readConfig();
+    _queryD9();
+  }
+
+  @override
+  void dispose() {
+    _writeTimer?.cancel();
+    _d9Timeout?.cancel();
+    _closeTimer?.cancel();
+    _wheelCtrl.dispose();
+    _rxSub?.cancel();
+    if (ble.ble.isConnected) {
+      unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
+    }
+    super.dispose();
+  }
+
+  void _toast(String msg, {bool err = false}) {
+    if (!mounted) return;
+    R1Toast.show(context, msg, err: err);
+  }
+
+  void _onFrame(({int type, Uint8List data}) f) {
+    if (f.type == Op.queryInfo) {
+      _applyConfig(f.data);
+      return;
+    }
+    if (f.type != Op.custom) return;
+    final status = AdvD9Status.parse(f.data);
+    if (status == null) return;
+    _d9Timeout?.cancel();
+    _closeTimer?.cancel();
+    _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
+    if (!mounted) return;
+    setState(() {
+      _d9Ok = true;
+      for (var i = 0; i < 4; i++) {
+        _states[i] = status.values[i];
+      }
+    });
+  }
+
+  void _applyConfig(Uint8List cfg) {
+    if (cfg.length <= 26) return;
+    SettingsField? beep;
+    for (final f in A3Settings.fields) {
+      if (f.id == 'beep') {
+        beep = f;
+        break;
+      }
+    }
+    if (beep == null) return;
+    final raw = A3Settings.decodeField(cfg, beep);
+    final pct = advBeepPercent(raw);
+    if (pct == null || pct == _volume) return;
+    if (!mounted) return;
+    setState(() => _volume = pct);
+    if (_wheelOpen) {
+      _wheelCtrl.dispose();
+      _wheelCtrl = FixedExtentScrollController(initialItem: pct ~/ 5);
+    }
+  }
+
+  Future<void> _readConfig() async {
+    final cfg = ble.ble.configBytes;
+    if (cfg != null && cfg.length > 26) {
+      _applyConfig(cfg);
+      return;
+    }
+    if (!ble.ble.isConnected) return;
+    try {
+      await ble.ble.queryInfo();
+    } catch (_) {}
+  }
+
+  Future<void> _queryD9() async {
+    if (!ble.ble.isConnected) return;
+    _d9Timeout?.cancel();
+    _closeTimer?.cancel();
+    _d9Timeout = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted) return;
+      setState(() => _d9Ok = false);
+      _closeChannel();
+    });
+    try {
+      await ble.ble.sendDebugCan(advD9QueryId, advD9QueryData);
+      _closeTimer = Timer(const Duration(milliseconds: 1600), _closeChannel);
+    } catch (_) {
+      _d9Timeout?.cancel();
+    }
+  }
+
+  void _closeChannel() {
+    if (!ble.ble.isConnected) return;
+    unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
+  }
+
+  Future<bool> _writeBeep(int percent) async {
+    if (!ble.ble.isConnected) {
+      _toast('先连接蓝牙', err: true);
+      return false;
+    }
+    final base = ble.ble.configBytes;
+    if (base == null || base.length <= 26) {
+      _toast('正在等待模块同步设置');
+      try {
+        await ble.ble.queryInfo();
+      } catch (_) {}
+      return false;
+    }
+    final out = A3Settings.merge(base, {'beep': advBeepRaw(percent)});
+    try {
+      await ble.ble.writeParams(out);
+      return true;
+    } catch (e) {
+      _toast('设置失败：$e', err: true);
+      return false;
+    }
+  }
+
+  Future<void> _applyPercent(int percent, {bool mapSwitch = true}) async {
+    if (_writing) return;
+    final old = _volume;
+    final oldStates = List<bool>.from(_states);
+    setState(() {
+      _volume = percent;
+      if (mapSwitch) _mapVolume(percent);
+    });
+    _writing = true;
+    final ok = await _writeBeep(percent);
+    if (!ok) {
+      if (mounted) {
+        setState(() {
+          _volume = old;
+          for (var i = 0; i < 4; i++) {
+            _states[i] = oldStates[i];
+          }
+        });
+      }
+      _writing = false;
+      return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    await _queryD9();
+    _writing = false;
+  }
+
+  void _mapVolume(int percent) {
+    for (var i = 0; i < advVolumePresets.length; i++) {
+      final p = advVolumePresets[i];
+      if (percent == p.on) _states[i] = true;
+      if (percent == p.off) _states[i] = false;
+    }
+  }
+
+  Future<void> _toggle(int i, bool value) async {
+    if (_writing) return;
+    final p = advVolumePresets[i];
+    final target = value ? p.on : p.off;
+    final old = _volume;
+    setState(() {
+      _states[i] = value;
+      _volume = target;
+    });
+    _writing = true;
+    final ok = await _writeBeep(target);
+    if (!ok) {
+      if (mounted) {
+        setState(() {
+          _states[i] = !value;
+          _volume = old;
+        });
+      }
+      _writing = false;
+      return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    await _queryD9();
+    _writing = false;
+  }
+
+  Future<void> _reread() async {
+    if (!ble.ble.isConnected) {
+      _toast('先连接蓝牙', err: true);
+      return;
+    }
+    await _readConfig();
+    await _queryD9();
+    if (mounted) _toast('正在重新读取');
+  }
+
+  void _toggleWheel() {
+    setState(() {
+      _wheelOpen = !_wheelOpen;
+      if (_wheelOpen) {
+        _wheelCtrl.dispose();
+        _wheelCtrl = FixedExtentScrollController(initialItem: _volume ~/ 5);
+      }
+    });
+    if (_wheelOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _positionWheel());
+    }
+  }
+
+  void _positionWheel() {
+    final chip = _chipKey.currentContext?.findRenderObject() as RenderBox?;
+    final stack = _stackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (chip == null || stack == null || !mounted) return;
+    final offset = chip.localToGlobal(Offset.zero, ancestor: stack);
+    setState(() {
+      _wheelTop = offset.dy + chip.size.height + 6;
+      _wheelRight =
+          math.max(4, stack.size.width - (offset.dx + chip.size.width) - 8);
+    });
+  }
+
+  void _onWheelChanged(int percent) {
+    if (mounted) setState(() => _volume = percent);
+    _writeTimer?.cancel();
+    _writeTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _applyPercent(percent);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      key: _stackKey,
+      clipBehavior: Clip.none,
+      children: [
+        SingleChildScrollView(
+          padding: widget.padding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (widget.showHeading) ...[
+                _heading(),
+                const SizedBox(height: 10),
+              ],
+              _syncLine(),
+              const SizedBox(height: 9),
+              _volumeCard(),
+              const SizedBox(height: 12),
+              _switchCard(),
+              const SizedBox(height: 12),
+              _rereadButton(),
+            ],
+          ),
+        ),
+        if (_wheelOpen)
+          Positioned(
+            top: _wheelTop,
+            right: _wheelRight,
+            child: _MiniWheel(
+              controller: _wheelCtrl,
+              volume: _volume,
+              onChanged: _onWheelChanged,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _heading() {
+    return Row(
+      children: [
+        Text(
+          '音量开关',
+          style: TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w800,
+            color: R1Theme.main,
+            letterSpacing: -0.2,
+          ),
+        ),
+        const Spacer(),
+        Container(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          decoration: BoxDecoration(
+            color: R1Theme.pri.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: R1Theme.pri.withValues(alpha: 0.28)),
+          ),
+          child: Text(
+            '4 路',
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: R1Theme.pri,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _syncLine() {
+    final connected = ble.ble.isConnected;
+    final color = _d9Ok ? R1Theme.green : R1Theme.sub;
+    return Row(
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 7),
+        Text(
+          !connected ? '未连接' : (_d9Ok ? '已获取开关状态' : '读取中…'),
+          style: TextStyle(fontSize: 11, color: R1Theme.sub, height: 1.2),
+        ),
+      ],
+    );
+  }
+
+  Widget _volumeCard() {
+    return Container(
+      height: 54,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        color: R1Theme.card,
+        borderRadius: BorderRadius.circular(R1Theme.radius),
+      ),
+      child: Row(
+        children: [
+          Text(
+            '当前提示音音量',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: R1Theme.main,
+            ),
+          ),
+          const Spacer(),
+          GestureDetector(
+            key: _chipKey,
+            behavior: HitTestBehavior.opaque,
+            onTap: _toggleWheel,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              padding: const EdgeInsets.fromLTRB(10, 6, 7, 6),
+              decoration: BoxDecoration(
+                color: _wheelOpen
+                    ? R1Theme.pri.withValues(alpha: 0.16)
+                    : R1Theme.pri.withValues(alpha: 0.09),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color:
+                      R1Theme.pri.withValues(alpha: _wheelOpen ? 0.48 : 0.26),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$_volume%',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: R1Theme.pri,
+                      height: 1.1,
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Icon(
+                    _wheelOpen
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 14,
+                    color: R1Theme.pri,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _switchCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: R1Theme.card,
+        borderRadius: BorderRadius.circular(R1Theme.radius),
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < advVolumePresets.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: R1Theme.line2,
+                indent: 54,
+                endIndent: 14,
+              ),
+            _row(i),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _row(int i) {
+    final p = advVolumePresets[i];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 26,
+            child: Icon(_icons[i], size: 22, color: R1Theme.pri),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  p.name,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: R1Theme.main,
+                    height: 1.2,
+                  ),
+                ),
+                if (p.desc.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    p.desc,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: R1Theme.sub,
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 3),
+                Text.rich(
+                  TextSpan(
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: R1Theme.sub,
+                      height: 1.2,
+                    ),
+                    children: [
+                      const TextSpan(text: '开 '),
+                      TextSpan(
+                        text: '${p.on}%',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: R1Theme.main,
+                        ),
+                      ),
+                      const TextSpan(text: ' · 关 '),
+                      TextSpan(
+                        text: '${p.off}%',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: R1Theme.main,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Transform.scale(
+            scale: 0.9,
+            child: CupertinoSwitch(
+              value: _states[i],
+              activeTrackColor: R1Theme.pri,
+              onChanged: _writing ? null : (v) => _toggle(i, v),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rereadButton() {
+    return SizedBox(
+      width: double.infinity,
+      height: 42,
+      child: OutlinedButton.icon(
+        onPressed: _reread,
+        icon: Icon(Icons.refresh_rounded, size: 16, color: R1Theme.pri),
+        label: Text(
+          '重新读取状态',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: R1Theme.pri,
+          ),
+        ),
+        style: OutlinedButton.styleFrom(
+          backgroundColor: R1Theme.card,
+          side: BorderSide(color: R1Theme.line2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniWheel extends StatelessWidget {
+  final FixedExtentScrollController controller;
+  final int volume;
+  final ValueChanged<int> onChanged;
+
+  const _MiniWheel({
+    required this.controller,
+    required this.volume,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = volume ~/ 5;
+    return SizedBox(
+      width: 88,
+      height: 132,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            top: -4,
+            right: 30,
+            child: Transform.rotate(
+              angle: math.pi / 4,
+              child: Container(
+                width: 9,
+                height: 9,
+                decoration: BoxDecoration(color: R1Theme.card),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            left: 4,
+            child: Container(
+              width: 80,
+              height: 116,
+              decoration: BoxDecoration(
+                color: R1Theme.card,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: R1Theme.line2),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.20),
+                    blurRadius: 22,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: 46.4,
+                    left: 6,
+                    right: 6,
+                    height: 23.2,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: R1Theme.pri.withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(11),
+                      child: ScrollConfiguration(
+                        behavior: const _ProtoScrollBehavior(),
+                        child: ListWheelScrollView.useDelegate(
+                          controller: controller,
+                          itemExtent: 23.2,
+                          diameterRatio: 1.7,
+                          perspective: 0.0015,
+                          squeeze: 1.0,
+                          physics: const FixedExtentScrollPhysics(),
+                          overAndUnderCenterOpacity: 1.0,
+                          onSelectedItemChanged: (i) => onChanged(i * 5),
+                          childDelegate: ListWheelChildBuilderDelegate(
+                            childCount: 21,
+                            builder: (context, i) {
+                              final dist = (i - selected).abs();
+                              final active = dist == 0;
+                              final color = active
+                                  ? R1Theme.pri
+                                  : (dist == 1
+                                      ? R1Theme.sub
+                                      : R1Theme.sub.withValues(alpha: 0.62));
+                              return Center(
+                                child: Text(
+                                  '${i * 5}%',
+                                  style: TextStyle(
+                                    fontSize: active ? 12.0 : 11.0,
+                                    fontWeight: active
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                    color: color,
+                                    height: 1.0,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures()
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProtoScrollBehavior extends MaterialScrollBehavior {
+  const _ProtoScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.trackpad,
+      };
+}

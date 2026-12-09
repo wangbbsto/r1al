@@ -1,0 +1,96 @@
+/// 高级功能 · 提示音音量开关（4 路）
+///
+/// 音量是“一次性开/关信号”：
+///   ① 开 5% / 关 10%
+///   ② 开 15% / 关 20%
+///   ③ 开 25% / 关 30%
+///   ④ 开 35% / 关 40%
+/// 同一个开档重复设置仍是同一个值，不会自动跳到关档；要关必须切到关档。
+library;
+
+import 'dart:typed_data';
+
+class AdvVolumePreset {
+  final String name;
+  final String desc;
+  final int on;
+  final int off;
+
+  const AdvVolumePreset(this.name, this.desc, this.on, this.off);
+}
+
+const List<AdvVolumePreset> advVolumePresets = [
+  AdvVolumePreset('红绿灯感知', '绿灯丝滑起步 Pro', 5, 10),
+  AdvVolumePreset('屏蔽道路限速', '含车内摄像头屏蔽', 15, 20),
+  AdvVolumePreset('Eap', '', 25, 30),
+  AdvVolumePreset('解锁 85 米召唤', '', 35, 40),
+];
+
+/// UI 百分比 → 模块设置 beep 的 raw 值（官方 settings.dart 的 beep options）
+const Map<int, int> _rawByPercent = {
+  0: 0,
+  5: 1,
+  10: 2,
+  15: 3,
+  20: 4,
+  25: 5,
+  30: 6,
+  35: 7,
+  40: 8,
+  45: 9,
+  50: 10,
+  55: 20,
+  60: 30,
+  65: 50,
+  70: 70,
+  75: 90,
+  80: 110,
+  85: 130,
+  90: 150,
+  95: 170,
+  100: 255,
+};
+
+int advBeepRaw(int percent) => _rawByPercent[percent] ?? 255;
+
+int? advBeepPercent(int raw) {
+  for (final e in _rawByPercent.entries) {
+    if (e.value == raw) return e.key;
+  }
+  return null;
+}
+
+/// D9 状态查询固定帧：CAN ID 0xD93B，数据 `01 00 00 00 00 E3`
+const int advD9QueryId = 0xD93B;
+const List<int> advD9QueryData = [0x01, 0x00, 0x00, 0x00, 0x00, 0xE3];
+
+/// D9 回包：`D9 38 01 S1 S2 S3 S4 E3`
+/// 只判断 S1–S4；不校验 E3，不依赖外层 07 FE。
+class AdvD9Status {
+  final bool s1;
+  final bool s2;
+  final bool s3;
+  final bool s4;
+
+  const AdvD9Status(this.s1, this.s2, this.s3, this.s4);
+
+  List<bool> get values => [s1, s2, s3, s4];
+
+  /// 在 0xC0 帧里找 `D9 38 01`。兼容载荷前带 bus 字节的固件。
+  static AdvD9Status? parse(Uint8List data) {
+    for (var i = 0; i + 7 <= data.length; i++) {
+      if (data[i] != 0xD9 || data[i + 1] != 0x38 || data[i + 2] != 0x01) {
+        continue;
+      }
+      final s = [data[i + 3], data[i + 4], data[i + 5], data[i + 6]];
+      if (s.any((v) => v != 0 && v != 1)) continue;
+      return AdvD9Status(
+        s[0] == 1,
+        s[1] == 1,
+        s[2] == 1,
+        s[3] == 1,
+      );
+    }
+    return null;
+  }
+}

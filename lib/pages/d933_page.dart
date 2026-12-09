@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../app.dart';
 import '../core/proto/d933.dart';
 import '../core/ui.dart';
+import 'adv_volume_panel.dart';
 
 /// 高级功能面板（完整版）
 ///
@@ -95,6 +96,7 @@ class _D933PageState extends State<D933Page> {
   final Map<String, bool> _state = {};
   bool _editing = false;
   bool _sending = false;
+  int _tab = 0; // 0 指令开关 / 1 音量开关
 
   List<AdvRow> get _rows => _pages[_pageIdx].rows;
   String get _pageName => _pages[_pageIdx].name;
@@ -665,114 +667,178 @@ class _D933PageState extends State<D933Page> {
   Widget build(BuildContext context) {
     return Container(
       color: _bg,
-      child: _HoldRing(
-        duration: const Duration(seconds: 1),
-        onComplete: _toggleEdit,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-          children: [
-            const SizedBox(height: 22),
-            Padding(
-              padding: const EdgeInsets.only(left: 2, bottom: 10),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text('功能',
-                        style: TextStyle(
-                            fontSize: 25,
-                            fontWeight: FontWeight.w700,
-                            color: _ink)),
-                  ),
-                  if (_editing)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.drive_file_rename_outline,
-                          size: 19, color: _blue),
-                      onPressed: _renamePage,
-                    ),
-                  if (_editing)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.add_circle_outline,
-                          size: 20, color: _blue),
-                      onPressed: _addRow,
-                    ),
-                  // 当前配置页：点开 → 屏幕正中弹出选择面板
-                  GestureDetector(
-                    onTap: _pickPage,
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(11, 6, 8, 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE8F1FD),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 84),
-                            child: Text(
-                              _pageName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 11.8,
-                                  fontWeight: FontWeight.w600,
-                                  color: _blue),
-                            ),
+      child: Column(
+        children: [
+          _tabs(),
+          Expanded(
+            child: _tab == 0
+                ? _HoldRing(
+                    duration: const Duration(seconds: 1),
+                    onComplete: _toggleEdit,
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                      children: [
+                        const SizedBox(height: 22),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 10),
+                          child: Row(
+                            children: [
+                              const Expanded(
+                                child: Text('功能',
+                                    style: TextStyle(
+                                        fontSize: 25,
+                                        fontWeight: FontWeight.w700,
+                                        color: _ink)),
+                              ),
+                              if (_editing)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(
+                                      Icons.drive_file_rename_outline,
+                                      size: 19,
+                                      color: _blue),
+                                  onPressed: _renamePage,
+                                ),
+                              if (_editing)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.add_circle_outline,
+                                      size: 20, color: _blue),
+                                  onPressed: _addRow,
+                                ),
+                              // 当前配置页：点开 → 屏幕正中弹出选择面板
+                              GestureDetector(
+                                onTap: _pickPage,
+                                child: Container(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(11, 6, 8, 6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE8F1FD),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      ConstrainedBox(
+                                        constraints:
+                                            const BoxConstraints(maxWidth: 84),
+                                        child: Text(
+                                          _pageName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontSize: 11.8,
+                                              fontWeight: FontWeight.w600,
+                                              color: _blue),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      const Icon(Icons.expand_more,
+                                          size: 15, color: _blue),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: _toggleEdit,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 11, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: _editing
+                                        ? _blue
+                                        : const Color(0xFFEFEFF4),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    _editing ? '长按 1 秒退出' : '编辑',
+                                    style: TextStyle(
+                                        fontSize: 11.8,
+                                        fontWeight: FontWeight.w600,
+                                        color: _editing ? Colors.white : _sub),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 2),
-                          const Icon(Icons.expand_more, size: 15, color: _blue),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 6),
+                        if (_rows.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 44),
+                            child: Text(
+                              _editing ? '空白配置页\n点右上角 + 新增功能' : '该配置页暂无功能',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  fontSize: 13, color: _sub, height: 1.7),
+                            ),
+                          )
+                        else
+                          _card(
+                            children: [
+                              for (var i = 0; i < _rows.length; i++) ...[
+                                _row(_rows[i]),
+                                if (i != _rows.length - 1)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 54),
+                                    child: Divider(
+                                        height: 1, thickness: 1, color: _line),
+                                  ),
+                              ],
+                            ],
+                          ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: _toggleEdit,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 11, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: _editing ? _blue : const Color(0xFFEFEFF4),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        _editing ? '长按 1 秒退出' : '编辑',
-                        style: TextStyle(
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w600,
-                            color: _editing ? Colors.white : _sub),
-                      ),
-                    ),
-                  ),
-                ],
+                  )
+                : const AdvVolumePanel(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabs() {
+    Widget tab(String label, int index) {
+      final on = _tab == index;
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _tab = index),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: on ? _blue : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: on ? Colors.white : _sub,
               ),
             ),
-            const SizedBox(height: 6),
-            if (_rows.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 44),
-                child: Text(
-                  _editing ? '空白配置页\n点右上角 + 新增功能' : '该配置页暂无功能',
-                  textAlign: TextAlign.center,
-                  style:
-                      const TextStyle(fontSize: 13, color: _sub, height: 1.7),
-                ),
-              )
-            else
-              _card(
-                children: [
-                  for (var i = 0; i < _rows.length; i++) ...[
-                    _row(_rows[i]),
-                    if (i != _rows.length - 1)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 54),
-                        child: Divider(height: 1, thickness: 1, color: _line),
-                      ),
-                  ],
-                ],
-              ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+      child: Container(
+        height: 38,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE6EAF1),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            tab('指令开关', 0),
+            tab('音量开关', 1),
           ],
         ),
       ),

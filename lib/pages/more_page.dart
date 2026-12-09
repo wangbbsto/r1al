@@ -48,6 +48,9 @@ class _MorePageState extends State<MorePage> {
   /// 版本异步读取序号：旧请求晚到不能覆盖新值
   int _verSeq = 0;
 
+  bool get _inBootMode =>
+      ble.ble.deviceName.value.toUpperCase().endsWith('-BOOT');
+
   @override
   void initState() {
     super.initState();
@@ -113,7 +116,10 @@ class _MorePageState extends State<MorePage> {
       uid = _fmtUid(cfg.sublist(4, 16));
       final seq = ++_verSeq;
       final verUid = uid;
-      _loadVersionCached(_fwWord(cfg), uid, true).then((v) {
+      // 设备停在 -BOOT 时，0xA0 的主控字段会被 Boot 占用：
+      // 主控只读缓存/云端，Boot 用当前帧的主控字（或 boot 字）显示。
+      final inBoot = _inBootMode;
+      _loadVersionCached(inBoot ? 0x1000 : _fwWord(cfg), uid, true).then((v) {
         if (mounted &&
             seq == _verSeq &&
             verUid == _verUid &&
@@ -122,7 +128,9 @@ class _MorePageState extends State<MorePage> {
           setState(() => _fwVer = v);
         }
       });
-      _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
+      _loadVersionCached(
+              inBoot ? _bootWordForFrame(cfg) : _btWord(cfg), uid, false)
+          .then((v) {
         if (mounted &&
             seq == _verSeq &&
             verUid == _verUid &&
@@ -945,10 +953,13 @@ class _OtaPageState extends State<OtaPage> {
       return;
     }
     final uid = ble.uid;
-    _loadVersionCached(_fwWord(cfg), uid, true).then((v) {
+    final inBoot = _deviceInBoot;
+    _loadVersionCached(inBoot ? 0x1000 : _fwWord(cfg), uid, true).then((v) {
       if (mounted) setState(() => _fwVer = v);
     });
-    _loadVersionCached(cfg[1] << 8, uid, false).then((v) {
+    _loadVersionCached(
+            inBoot ? _bootWordForFrame(cfg) : _btWord(cfg), uid, false)
+        .then((v) {
       if (mounted) setState(() => _btVer = v);
     });
   }
@@ -3106,4 +3117,14 @@ int _btWord(Uint8List cfg) {
   final hi = cfg[1] << 8;
   if (cfg.length == 178) return hi;
   return hi | (cfg.length > 58 ? cfg[58] : 0);
+}
+
+/// 设备停在 -BOOT 时，当前 0xA0 的主控字可能被 Boot 占用。
+/// 优先取有效的主控字，其次取 boot 字；都未知则交给 0x1000 缓存兜底。
+int _bootWordForFrame(Uint8List cfg) {
+  final main = _fwWord(cfg);
+  if (main > 0 && main != 0x1000) return main;
+  final boot = _btWord(cfg);
+  if (boot > 0 && boot != 0x1000) return boot;
+  return 0x1000;
 }
