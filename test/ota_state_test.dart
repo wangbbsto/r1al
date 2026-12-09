@@ -19,7 +19,9 @@ void main() {
     finishedOk = null;
     c = OtaController(
       builder: OtaBuilder(pageSize: 1026, uid: uid, isApp: 1),
-      onSend: (t, d) => sent.add((type: t, data: d)),
+      onSend: (t, d) async {
+        sent.add((type: t, data: d));
+      },
       onLog: (_) {},
       onProgress: (_) {},
       onFinished: (ok, _) => finishedOk = ok,

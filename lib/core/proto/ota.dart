@@ -142,7 +142,10 @@ final ValueNotifier<bool> otaActive = ValueNotifier<bool>(false);
 
 class OtaController {
   final OtaBuilder builder;
-  final void Function(int type, Uint8List data) onSend;
+
+  /// 发送一帧并等待 BLE 实际写完。2.2.14 起超时计时从「写完成」开始，
+  /// 与小王源码 `tx(...).then(arm)` 一致，避免 1026B 还在分包时误判超时。
+  final Future<void> Function(int type, Uint8List data) onSend;
   final void Function(String message) onLog;
   final void Function(double progress) onProgress;
   final void Function(bool ok, String msg) onFinished;
@@ -215,16 +218,27 @@ class OtaController {
     _send(OpOta.prepare, builder.buildPrepare());
   }
 
-  /// 发送帧并启动超时重发定时器（官方 3000ms，Promise+waiter 语义）
+  /// 发送帧并在 BLE 写完成后启动超时重发定时器（官方 3000ms）。
+  /// 小王源码 `tx(...).then(r.arm)`：计时不包含 1026B 的分包写时间。
+  int _sendSeq = 0;
+
   void _send(int type, Uint8List data) {
-    try {
-      onSend(type, data);
-    } catch (e) {
-      onLog('发送 0x${type.toRadixString(16)} 失败：$e');
-    }
     _pendingType = type;
     _retryTimer?.cancel();
-    _retryTimer = Timer(const Duration(milliseconds: kOtaTimeoutMs), _onTimeout);
+    final seq = ++_sendSeq;
+    unawaited(_sendThenArm(type, data, seq));
+  }
+
+  Future<void> _sendThenArm(int type, Uint8List data, int seq) async {
+    try {
+      await onSend(type, data);
+    } catch (e) {
+      onSendError(e);
+    }
+    if (!_ing || seq != _sendSeq || _pendingType != type) return;
+    _retryTimer?.cancel();
+    _retryTimer =
+        Timer(const Duration(milliseconds: kOtaTimeoutMs), _onTimeout);
   }
 
   /// 上层异步写 BLE 失败时回调（避免 unhandled exception，同时让状态机知情）
@@ -431,6 +445,11 @@ class OtaController {
         _checkpoint(); // 官方 z(e)：激活即存断点（donePages=0）
         _writeNext();
       case OpOta.page:
+        // 小王源码：0x57 回 1 字节且非 0 = 模块明确拒绝，立即终止，不再重试。
+        if (data.length == 1 && data[0] != 0) {
+          _fail('固件校验失败（模块拒绝 0x${data[0].toRadixString(16).toUpperCase()}）');
+          return;
+        }
         // 官方传输层：0x57 空帧（length=0）等价 ACK（87&&0===length → payload=[0]）
         // 合法 ACK：空帧 / [0] / 回显整页且逐字节一致
         final ok = data.isEmpty ||
@@ -472,7 +491,20 @@ class OtaController {
     if (pages == null || _index < 0 || _index >= pages.length) return false;
     final expect = pages[_index].raw;
     if (data.length != expect.length) return false;
+    // 小王源码 j()：运行固件第 7 页回显时忽略 7 个 CRC 字段字节
+    // b=[120,121,122,123,154,155,156]，这些字节会被模块改写。
+    final ignoreCrc = builder.isApp == 1 && _index == 7;
     for (var i = 0; i < data.length; i++) {
+      if (ignoreCrc &&
+          (i == 120 ||
+              i == 121 ||
+              i == 122 ||
+              i == 123 ||
+              i == 154 ||
+              i == 155 ||
+              i == 156)) {
+        continue;
+      }
       if (data[i] != expect[i]) return false;
     }
     return true;

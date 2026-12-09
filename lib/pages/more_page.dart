@@ -1860,12 +1860,7 @@ class _OtaPageState extends State<OtaPage> {
     });
     _ctrl = OtaController(
       builder: builder,
-      onSend: (type, data) {
-        // 写失败不能静默吞掉：交给状态机决定重发/中止
-        unawaited(ble.ble.send(type, data).catchError((Object e) {
-          _ctrl?.onSendError(e);
-        }));
-      },
+      onSend: (type, data) => ble.ble.send(type, data),
       onLog: (m) => _log(m),
       onProgress: (p) {
         if (mounted) setState(() => _progress = p);

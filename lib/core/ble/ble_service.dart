@@ -45,6 +45,10 @@ class BleService {
   int _chunkSize = 20;
   int get chunkSize => _chunkSize;
 
+  /// 全局写队列：同一时刻只允许一条业务帧占用 BLE 写特征。
+  /// 小王源码 `writeChain` 同口径，避免 0xA0/0xA8/0x57 写链互相插入。
+  Future<void> _writeChain = Future<void>.value();
+
   /// UUID 归一化比较：兼容 16/32/128-bit 短格式与完整格式。
   /// 例如 'fff0' 与 '0000FFF0-0000-1000-8000-00805F9B34FB' 视为相等。
   static bool uuidEq(String a, String b) {
@@ -858,21 +862,37 @@ class BleService {
     return status; // 1 成功 / 0 错误 / null 无响应 / 255 需要密码
   }
 
-  /// 发送业务帧（0x55 0x7F 封装 + 按协商 MTU 分包）
-  Future<void> send(int type, List<int> data) async {
+  /// 发送业务帧（0x55 0x7F 封装 + 按协商 MTU 分包）。
+  ///
+  /// 2.2.14 对齐小王源码传输层：
+  /// - 全局写队列串行，防止 0xA0 / 0xA8 / 0x57 互相插入；
+  /// - FFF1 同时支持 write 与 writeNoResponse 时，优先用带响应写，让模块
+  ///   的 BLE 接收缓冲有流控（第 4 页 4KB 扇区边界最容易吃这个亏）；
+  /// - 单 chunk 失败重试 10 次、间隔 30ms（官方 E=10）。
+  Future<void> send(int type, List<int> data) {
     final ch = _txChar;
     if (ch == null) throw Exception('未连接');
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
     final parts = TslFrame.split(frame, _chunkSize);
-    // 官方 N()：单 chunk 写失败重试 I=10 次（30ms 间隔）；断连类错误不重试。
-    // 这里用 3 次（80ms），其余靠 OTA 整页/指令超时重发兜底。
+    final previous = _writeChain;
+    final task = previous.then((_) => _writeParts(ch, parts));
+    _writeChain =
+        task.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return task;
+  }
+
+  Future<void> _writeParts(
+      BluetoothCharacteristic ch, List<List<int>> parts) async {
+    // 官方 `writeNoResponse = !(!i.write || !i.writeNoResponse && !i.writeDefault)`：
+    // 特征只要支持 write（带响应），就不要强制无响应写。
+    final withoutResponse =
+        !ch.properties.write && ch.properties.writeWithoutResponse;
     for (final part in parts) {
       Object? lastErr;
-      for (var attempt = 0; attempt < 3; attempt++) {
+      for (var attempt = 0; attempt < 10; attempt++) {
         try {
-          await ch.write(part,
-              withoutResponse: ch.properties.writeWithoutResponse);
+          await ch.write(part, withoutResponse: withoutResponse);
           lastErr = null;
           break;
         } catch (e) {
@@ -883,7 +903,7 @@ class BleService {
               s.contains('disconnect')) {
             rethrow;
           }
-          await Future.delayed(const Duration(milliseconds: 80));
+          await Future.delayed(const Duration(milliseconds: 30));
         }
       }
       if (lastErr != null) throw lastErr;

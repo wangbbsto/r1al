@@ -6,7 +6,8 @@ import 'package:real_tsl/core/proto/ota.dart';
 import 'package:real_tsl/core/proto/opcodes.dart';
 
 class _Harness {
-  final Uint8List uid = Uint8List.fromList(List<int>.generate(14, (i) => i + 1));
+  final Uint8List uid =
+      Uint8List.fromList(List<int>.generate(14, (i) => i + 1));
   final List<(int, Uint8List)> sent = [];
   final List<String> logs = [];
   bool awaitReconnect = false;
@@ -17,8 +18,11 @@ class _Harness {
 
   _Harness({required int isApp, bool skipPrepare = false}) {
     ctrl = OtaController(
-      builder: OtaBuilder(pageSize: OtaBuilder.fixedPageSize, uid: uid, isApp: isApp),
-      onSend: (t, d) => sent.add((t, Uint8List.fromList(d))),
+      builder: OtaBuilder(
+          pageSize: OtaBuilder.fixedPageSize, uid: uid, isApp: isApp),
+      onSend: (t, d) async {
+        sent.add((t, Uint8List.fromList(d)));
+      },
       onLog: (m) => logs.add(m),
       onProgress: (p) => progress = p,
       onFinished: (ok, m) {
@@ -31,8 +35,8 @@ class _Harness {
   }
 
   int get pageCount {
-    final b = OtaBuilder(
-        pageSize: OtaBuilder.fixedPageSize, uid: uid, isApp: 1);
+    final b =
+        OtaBuilder(pageSize: OtaBuilder.fixedPageSize, uid: uid, isApp: 1);
     return b.buildPages(_bin).length;
   }
 
@@ -171,8 +175,8 @@ void main() {
 
   test('已是分页格式的文件（1026 对齐+序号）→ 直接切片，不再加序号层', () {
     final uid = Uint8List(14);
-    final b = OtaBuilder(
-        pageSize: OtaBuilder.fixedPageSize, uid: uid, isApp: 1);
+    final b =
+        OtaBuilder(pageSize: OtaBuilder.fixedPageSize, uid: uid, isApp: 1);
     // 构造 2 页已分页镜像（每页 1026，前 2B 为序号）
     final paged = Uint8List(1026 * 2);
     paged[1026] = 0; // 页1 seqHi
