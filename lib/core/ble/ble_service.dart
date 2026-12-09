@@ -884,11 +884,12 @@ class BleService {
 
   Future<void> _writeParts(
       BluetoothCharacteristic ch, List<List<int>> parts) async {
-    // 官方 `writeNoResponse = !(!i.write || !i.writeNoResponse && !i.writeDefault)`：
-    // 特征只要支持 write（带响应），就不要强制无响应写。
-    final withoutResponse =
-        !ch.properties.write && ch.properties.writeWithoutResponse;
-    for (final part in parts) {
+    // 1.84 的口径：FFF1 支持 writeWithoutResponse 就用无响应写。
+    // 2.2.14 改成带响应写后运行固件能过，但 Boot 页 0 被拒且整体很慢，
+    // 说明 Boot 分区不吃带响应写；这里回退，并用 8ms 包间隔做流控。
+    final withoutResponse = ch.properties.writeWithoutResponse;
+    for (var pi = 0; pi < parts.length; pi++) {
+      final part = parts[pi];
       Object? lastErr;
       for (var attempt = 0; attempt < 10; attempt++) {
         try {
@@ -907,6 +908,10 @@ class BleService {
         }
       }
       if (lastErr != null) throw lastErr;
+      // 无响应写没有 ATT 流控，靠 8ms 间隔给模块留出搬运时间。
+      if (withoutResponse && pi != parts.length - 1) {
+        await Future.delayed(const Duration(milliseconds: 8));
+      }
     }
   }
 
