@@ -82,7 +82,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     super.initState();
     ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
-    // 裸 D9 38 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
+    // 裸 D9 3B 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
     _rawSub = ble.ble.rawFrames.listen(_onRawFrame);
     _readConfig();
     _autoQueryOnce();
@@ -228,7 +228,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     });
     try {
       // 恢复 2.3.3 的 C0 [1] 接收态；一次查询会话只开一次通道。
-      // 300ms 后首发，之后每 800ms 无有效 D9 38 就补发，最多 3 条。
+      // 300ms 后首发，之后每 800ms 无有效 D9 3B 就补发，最多 3 条。
       await runAdvD9Query(
         openChannel: () => ble.ble.custom(const [1]),
         sendQuery: () => ble.ble.sendDebugCan(advD9QueryId, advD9QueryData),

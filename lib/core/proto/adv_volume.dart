@@ -91,8 +91,9 @@ Future<void> runAdvD9Query({
   }
 }
 
-/// D9 回包：`D9 38 01 S1 S2 S3 S4 E3`
-/// 只判断 S1–S4；不校验 E3，不依赖外层 07 FE。
+/// D9 回包：实机 `D9 3B 01 S1 S2 S3 S4`，保留旧 `D9 38` 兼容。
+/// S1–S4 依次为红绿灯感知、屏蔽道路限速、Eap、解锁85米召唤；00=关，01=开。
+/// 不依赖末尾校验字节，也不依赖外层 07 FE。
 class AdvD9Status {
   final bool s1;
   final bool s2;
@@ -103,10 +104,12 @@ class AdvD9Status {
 
   List<bool> get values => [s1, s2, s3, s4];
 
-  /// 在 0xC0 帧里找 `D9 38 01`。兼容载荷前带 bus 字节的固件。
+  /// 在 0xC0 帧里找 `D9 3B 01`，兼容旧 `D9 38 01` 与前置 bus 字节。
   static AdvD9Status? parse(Uint8List data) {
     for (var i = 0; i + 7 <= data.length; i++) {
-      if (data[i] != 0xD9 || data[i + 1] != 0x38 || data[i + 2] != 0x01) {
+      if (data[i] != 0xD9 ||
+          (data[i + 1] != 0x3B && data[i + 1] != 0x38) ||
+          data[i + 2] != 0x01) {
         continue;
       }
       final s = [data[i + 3], data[i + 4], data[i + 5], data[i + 6]];
@@ -122,7 +125,7 @@ class AdvD9Status {
   }
 }
 
-/// 原始 BLE 分包的 D9 38 拼包器。
+/// 原始 BLE 分包的 D9 3B/38 拼包器。
 /// 裸回包没有 55 7F 业务头，可能被拆在任意字节处；逐包直接解析会永久丢帧。
 class AdvD9StreamParser {
   final List<int> _pending = <int>[];
@@ -134,7 +137,7 @@ class AdvD9StreamParser {
       _pending.clear();
       return status;
     }
-    // 无完整回包时只保留有限尾巴，足够覆盖 07 FE / D9 38 跨包。
+    // 无完整回包时只保留有限尾巴，足够覆盖 07 FE / D9 命令头跨包。
     if (_pending.length > 64) {
       _pending.removeRange(0, _pending.length - 16);
     }

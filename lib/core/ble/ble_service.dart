@@ -516,11 +516,11 @@ class BleService {
     }
     // 调试通道 D9 查询的回包可能是裸帧（不带 55 7F 业务头）。
     // FrameAccumulator 会把这类字节丢掉；这里补一条合成 0xC0 帧，
-    // 让调试页和音量面板都能看到 D9 38 的实际回包。
+    // 让调试页和音量面板都能看到 D9 3B/38 的实际回包。
     var synthesized = false;
     if (AdvD9Status.parse(bytes) != null) {
-      final hasD9Frame = frames.any((f) =>
-          f.type == Op.custom && AdvD9Status.parse(f.data) != null);
+      final hasD9Frame = frames
+          .any((f) => f.type == Op.custom && AdvD9Status.parse(f.data) != null);
       if (!hasD9Frame) {
         final body = (bytes.length >= 2 && bytes[0] == 0x07 && bytes[1] == 0xFE)
             ? bytes.sublist(2)

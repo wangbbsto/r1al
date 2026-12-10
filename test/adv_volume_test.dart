@@ -14,19 +14,26 @@ void main() {
     expect(advBeepPercent(5), 25);
   });
 
-  test('D9 回包只判断 S1-S4', () {
+  test('实机 D9 3B 回包只判断 S1-S4', () {
     final allOn = AdvD9Status.parse(Uint8List.fromList(
-      [0xD9, 0x38, 0x01, 0x01, 0x01, 0x01, 0x01, 0xE3],
+      [0xD9, 0x3B, 0x01, 0x01, 0x01, 0x01, 0x01, 0xE3],
     ));
     expect(allOn?.values, [true, true, true, true]);
 
     final only13 = AdvD9Status.parse(Uint8List.fromList(
-      [0xD9, 0x38, 0x01, 0x01, 0x00, 0x01, 0x00, 0xE3],
+      [0xD9, 0x3B, 0x01, 0x01, 0x00, 0x01, 0x00, 0xE3],
     ));
     expect(only13?.values, [true, false, true, false]);
   });
 
-  test('D9 回包允许外层 07 FE 与校验位不同', () {
+  test('实机 D9 3B 回包允许外层 07 FE，第1路开其余关', () {
+    final s = AdvD9Status.parse(Uint8List.fromList(
+      [0x07, 0xFE, 0xD9, 0x3B, 0x01, 0x01, 0x00, 0x00, 0x00, 0xE2],
+    ));
+    expect(s?.values, [true, false, false, false]);
+  });
+
+  test('保留旧 D9 38 回包兼容', () {
     final s = AdvD9Status.parse(Uint8List.fromList(
       [0x07, 0xFE, 0xD9, 0x38, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00],
     ));
@@ -87,8 +94,8 @@ void main() {
     expect(sends, 2);
   });
 
-  test('裸 D9 38 在任意字节位置拆成两包都能恢复状态', () {
-    final data = [0xD9, 0x38, 0x01, 0x01, 0x00, 0x01, 0x00, 0xE3];
+  test('裸 D9 3B 在任意字节位置拆成两包都能恢复状态', () {
+    final data = [0xD9, 0x3B, 0x01, 0x01, 0x00, 0x01, 0x00, 0xE3];
     for (var split = 1; split < data.length; split++) {
       final parser = AdvD9StreamParser();
       final early = parser.push(data.sublist(0, split));
@@ -99,14 +106,14 @@ void main() {
     }
   });
 
-  test('07 FE 外层、前一条回显和跨包 D9 头可一起拼接', () {
+  test('07 FE 外层、无关帧和跨包 D9 3B 头可一起拼接', () {
     final parser = AdvD9StreamParser();
     expect(
-      parser.push([0x07, 0xFE, 0xD9, 0x3B, 0x01, 0x01, 0x00, 0x00, 0x00, 0xE2]),
+      parser.push([0x07, 0xFE, 0xD9, 0x33, 0x01, 0x01, 0x00, 0x00, 0x00, 0xEA]),
       isNull,
     );
     expect(parser.push([0x07, 0xFE, 0xD9]), isNull);
-    final status = parser.push([0x38, 0x01, 0x00, 0x01, 0x00, 0x01, 0xE3]);
+    final status = parser.push([0x3B, 0x01, 0x00, 0x01, 0x00, 0x01, 0xE2]);
     expect(status, isNotNull);
     expect(status!.values, [false, true, false, true]);
   });
