@@ -55,6 +55,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   int _opGen = 0;
   int _queryGen = 0;
 
+  /// 查询会话编号：手动重取、离页或用户写入时使旧会话失效。
+  int _querySession = 0;
+  bool _d9QueryActive = false;
+
   final List<bool> _states = [false, false, false, false];
 
   StreamSubscription? _rxSub;
@@ -85,8 +89,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void dispose() {
     ble.ble.authenticated.removeListener(_onAuthChanged);
     _writeTimer?.cancel();
-    _d9Timeout?.cancel();
-    _closeTimer?.cancel();
+    _invalidateD9Query();
     _wheelCtrl.dispose();
     _rxSub?.cancel();
     if (ble.ble.isConnected) {
@@ -128,6 +131,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (status == null) return;
     // 发出查询后用户又拨了开关：这条是旧回包，丢弃，不覆盖新状态。
     if (_opGen != _queryGen) return;
+    // 任一有效回包立即结束本次会话，后续补发不再执行。
+    _d9QueryActive = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
     _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
@@ -178,23 +183,48 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     } catch (_) {}
   }
 
+  void _invalidateD9Query() {
+    _querySession++;
+    _d9QueryActive = false;
+    _d9Timeout?.cancel();
+    _closeTimer?.cancel();
+  }
+
+  bool _canContinueD9Query(int session) {
+    return mounted &&
+        session == _querySession &&
+        _d9QueryActive &&
+        _queryGen == _opGen &&
+        ble.ble.isConnected &&
+        ble.ble.authenticated.value;
+  }
+
   Future<void> _queryD9() async {
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    final session = ++_querySession;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
     _queryGen = _opGen;
+    _d9QueryActive = true;
     _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
-      if (!mounted) return;
-      setState(() => _d9Ok = false);
+      if (session != _querySession) return;
+      _d9QueryActive = false;
+      if (mounted) setState(() => _d9Ok = false);
       _closeChannel();
     });
     try {
-      // 与特控一致：不发 0xC0 [1]。特控实测发 [1] 后模块会切到另一状态，
-      // 查询帧不再回包；直接发 0xC0 完整帧即可拿到 D9 38。
-      await ble.ble.sendDebugCan(advD9QueryId, advD9QueryData);
-      _closeTimer = Timer(const Duration(milliseconds: 3200), _closeChannel);
+      // 恢复 2.3.3 的 C0 [1] 接收态；一次查询会话只开一次通道。
+      // 300ms 后首发，之后每 800ms 无有效 D9 38 就补发，最多 3 条。
+      await runAdvD9Query(
+        openChannel: () => ble.ble.custom(const [1]),
+        sendQuery: () => ble.ble.sendDebugCan(advD9QueryId, advD9QueryData),
+        shouldContinue: () => _canContinueD9Query(session),
+      );
     } catch (_) {
+      if (session != _querySession) return;
+      _d9QueryActive = false;
       _d9Timeout?.cancel();
+      _closeChannel();
     }
   }
 
@@ -236,6 +266,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     });
     // 拨动一开始就换代号：所有在途的旧 D9 回包立刻失效。
     _opGen++;
+    // 用户写入优先，取消尚未发出的旧查询补帧。
+    _invalidateD9Query();
     _writing = true;
     final ok = await _writeBeep(percent);
     if (!ok) {
@@ -273,6 +305,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     });
     // 拨动一开始就换代号：所有在途的旧 D9 回包立刻失效。
     _opGen++;
+    // 用户写入优先，取消尚未发出的旧查询补帧。
+    _invalidateD9Query();
     _writing = true;
     final ok = await _writeBeep(target);
     if (!ok) {

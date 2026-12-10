@@ -64,6 +64,33 @@ int? advBeepPercent(int raw) {
 const int advD9QueryId = 0xD93B;
 const List<int> advD9QueryData = [0x01, 0x00, 0x00, 0x00, 0x00, 0xE3];
 
+/// 2.3.5 真机口径：先打开接收态，再给模块 300ms 稳定时间。
+const Duration advD9OpenDelay = Duration(milliseconds: 300);
+const Duration advD9RetryDelay = Duration(milliseconds: 800);
+const int advD9MaxAttempts = 3;
+
+Future<void> _advD9Delay(Duration duration) => Future<void>.delayed(duration);
+
+/// 一次 D9 查询会话：开接收态后最多发 3 条，收到有效回包时
+/// [shouldContinue] 变为 false，下一条不再发送。延迟可注入以便单元测试。
+Future<void> runAdvD9Query({
+  required Future<void> Function() openChannel,
+  required Future<void> Function() sendQuery,
+  required bool Function() shouldContinue,
+  Future<void> Function(Duration) delay = _advD9Delay,
+}) async {
+  if (!shouldContinue()) return;
+  await openChannel();
+  await delay(advD9OpenDelay);
+  for (var attempt = 0; attempt < advD9MaxAttempts; attempt++) {
+    if (!shouldContinue()) return;
+    await sendQuery();
+    if (attempt + 1 < advD9MaxAttempts) {
+      await delay(advD9RetryDelay);
+    }
+  }
+}
+
 /// D9 回包：`D9 38 01 S1 S2 S3 S4 E3`
 /// 只判断 S1–S4；不校验 E3，不依赖外层 07 FE。
 class AdvD9Status {

@@ -62,6 +62,10 @@ class _DebugPageState extends State<DebugPage> {
     _rawSub?.cancel();
     ble.ble.connected.removeListener(_onConnChanged);
     _flushTimer?.cancel();
+    if (_monitorOn && _connected) {
+      // 恢复 2.3.3：离开调试页时退订，恢复业务通道。
+      unawaited(ble.ble.custom(const [0]).catchError((Object _) {}));
+    }
     _filterCtrl.dispose();
     _sendCtrl.dispose();
     _logScroll.dispose();
@@ -81,16 +85,24 @@ class _DebugPageState extends State<DebugPage> {
   }
 
   // ------------------------------------------------------------------ 接收
-  /// 「接收」是本地开关，只控制是否把 FIFO 里的回包写进日志。
-  /// 特控实测：这里若向模块发 0xC0 [1]，模块会进入另一状态，之后
-  /// 发送的查询帧不再回包。所以接收不发任何下行帧。
+  /// 2.3.3 真机已验证：必须先下发 0xC0 [1]，模块才转发 CAN 应答。
   Future<bool> _ensureMonitor() async {
+    if (_monitorOn && _connected) return true;
     if (!_connected) {
       _toast('蓝牙未连接');
       return false;
     }
-    if (!_monitorOn && mounted) setState(() => _monitorOn = true);
-    return true;
+    setState(() => _busy = true);
+    try {
+      await ble.ble.custom(const [1]);
+      if (mounted) setState(() => _monitorOn = true);
+      return true;
+    } catch (e) {
+      if (mounted) _toast('开启接收失败：$e');
+      return false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _receiveById() async {
@@ -264,11 +276,13 @@ class _DebugPageState extends State<DebugPage> {
       return;
     }
     final canId = (bytes[0] << 8) | bytes[1];
-    // 与特控一致：直接发 0xC0 完整帧，随后关闭调试通道。
-    // 不再先发 0xC0 [1]；接收是本地开关，不需要下行握手。
+    // 恢复 2.3.3：发送前打开 0xC0 接收通道；已打开时不重复下发。
+    if (!await _ensureMonitor()) return;
+    // 新开通道时给模块 60ms 切换时间，避免两条 0xC0 帧贴得太近。
+    await Future<void>.delayed(const Duration(milliseconds: 60));
     try {
+      // 发送后不立即关通道，保留完整的回包接收窗口。
       await ble.ble.sendDebugCan(canId, data);
-      await ble.ble.closeDebugChannel();
       _addRow(_DebugRow(
         seq: ++_seq,
         time: _clock(),
@@ -276,8 +290,7 @@ class _DebugPageState extends State<DebugPage> {
         canId: canId,
         data: data,
       ));
-      _toast(
-          '已发送 0x${canId.toRadixString(16).padLeft(4, '0').toUpperCase()}'
+      _toast('已发送 0x${canId.toRadixString(16).padLeft(4, '0').toUpperCase()}'
           '（${data.length}B）');
     } catch (e) {
       _toast('发送失败：$e');
