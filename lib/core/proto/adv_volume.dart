@@ -121,3 +121,25 @@ class AdvD9Status {
     return null;
   }
 }
+
+/// 原始 BLE 分包的 D9 38 拼包器。
+/// 裸回包没有 55 7F 业务头，可能被拆在任意字节处；逐包直接解析会永久丢帧。
+class AdvD9StreamParser {
+  final List<int> _pending = <int>[];
+
+  AdvD9Status? push(List<int> chunk) {
+    if (chunk.isNotEmpty) _pending.addAll(chunk);
+    final status = AdvD9Status.parse(Uint8List.fromList(_pending));
+    if (status != null) {
+      _pending.clear();
+      return status;
+    }
+    // 无完整回包时只保留有限尾巴，足够覆盖 07 FE / D9 38 跨包。
+    if (_pending.length > 64) {
+      _pending.removeRange(0, _pending.length - 16);
+    }
+    return null;
+  }
+
+  void reset() => _pending.clear();
+}

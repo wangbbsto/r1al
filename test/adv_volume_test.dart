@@ -86,4 +86,28 @@ void main() {
     );
     expect(sends, 2);
   });
+
+  test('裸 D9 38 在任意字节位置拆成两包都能恢复状态', () {
+    final data = [0xD9, 0x38, 0x01, 0x01, 0x00, 0x01, 0x00, 0xE3];
+    for (var split = 1; split < data.length; split++) {
+      final parser = AdvD9StreamParser();
+      final early = parser.push(data.sublist(0, split));
+      final status = early ?? parser.push(data.sublist(split));
+      expect(status, isNotNull, reason: 'split=$split');
+      expect(status!.values, [true, false, true, false],
+          reason: 'split=$split');
+    }
+  });
+
+  test('07 FE 外层、前一条回显和跨包 D9 头可一起拼接', () {
+    final parser = AdvD9StreamParser();
+    expect(
+      parser.push([0x07, 0xFE, 0xD9, 0x3B, 0x01, 0x01, 0x00, 0x00, 0x00, 0xE2]),
+      isNull,
+    );
+    expect(parser.push([0x07, 0xFE, 0xD9]), isNull);
+    final status = parser.push([0x38, 0x01, 0x00, 0x01, 0x00, 0x01, 0xE3]);
+    expect(status, isNotNull);
+    expect(status!.values, [false, true, false, true]);
+  });
 }

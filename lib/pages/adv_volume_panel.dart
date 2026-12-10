@@ -40,7 +40,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   int _volume = 25;
   bool _d9Ok = false;
-  bool _writing = false;
+  final AdvD9StreamParser _d9Stream = AdvD9StreamParser();
   bool _wheelOpen = false;
   double _wheelTop = 240;
   double _wheelRight = 16;
@@ -62,6 +62,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   final List<bool> _states = [false, false, false, false];
 
   StreamSubscription? _rxSub;
+  StreamSubscription? _rawSub;
   Timer? _writeTimer;
   Timer? _d9Timeout;
   Timer? _closeTimer;
@@ -81,6 +82,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     super.initState();
     ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    // 裸 D9 38 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
+    _rawSub = ble.ble.rawFrames.listen(_onRawFrame);
     _readConfig();
     _autoQueryOnce();
   }
@@ -92,6 +95,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _invalidateD9Query();
     _wheelCtrl.dispose();
     _rxSub?.cancel();
+    _rawSub?.cancel();
     if (ble.ble.isConnected) {
       unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
     }
@@ -128,7 +132,15 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     }
     if (f.type != Op.custom) return;
     final status = AdvD9Status.parse(f.data);
-    if (status == null) return;
+    if (status != null) _applyD9Status(status);
+  }
+
+  void _onRawFrame(Uint8List bytes) {
+    final status = _d9Stream.push(bytes);
+    if (status != null) _applyD9Status(status);
+  }
+
+  void _applyD9Status(AdvD9Status status) {
     // 发出查询后用户又拨了开关：这条是旧回包，丢弃，不覆盖新状态。
     if (_opGen != _queryGen) return;
     // 任一有效回包立即结束本次会话，后续补发不再执行。
@@ -137,16 +149,16 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _closeTimer?.cancel();
     _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
     if (!mounted) return;
-    var changed = false;
+    var changed = !_d9Ok;
     for (var i = 0; i < 4; i++) {
-      if (_states[i] != status.values[i]) {
-        _states[i] = status.values[i];
-        changed = true;
-      }
+      if (_states[i] != status.values[i]) changed = true;
     }
-    if (!changed && _d9Ok) return;
+    if (!changed) return;
     setState(() {
       _d9Ok = true;
+      for (var i = 0; i < 4; i++) {
+        _states[i] = status.values[i];
+      }
     });
   }
 
@@ -185,6 +197,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   void _invalidateD9Query() {
     _querySession++;
+    _d9Stream.reset();
     _d9QueryActive = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
@@ -204,6 +217,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     final session = ++_querySession;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
+    _d9Stream.reset();
     _queryGen = _opGen;
     _d9QueryActive = true;
     _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
@@ -257,33 +271,25 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   }
 
   Future<void> _applyPercent(int percent, {bool mapSwitch = true}) async {
-    if (_writing) return;
     final old = _volume;
     final oldStates = List<bool>.from(_states);
     setState(() {
       _volume = percent;
       if (mapSwitch) _mapVolume(percent);
     });
-    // 拨动一开始就换代号：所有在途的旧 D9 回包立刻失效。
-    _opGen++;
-    // 用户写入优先，取消尚未发出的旧查询补帧。
+    // 写入期间仍允许继续操作；只有最新一次操作失败时才回滚界面。
+    final gen = ++_opGen;
     _invalidateD9Query();
-    _writing = true;
     final ok = await _writeBeep(percent);
-    if (!ok) {
-      if (mounted) {
-        setState(() {
-          _volume = old;
-          for (var i = 0; i < 4; i++) {
-            _states[i] = oldStates[i];
-          }
-        });
-      }
-      _writing = false;
-      return;
+    if (!ok && mounted && gen == _opGen) {
+      setState(() {
+        _volume = old;
+        for (var i = 0; i < 4; i++) {
+          _states[i] = oldStates[i];
+        }
+      });
     }
     // 动作与查询分开：写 beep 成功后不再自动发 D9，状态以本次动作为准。
-    _writing = false;
   }
 
   void _mapVolume(int percent) {
@@ -295,7 +301,6 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   }
 
   Future<void> _toggle(int i, bool value) async {
-    if (_writing) return;
     final p = advVolumePresets[i];
     final target = value ? p.on : p.off;
     final old = _volume;
@@ -303,25 +308,18 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _states[i] = value;
       _volume = target;
     });
-    // 拨动一开始就换代号：所有在途的旧 D9 回包立刻失效。
-    _opGen++;
-    // 用户写入优先，取消尚未发出的旧查询补帧。
+    // 不锁开关：连续拨动立即更新界面，BLE 写队列保证发送顺序。
+    final gen = ++_opGen;
     _invalidateD9Query();
-    _writing = true;
     final ok = await _writeBeep(target);
-    if (!ok) {
-      if (mounted) {
-        setState(() {
-          _states[i] = !value;
-          _volume = old;
-        });
-      }
-      _writing = false;
-      return;
+    if (!ok && mounted && gen == _opGen) {
+      setState(() {
+        _states[i] = !value;
+        _volume = old;
+      });
     }
     // 动作与查询分开：拨动后不再自动查 D9，避免多一条下行查询；
     // 状态以本次拨动为准，需要校准时由用户点「重新获取」。
-    _writing = false;
   }
 
   Future<void> _reread() async {
@@ -591,7 +589,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
             child: CupertinoSwitch(
               value: _states[i],
               activeTrackColor: R1Theme.pri,
-              onChanged: _writing ? null : (v) => _toggle(i, v),
+              onChanged: (v) => _toggle(i, v),
             ),
           ),
         ],

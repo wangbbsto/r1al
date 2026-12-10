@@ -25,12 +25,12 @@ jobs:
           done
           grep -n "compileSdk" $HOME/.pub-cache/hosted/pub.dev/file_picker-*/android/build.gradle || true
       - name: Build full APK
-        run: flutter build apk --release --flavor full --target-platform android-arm64 --dart-define=APP_VER=2.3.5 --android-skip-build-dependency-validation
+        run: flutter build apk --release --flavor full --target-platform android-arm64 --dart-define=APP_VER=2.3.6 --android-skip-build-dependency-validation
       - name: Rename
-        run: cp build/app/outputs/flutter-apk/app-full-release.apk R1al_v2.3.5.apk
+        run: cp build/app/outputs/flutter-apk/app-full-release.apk R1al_v2.3.6.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: R1al-apk-v2.3.5
-          path: R1al_v2.3.5.apk
+          name: R1al-apk-v2.3.6
+          path: R1al_v2.3.6.apk
           if-no-files-found: error

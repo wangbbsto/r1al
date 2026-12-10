@@ -47,13 +47,13 @@ android {
         create("lite") {
             dimension = "mode"
             applicationId = "com.tslmodule"
-            versionName = "2.3.5"
+            versionName = "2.3.6"
             resValue("string", "app_name", "Tsl模块")
         }
         create("control") {
             dimension = "mode"
             applicationId = "com.tslcontrol"
-            versionName = "2.3.5"
+            versionName = "2.3.6"
             resValue("string", "app_name", "Tsl控制")
         }
     }
