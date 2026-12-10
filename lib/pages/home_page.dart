@@ -60,6 +60,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     ble.ble.connected.addListener(_onConn);
+    ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
 
     // 首页常驻订阅 0xB0：供顶部电量公里数模块实时显示
@@ -71,6 +72,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     ble.ble.connected.removeListener(_onConn);
+    ble.ble.authenticated.removeListener(_onAuthChanged);
     _rxSub?.cancel();
     _bmsTimer?.cancel();
     if (ble.ble.isConnected) {
@@ -90,13 +92,27 @@ class _HomePageState extends State<HomePage> {
     }
     // 0xB0 订阅补启动由 ble_service 在认证成功时统一处理，
     // 这里只负责界面刷新（避免重复 acquire 破坏引用计数）
-    if (ble.ble.connected.value) _startBms();
+    if (ble.ble.connected.value && ble.ble.authenticated.value) {
+      _startBms();
+    } else {
+      _bmsTimer?.cancel();
+    }
     if (mounted) setState(() {});
+  }
+
+  void _onAuthChanged() {
+    if (!mounted) return;
+    if (ble.ble.isConnected && ble.ble.authenticated.value) {
+      _startBms();
+    } else {
+      _bmsTimer?.cancel();
+    }
+    setState(() {});
   }
 
   void _startBms() {
     _bmsTimer?.cancel();
-    if (!ble.ble.isConnected) return;
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     // 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：
     //   ① 先发 0xD0 [1] 启动模块侧快照，否则孤立 [2] 常被忽略；
     //   ② 之后每 500ms 发 0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）；
@@ -110,7 +126,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _pollBms() {
-    if (!ble.ble.isConnected) return;
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     unawaited(
       ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
     );
@@ -277,15 +293,18 @@ class _HomePageState extends State<HomePage> {
           const Spacer(),
           ValueListenableBuilder<bool>(
             valueListenable: ble.ble.connected,
-            builder: (_, ok, __) => Row(
-              children: [
-                _ConnDot(ok: ok),
-                const SizedBox(width: 6),
-                Text(
-                  ok ? (ble.ble.authenticated.value ? '已连接' : '验证中…') : '未连接',
-                  style: TextStyle(fontSize: 13, color: R1Theme.sub),
-                ),
-              ],
+            builder: (_, ok, __) => ValueListenableBuilder<bool>(
+              valueListenable: ble.ble.authenticated,
+              builder: (_, authed, __) => Row(
+                children: [
+                  _ConnDot(ok: ok),
+                  const SizedBox(width: 6),
+                  Text(
+                    ok ? (authed ? '已连接' : '验证中…') : '未连接',
+                    style: TextStyle(fontSize: 13, color: R1Theme.sub),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

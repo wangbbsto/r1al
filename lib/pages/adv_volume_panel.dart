@@ -65,6 +65,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   @override
   void initState() {
     super.initState();
+    ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     _readConfig();
     _queryD9();
@@ -72,6 +73,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   @override
   void dispose() {
+    ble.ble.authenticated.removeListener(_onAuthChanged);
     _writeTimer?.cancel();
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
@@ -86,6 +88,15 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void _toast(String msg, {bool err = false}) {
     if (!mounted) return;
     R1Toast.show(context, msg, err: err);
+  }
+
+  void _onAuthChanged() {
+    if (!mounted) return;
+    if (ble.ble.isConnected && ble.ble.authenticated.value) {
+      // 页面可能在连接/认证完成前就打开；认证通过后补读一次。
+      _readConfig();
+      _queryD9();
+    }
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
@@ -142,17 +153,22 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   }
 
   Future<void> _queryD9() async {
-    if (!ble.ble.isConnected) return;
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
-    _d9Timeout = Timer(const Duration(milliseconds: 1500), () {
+    _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
       if (!mounted) return;
       setState(() => _d9Ok = false);
       _closeChannel();
     });
     try {
+      // 官方调试页必须先发 0xC0 [1] 打开接收通道，否则模块只收不发；
+      // 只发查询帧不订阅，D9 回包会被模块直接丢掉。
+      await ble.ble.custom(const [1]);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
       await ble.ble.sendDebugCan(advD9QueryId, advD9QueryData);
-      _closeTimer = Timer(const Duration(milliseconds: 1600), _closeChannel);
+      _closeTimer = Timer(const Duration(milliseconds: 3200), _closeChannel);
     } catch (_) {
       _d9Timeout?.cancel();
     }

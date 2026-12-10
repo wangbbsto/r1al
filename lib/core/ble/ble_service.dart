@@ -165,8 +165,13 @@ class BleService {
   /// 本次连接是否已经发过 0xA8；255 时避免和握手重复发送
   bool _authKeySentThisConnection = false;
 
-  /// 本次连接是否已静默试过默认 1234（对齐小程序 release 行为）
-  bool _defaultKeyTried = false;
+  /// 本次连接是否已经被模块明确拒绝（0xA8=0）。
+  /// 被拒绝后禁止再用 0xA0 配置帧误判为认证成功。
+  bool _authRejected = false;
+
+  /// 用户在密码框确认后，待本次重连发送的密码。
+  /// 只用于显式 verify，不参与自动连接，避免把旧密码发给另一台设备。
+  String? _pendingPassword;
 
   /// 0xAF 激活指令的回包等待（null = 无人等）
   Completer<int>? _actWait;
@@ -283,7 +288,7 @@ class BleService {
     _lastInfo = info;
     _handshakeRetried = false; // 每次连接都允许 2s 后补发握手
     _authKeySentThisConnection = false;
-    _defaultKeyTried = false;
+    _authRejected = false;
     _a0ConfigCount = 0;
     state.value = BleState.connecting;
     deviceName.value = info.name;
@@ -409,15 +414,30 @@ class BleService {
         if (!authenticated.value && status == 1) {
           _setAuthenticated('168');
         } else if (status == 0) {
-          // 密码错误：清掉本机缓存；若还没试过默认码，对齐小程序再试一次 1234。
+          // 密码被模块明确拒绝：立即撤销认证状态，禁止后续 0xA0 再误判；
+          // 同时清掉本机缓存，下一次连接必须由用户重新输入。
+          _authRejected = true;
+          _pendingPassword = null;
+          authenticated.value = false;
+          _authWindowTimer?.cancel();
+          _authProbeTimer?.cancel();
+          _gaugeKeepAlive?.cancel();
+          _gaugeKeepAlive = null;
           unawaited(clearPassword());
-          if (!authenticated.value && !_defaultKeyTried) {
-            unawaited(_tryDefaultAfterFailure());
-          }
+        } else if (status == 254 && !authenticated.value) {
+          // 254 同样是“未通过/需要人工密码”；先锁死本轮 0xA0 自动认证，
+          // 等用户重新输入后由新连接重新握手。
+          _authRejected = true;
+          _pendingPassword = null;
+          _authWindowTimer?.cancel();
+          _authProbeTimer?.cancel();
+          _gaugeKeepAlive?.cancel();
+          _gaugeKeepAlive = null;
+          unawaited(clearPassword());
         }
         if (status == 255 && !authenticated.value) {
-          // 对齐小程序：255 = 模块要求密码。有缓存密码先发缓存；
-          // 没有缓存先静默试默认 1234，成功即完成认证，失败再交给 UI 弹框。
+          // 255 = 模块要求密码：只发属于当前设备的缓存密码；
+          // 没有缓存就交给 UI 弹框，不再静默试默认 1234。
           unawaited(_answerPasswordRequest());
         }
         _authEvents.add(status);
@@ -460,11 +480,13 @@ class BleService {
           uid = Uint8List.fromList(f.data.sublist(4, 18));
           if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
         }
-        // 1.84 实测口径：TSL9 对正确密码静默接受，不回 0xA8 结果帧，
-        // 连接后第一帧有效 0xA0（≥18B）即代表设备信息验证通过。
-        // 2.2.7 改成 2×0xA0 后，模块只回 1 帧时会一直停留在未认证态，
-        // 0x53 可能被接受但 0x57 页写被静默丢弃。这里恢复 1 帧判定。
-        if (f.data.length >= 18 && !authenticated.value) {
+        // 1.84/多机型实测：部分 TSL9 对正确密码静默接受，只回 1 帧 0xA0；
+        // 因此不能强制 2 帧。但必须先确认本次连接真的发过 0xA8，且没有被
+        // 模块以 0xA8=0 拒绝——否则未授权的配置帧会被误判成“已连接”。
+        if (f.data.length >= 18 &&
+            !authenticated.value &&
+            !_authRejected &&
+            _authKeySentThisConnection) {
           _setAuthenticated('160x1');
         }
       } else if (f.type == Op.gaugeSub) {
@@ -489,46 +511,58 @@ class BleService {
   /// 最近一次连接的设备（密码验证失败后自动重连用）
   BleDeviceInfo? _lastInfo;
 
-  /// 缓存密码被模块拒绝后，再试一次默认 1234（对齐 handleBleKeyFailed）。
-  Future<void> _tryDefaultAfterFailure() async {
-    if (_defaultKeyTried) return;
-    _defaultKeyTried = true;
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    if (connected.value && !authenticated.value) {
-      _authKeySentThisConnection = true;
-      await bleKey('1234');
-    }
+  /// 缓存密码只允许自动发给「上次认证成功的同一地址」。
+  /// iOS 重装/换机可能按名称兜底命中另一台同名设备，必须强制重新输入。
+  Future<bool> _passwordBelongsToCurrentDevice() async {
+    final current = _lastInfo;
+    if (current == null) return false;
+    final last = await loadDevice();
+    if (last == null || last.address.isEmpty) return false;
+    return last.address.toLowerCase() == current.address.toLowerCase();
   }
 
-  /// 0xA8=255：有缓存发缓存，没有缓存静默试默认 1234（一次/连接）。
+  /// 0xA8=255：只发「属于当前设备」的缓存密码；没有就等 UI 弹框。
+  /// 绝不再静默试默认 1234，避免把错误密码发出去造成假认证。
   Future<void> _answerPasswordRequest() async {
-    if (_authKeySentThisConnection || _defaultKeyTried) return;
-    final saved = await loadPassword();
+    if (_authKeySentThisConnection || _authRejected) return;
     if (!connected.value || authenticated.value) return;
-    if (saved.isNotEmpty) {
-      _authKeySentThisConnection = true;
-      await bleKey(saved);
-      return;
-    }
-    _defaultKeyTried = true;
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    if (connected.value && !authenticated.value) {
-      _authKeySentThisConnection = true;
-      await bleKey('1234');
-    }
+    final pending = _pendingPassword;
+    final saved = pending ??
+        ((await _passwordBelongsToCurrentDevice()) ? await loadPassword() : '');
+    if (saved.isEmpty) return;
+    _authKeySentThisConnection = true;
+    await bleKey(saved);
   }
 
-  /// 连接后主动握手（恢复 1.84 实测行为）：0xA0 查询 → 200ms → 0xA8 密码帧。
-  /// 有缓存密码用缓存；没有缓存发默认 1234。不再等模块 255 才发。
+  /// 连接后主动握手：0xA0 查询 → 200ms → 0xA8 密码帧。
+  /// 只有显式验证（_pendingPassword）或同一 MAC 的历史密码才自动发；
+  /// 没有密码时只查询设备信息，等模块 255/超时后由 UI 弹密码框。
   /// 2s 后若仍未认证，再补发一次（覆盖 iOS notify 延迟）。
   Future<void> _sendHandshake() async {
     handshakeOk = false;
     try {
       await queryInfo();
-      final stored = await loadPassword();
-      final key = stored.isEmpty ? '1234' : stored;
-      // 认证窗口从连接后约 250ms 开始：0xA0 已发出，200ms 发 0xA8 落在窗口内。
+      // 先等第一帧 0xA0 回来，拿到当前设备地址后再判断缓存密码归属；
+      // 否则 queryInfo 只代表写入成功，_lastInfo 可能还是空的/上一台设备的。
       await Future.delayed(const Duration(milliseconds: 200));
+      final pending = _pendingPassword;
+      final stored = await loadPassword();
+      final trusted =
+          stored.isNotEmpty && await _passwordBelongsToCurrentDevice();
+      final key = pending ?? (trusted ? stored : '');
+      _pendingPassword = null;
+      if (key.isEmpty) {
+        handshakeOk = true;
+        // 没有可用的缓存密码：不要再拿默认 1234 试。
+        // 主动发一次 255，让 UI 走「请输入蓝牙密码」，避免干等 20s 超时。
+        if (connected.value &&
+            !authenticated.value &&
+            !_authKeySentThisConnection &&
+            !_authRejected) {
+          _authEvents.add(255);
+        }
+        return;
+      }
       if (connected.value && !_authKeySentThisConnection) {
         _authKeySentThisConnection = true;
         await bleKey(key);
@@ -537,7 +571,7 @@ class BleService {
       if (!_handshakeRetried) {
         _handshakeRetried = true;
         await Future.delayed(const Duration(seconds: 2));
-        if (connected.value && !authenticated.value) {
+        if (connected.value && !authenticated.value && !_authRejected) {
           _authKeySentThisConnection = true;
           await bleKey(key);
         }
@@ -564,6 +598,7 @@ class BleService {
   /// 业务订阅（0xB0）必须在认证之后，否则未认证时发 0xB0 会诱发 0xA8=254。
   void _setAuthenticated(String reason) {
     if (authenticated.value) return;
+    _authRejected = false;
     authenticated.value = true;
     authTimedOut.value = false;
     _authWindowTimer?.cancel();
@@ -824,9 +859,11 @@ class BleService {
     // 清空旧认证状态，避免读到上一连接的残留
     _lastBleKeyStatus = null;
     _a0ConfigCount = 0;
+    _pendingPassword = code;
     try {
       await connect(info);
     } catch (e) {
+      _pendingPassword = null;
       _debugLog.add('verify 重连失败: $e');
       return -2;
     }
@@ -1118,7 +1155,8 @@ class BleService {
     _a0ConfigCount = 0;
     _lastBleKeyStatus = null;
     _authKeySentThisConnection = false;
-    _defaultKeyTried = false;
+    _authRejected = false;
+    _pendingPassword = null;
     authTimedOut.value = false;
     uid = null;
     deviceInfoFrame = null;

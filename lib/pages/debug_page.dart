@@ -504,57 +504,34 @@ class _DebugPageState extends State<DebugPage> {
   // ------------------------------------------------------------------ 顶部工具栏
   Widget _buildToolbar() {
     return Container(
-      height: 70,
+      height: 54,
       decoration: _cardDecoration(),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(11, 9, 11, 8),
-        child: Column(
+        padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
+        child: Row(
           children: [
-            SizedBox(
-              height: 36,
-              child: Row(
-                children: [
-                  Expanded(child: _buildFilterInput()),
-                  const SizedBox(width: 6),
-                  _DebugButton(
-                    label: '接收',
-                    width: 43,
-                    primary: !_paused,
-                    onTap: _receiveById,
-                    onLongPress: _receiveAll,
-                  ),
-                  const SizedBox(width: 6),
-                  _DebugButton(
-                    label: _paused ? '继续' : '暂停',
-                    width: 43,
-                    primary: false,
-                    onTap: _togglePause,
-                  ),
-                  const SizedBox(width: 6),
-                  _DebugButton(
-                    label: '清空',
-                    width: 43,
-                    primary: false,
-                    onTap: _clearLogs,
-                  ),
-                ],
-              ),
+            Expanded(child: _buildFilterInput()),
+            const SizedBox(width: 6),
+            _DebugButton(
+              label: '接收',
+              width: 43,
+              primary: !_paused,
+              onTap: _receiveById,
+              onLongPress: _receiveAll,
             ),
-            const SizedBox(height: 4),
-            SizedBox(
-              height: 12,
-              child: Text(
-                _filterInvalid
-                    ? 'CAN ID 需为 3-4 位十六进制'
-                    : '点击「接收」按筛选 ID 接收；长按「接收」接收全部 ID',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 9.3,
-                  height: 1.1,
-                  color: _filterInvalid ? R1Theme.danger : R1Theme.sub,
-                ),
-              ),
+            const SizedBox(width: 6),
+            _DebugButton(
+              label: _paused ? '继续' : '暂停',
+              width: 43,
+              primary: false,
+              onTap: _togglePause,
+            ),
+            const SizedBox(width: 6),
+            _DebugButton(
+              label: '清空',
+              width: 43,
+              primary: false,
+              onTap: _clearLogs,
             ),
           ],
         ),
@@ -568,7 +545,9 @@ class _DebugPageState extends State<DebugPage> {
       decoration: BoxDecoration(
         color: R1Theme.cardSoft,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: R1Theme.line),
+        border: Border.all(
+          color: _filterInvalid ? R1Theme.danger : R1Theme.line,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: TextField(
@@ -577,12 +556,16 @@ class _DebugPageState extends State<DebugPage> {
         onChanged: _onFilterChanged,
         textAlignVertical: TextAlignVertical.center,
         style: TextStyle(fontSize: 10.5, height: 1.1, color: R1Theme.main),
-        decoration: InputDecoration(
+        decoration: const InputDecoration(
           isDense: true,
+          filled: false,
           border: InputBorder.none,
-          hintText: '特定 CAN ID，如 07FE',
-          hintStyle: TextStyle(fontSize: 10.5, color: R1Theme.sub),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          disabledBorder: InputBorder.none,
+          errorBorder: InputBorder.none,
+          focusedErrorBorder: InputBorder.none,
+          contentPadding: EdgeInsets.symmetric(horizontal: 10),
         ),
       ),
     );
@@ -591,7 +574,7 @@ class _DebugPageState extends State<DebugPage> {
   // ------------------------------------------------------------------ 发送
   Widget _buildSendCard() {
     return Container(
-      height: 58,
+      height: 56,
       decoration: _cardDecoration(),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
@@ -599,7 +582,7 @@ class _DebugPageState extends State<DebugPage> {
           children: [
             Expanded(
               child: Container(
-                height: 38,
+                height: 36,
                 decoration: BoxDecoration(
                   color: R1Theme.cardSoft,
                   borderRadius: BorderRadius.circular(8),
@@ -617,12 +600,16 @@ class _DebugPageState extends State<DebugPage> {
                     color: R1Theme.main,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                  decoration: InputDecoration(
+                  decoration: const InputDecoration(
                     isDense: true,
+                    filled: false,
                     border: InputBorder.none,
-                    hintText: 'CAN ID,数据',
-                    hintStyle: TextStyle(fontSize: 10, color: R1Theme.sub),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10),
                   ),
                 ),
               ),
@@ -631,7 +618,7 @@ class _DebugPageState extends State<DebugPage> {
             _DebugButton(
               label: '发送',
               width: 60,
-              height: 38,
+              height: 36,
               primary: true,
               icon: Icons.send_rounded,
               onTap: _sendDebug,
@@ -660,11 +647,6 @@ class _DebugPageState extends State<DebugPage> {
           Text(
             '${_visibleRows.length} 条',
             style: TextStyle(fontSize: 10, color: R1Theme.sub),
-          ),
-          const Spacer(),
-          Text(
-            '不限条数 · 原始回包',
-            style: TextStyle(fontSize: 9.0, color: R1Theme.sub),
           ),
         ],
       ),

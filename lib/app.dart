@@ -316,7 +316,15 @@ class _RootPageState extends State<RootPage> {
       _prompting = false;
       return;
     }
-    if (status == 0) return; // 密码错误：由蓝牙页决定是否重试
+    if (status == 0) {
+      // 密码错误：模块已明确拒绝，立即提示重新输入。
+      // 蓝牙页自己维护密码流程；其他页面由全局弹框处理。
+      if (rootTab.value == 1) return;
+      _pwdGrace?.cancel();
+      _pwdGrace = null;
+      unawaited(_maybePromptPassword(forcePrompt: true));
+      return;
+    }
     if (rootTab.value == 1) return; // 蓝牙页自己处理密码
     if (status == 254) {
       // 254 = 模块明确要求人工输入，立即弹框（对齐小程序）
@@ -358,6 +366,9 @@ class _RootPageState extends State<RootPage> {
       final r = await ble.ble.verifyPassword(saved);
       if (!mounted) return;
       if (r == 1) return;
+      // 0xA8=0 会同时触发全局 _onAuthEvent，可能已经弹出密码框；
+      // 这里必须二次检查，避免一次错误密码弹两个框。
+      if (_prompting || AuthDialogGate.passwordOpen) return;
     }
     _prompting = true;
     AuthDialogGate.passwordOpen = true;
