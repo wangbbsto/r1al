@@ -248,6 +248,11 @@ class _DebugPageState extends State<DebugPage> {
       return;
     }
     final canId = (bytes[0] << 8) | bytes[1];
+    // 发送前自动打开 0xC0 接收通道，避免「只发不收」；接收开关打开后
+    // 模块才会把 D9 等回包通过 notify 送上来。
+    if (!await _ensureMonitor()) return;
+    // 新开通道时给模块一点切换时间，避免 0xC0 [1] 和发送帧贴得太近被丢。
+    await Future<void>.delayed(const Duration(milliseconds: 60));
     try {
       // 官方调试发送：tx(192, [idHi,idLo,data...], expectResponse:false)。
       // 发送后不关调试通道；接收状态由「接收」按钮单独控制。
@@ -555,7 +560,7 @@ class _DebugPageState extends State<DebugPage> {
         maxLines: 1,
         onChanged: _onFilterChanged,
         textAlignVertical: TextAlignVertical.center,
-        style: TextStyle(fontSize: 10.5, height: 1.1, color: R1Theme.main),
+        style: TextStyle(fontSize: 14, height: 1.2, color: R1Theme.main),
         decoration: const InputDecoration(
           isDense: true,
           filled: false,
@@ -595,8 +600,8 @@ class _DebugPageState extends State<DebugPage> {
                   onSubmitted: (_) => _sendDebug(),
                   textAlignVertical: TextAlignVertical.center,
                   style: TextStyle(
-                    fontSize: 10,
-                    height: 1.1,
+                    fontSize: 14,
+                    height: 1.2,
                     color: R1Theme.main,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),

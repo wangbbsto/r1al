@@ -10,6 +10,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../proto/adv_volume.dart';
 import '../proto/d933.dart';
 import '../proto/frame.dart';
 import '../proto/gauge_state.dart';
@@ -497,7 +498,27 @@ class BleService {
       }
       _rxFrames.add((type: f.type, data: f.data));
     }
+    // 调试通道 D9 查询的回包可能是裸帧（不带 55 7F 业务头）。
+    // FrameAccumulator 会把这类字节丢掉；这里补一条合成 0xC0 帧，
+    // 让调试页和音量面板都能看到 D9 38 的实际回包。
+    if (AdvD9Status.parse(bytes) != null) {
+      final hasD9Frame = frames.any((f) =>
+          f.type == Op.custom && AdvD9Status.parse(f.data) != null);
+      if (!hasD9Frame) {
+        final body = (bytes.length >= 2 && bytes[0] == 0x07 && bytes[1] == 0xFE)
+            ? bytes.sublist(2)
+            : bytes;
+        _rxFrames.add((
+          type: Op.custom,
+          data: Uint8List.fromList([0x07, 0xFE, ...body]),
+        ));
+      }
+    }
   }
+
+  /// 测试注入原始 notify 字节（验证裸 D9 回包合成路径）
+  @visibleForTesting
+  void injectNotify(List<int> data) => _onNotify(data);
 
   /// 测试注入一帧（golden/单测用，不经过 BLE 通道）
   @visibleForTesting
