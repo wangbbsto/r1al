@@ -140,13 +140,6 @@ class _TpmsPageState extends State<TpmsPage> {
                     ('里程', _g.odometer),
                     ('胎压单位', 'bar'),
                   ]),
-                  const SizedBox(height: 8),
-                  Text(
-                    '胎压来源：0xB0 车辆状态帧 byte8-11（0x00/0xFF 视为无传感器）。'
-                    '直读蓝牙胎压传感器需要模块额外协议支持。',
-                    style: TextStyle(
-                        color: R1Theme.sub, fontSize: 11, height: 1.6),
-                  ),
                 ],
               ),
             ),

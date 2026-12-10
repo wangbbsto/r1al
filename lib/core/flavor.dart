@@ -19,7 +19,7 @@ const String kAppName = kControl ? 'Tsl控制' : (kLite ? 'Tsl模块' : 'R1al');
 
 /// 版本号（不带 v 前缀）：可用 `--dart-define=APP_VER=2.0.0` 覆盖
 const String kAppVer = String.fromEnvironment('APP_VER',
-    defaultValue: kControl ? '2.3.0' : (kLite ? '2.3.0' : '2.3.0'));
+    defaultValue: kControl ? '2.3.1' : (kLite ? '2.3.1' : '2.3.1'));
 
 /// 带 v 前缀的展示用版本
 const String kAppVerText = 'v$kAppVer';
