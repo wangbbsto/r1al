@@ -45,6 +45,16 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   double _wheelTop = 240;
   double _wheelRight = 16;
 
+  /// 本次进入页面是否已经自动查过一次 D9。
+  /// 进入即认证通过 → initState 查；进入时未认证 → 认证回调补一次。
+  bool _autoQueried = false;
+
+  /// 拨动代次：每次用户改开关/滚轮都 +1。
+  /// 查询发出时记录快照，回包到达时若代次已变，说明这是上一次操作的旧回包，
+  /// 直接丢弃，避免把用户刚拨的状态又改回去。
+  int _opGen = 0;
+  int _queryGen = 0;
+
   final List<bool> _states = [false, false, false, false];
 
   StreamSubscription? _rxSub;
@@ -68,7 +78,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     _readConfig();
-    _queryD9();
+    _autoQueryOnce();
   }
 
   @override
@@ -93,10 +103,19 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void _onAuthChanged() {
     if (!mounted) return;
     if (ble.ble.isConnected && ble.ble.authenticated.value) {
-      // 页面可能在连接/认证完成前就打开；认证通过后补读一次。
+      // 页面可能在连接/认证完成前就打开；认证通过后补读一次配置，
+      // D9 只在「本次进入还没查过」时补一次，避免重复下发查询。
       _readConfig();
-      _queryD9();
+      _autoQueryOnce();
     }
+  }
+
+  /// 本次进入页面的唯一一次自动状态查询。
+  void _autoQueryOnce() {
+    if (_autoQueried) return;
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    _autoQueried = true;
+    _queryD9();
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
@@ -107,15 +126,22 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (f.type != Op.custom) return;
     final status = AdvD9Status.parse(f.data);
     if (status == null) return;
+    // 发出查询后用户又拨了开关：这条是旧回包，丢弃，不覆盖新状态。
+    if (_opGen != _queryGen) return;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
     _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
     if (!mounted) return;
+    var changed = false;
+    for (var i = 0; i < 4; i++) {
+      if (_states[i] != status.values[i]) {
+        _states[i] = status.values[i];
+        changed = true;
+      }
+    }
+    if (!changed && _d9Ok) return;
     setState(() {
       _d9Ok = true;
-      for (var i = 0; i < 4; i++) {
-        _states[i] = status.values[i];
-      }
     });
   }
 
@@ -156,17 +182,15 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
+    _queryGen = _opGen;
     _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
       if (!mounted) return;
       setState(() => _d9Ok = false);
       _closeChannel();
     });
     try {
-      // 官方调试页必须先发 0xC0 [1] 打开接收通道，否则模块只收不发；
-      // 只发查询帧不订阅，D9 回包会被模块直接丢掉。
-      await ble.ble.custom(const [1]);
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+      // 与特控一致：不发 0xC0 [1]。特控实测发 [1] 后模块会切到另一状态，
+      // 查询帧不再回包；直接发 0xC0 完整帧即可拿到 D9 38。
       await ble.ble.sendDebugCan(advD9QueryId, advD9QueryData);
       _closeTimer = Timer(const Duration(milliseconds: 3200), _closeChannel);
     } catch (_) {
@@ -210,6 +234,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _volume = percent;
       if (mapSwitch) _mapVolume(percent);
     });
+    // 拨动一开始就换代号：所有在途的旧 D9 回包立刻失效。
+    _opGen++;
     _writing = true;
     final ok = await _writeBeep(percent);
     if (!ok) {
@@ -224,8 +250,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _writing = false;
       return;
     }
-    await Future<void>.delayed(const Duration(milliseconds: 220));
-    await _queryD9();
+    // 动作与查询分开：写 beep 成功后不再自动发 D9，状态以本次动作为准。
     _writing = false;
   }
 
@@ -246,6 +271,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _states[i] = value;
       _volume = target;
     });
+    // 拨动一开始就换代号：所有在途的旧 D9 回包立刻失效。
+    _opGen++;
     _writing = true;
     final ok = await _writeBeep(target);
     if (!ok) {
@@ -258,8 +285,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _writing = false;
       return;
     }
-    await Future<void>.delayed(const Duration(milliseconds: 220));
-    await _queryD9();
+    // 动作与查询分开：拨动后不再自动查 D9，避免多一条下行查询；
+    // 状态以本次拨动为准，需要校准时由用户点「重新获取」。
     _writing = false;
   }
 

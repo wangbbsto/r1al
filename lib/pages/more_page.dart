@@ -2470,7 +2470,7 @@ class _OtaPageState extends State<OtaPage> {
                     ? _status
                     : '进度 ${(_progress * 100).toStringAsFixed(0)}%\n$_status',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.grey, fontSize: 12),
+                style: TextStyle(color: R1Theme.sub, fontSize: 12),
               ),
             ],
             const SizedBox(height: 16),
@@ -2502,7 +2502,7 @@ class _OtaPageState extends State<OtaPage> {
             ? (_forceBootActive
                 ? ('引导模式', Colors.orange)
                 : ('已连接', Colors.green))
-            : ('未连接', Colors.grey);
+            : ('未连接', R1Theme.sub);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
@@ -2810,7 +2810,7 @@ class _OtaPageState extends State<OtaPage> {
                 const Spacer(),
                 Text('强制升级模式',
                     style: TextStyle(
-                        color: isForceBoot ? Colors.red : Colors.grey,
+                        color: isForceBoot ? Colors.red : R1Theme.sub,
                         fontSize: 12,
                         fontWeight:
                             isForceBoot ? FontWeight.bold : FontWeight.normal)),
@@ -2871,7 +2871,7 @@ class _OtaPageState extends State<OtaPage> {
                         ? Colors.green
                         : (_peripheralReady == false
                             ? Colors.redAccent
-                            : Colors.grey)),
+                            : R1Theme.sub)),
                 const SizedBox(width: 5),
                 Text(
                   _peripheralReady == true
@@ -2885,17 +2885,17 @@ class _OtaPageState extends State<OtaPage> {
                           ? Colors.green
                           : (_peripheralReady == false
                               ? Colors.redAccent
-                              : Colors.grey)),
+                              : R1Theme.sub)),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
                 '硬件准备：CH340/CH343 串口模块 + WCH32V208 目标板\r\n'
                 '软件：WCHISPStudio（烧录） / WCH-LinkUtility（读取）\r\n'
                 '注意：地址 0x40000（40000）处为蓝牙库，勿擦除！',
                 style:
-                    TextStyle(fontSize: 12, color: Colors.grey, height: 1.5)),
+                    TextStyle(fontSize: 12, color: R1Theme.sub, height: 1.5)),
           ],
         ),
       ),
@@ -2913,10 +2913,10 @@ class _OtaPageState extends State<OtaPage> {
             const Text('固件读取（实验性）',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            const Text(
+            Text(
                 '可读回模块原厂固件生成 BIN 备份\r\n'
                 '区间 0x1000~0x78000，前 4KB 引导页读不到',
-                style: TextStyle(fontSize: 12, color: Colors.grey)),
+                style: TextStyle(fontSize: 12, color: R1Theme.sub)),
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -2978,7 +2978,7 @@ class _OtaPageState extends State<OtaPage> {
                 '$_dumpPercent% · $_dumpReceived/$_dumpTotal 字节'
                 '${_dumpCurAddr.isEmpty ? '' : ' · 当前 $_dumpCurAddr'}'
                 '${_dumpSpeed > 0 ? ' · ${_dumpSpeed}B/s' : ''}',
-                style: const TextStyle(fontSize: 11, color: Colors.grey),
+                style: TextStyle(fontSize: 11, color: R1Theme.sub),
               ),
             ],
             if (_dumpLogs.isNotEmpty) ...[

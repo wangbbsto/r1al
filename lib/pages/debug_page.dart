@@ -37,6 +37,7 @@ class _DebugPageState extends State<DebugPage> {
   Timer? _flushTimer;
 
   StreamSubscription? _rxSub;
+  StreamSubscription? _rawSub;
   bool _connected = false;
   bool _monitorOn = false;
   bool _paused = false;
@@ -51,18 +52,16 @@ class _DebugPageState extends State<DebugPage> {
     super.initState();
     _connected = ble.ble.isConnected;
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    _rawSub = ble.ble.rawOnlyFrames.listen(_onRawOnly);
     ble.ble.connected.addListener(_onConnChanged);
   }
 
   @override
   void dispose() {
     _rxSub?.cancel();
+    _rawSub?.cancel();
     ble.ble.connected.removeListener(_onConnChanged);
     _flushTimer?.cancel();
-    if (_monitorOn && _connected) {
-      // 官方 canHub.release：离开调试页时退订，恢复业务通道
-      unawaited(ble.ble.custom(const [0]).catchError((Object _) {}));
-    }
     _filterCtrl.dispose();
     _sendCtrl.dispose();
     _logScroll.dispose();
@@ -82,23 +81,16 @@ class _DebugPageState extends State<DebugPage> {
   }
 
   // ------------------------------------------------------------------ 接收
+  /// 「接收」是本地开关，只控制是否把 FIFO 里的回包写进日志。
+  /// 特控实测：这里若向模块发 0xC0 [1]，模块会进入另一状态，之后
+  /// 发送的查询帧不再回包。所以接收不发任何下行帧。
   Future<bool> _ensureMonitor() async {
-    if (_monitorOn && _connected) return true;
     if (!_connected) {
       _toast('蓝牙未连接');
       return false;
     }
-    setState(() => _busy = true);
-    try {
-      await ble.ble.custom(const [1]);
-      if (mounted) setState(() => _monitorOn = true);
-      return true;
-    } catch (e) {
-      if (mounted) _toast('开启接收失败：$e');
-      return false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    if (!_monitorOn && mounted) setState(() => _monitorOn = true);
+    return true;
   }
 
   Future<void> _receiveById() async {
@@ -194,6 +186,30 @@ class _DebugPageState extends State<DebugPage> {
     }
   }
 
+  void _onRawOnly(Uint8List bytes) {
+    if (!_monitorOn || !_connected || _paused) return;
+    if (bytes.length < 2) return;
+    final canId = (bytes[0] << 8) | bytes[1];
+    if (!_receiveAllMode &&
+        _activeFilterIds.isNotEmpty &&
+        !_activeFilterIds.contains(canId)) {
+      return;
+    }
+    final row = _DebugRow(
+      seq: ++_seq,
+      time: _clock(),
+      type: _DebugRowType.rx,
+      canId: canId,
+      data: bytes.sublist(2),
+    );
+    _pending.add(row);
+    if (_pending.length >= 120) {
+      _flushNow();
+    } else {
+      _flushTimer ??= Timer(const Duration(milliseconds: 200), _flushNow);
+    }
+  }
+
   void _flushNow() {
     _flushTimer?.cancel();
     _flushTimer = null;
@@ -248,15 +264,11 @@ class _DebugPageState extends State<DebugPage> {
       return;
     }
     final canId = (bytes[0] << 8) | bytes[1];
-    // 发送前自动打开 0xC0 接收通道，避免「只发不收」；接收开关打开后
-    // 模块才会把 D9 等回包通过 notify 送上来。
-    if (!await _ensureMonitor()) return;
-    // 新开通道时给模块一点切换时间，避免 0xC0 [1] 和发送帧贴得太近被丢。
-    await Future<void>.delayed(const Duration(milliseconds: 60));
+    // 与特控一致：直接发 0xC0 完整帧，随后关闭调试通道。
+    // 不再先发 0xC0 [1]；接收是本地开关，不需要下行握手。
     try {
-      // 官方调试发送：tx(192, [idHi,idLo,data...], expectResponse:false)。
-      // 发送后不关调试通道；接收状态由「接收」按钮单独控制。
       await ble.ble.sendDebugCan(canId, data);
+      await ble.ble.closeDebugChannel();
       _addRow(_DebugRow(
         seq: ++_seq,
         time: _clock(),
@@ -547,6 +559,7 @@ class _DebugPageState extends State<DebugPage> {
   Widget _buildFilterInput() {
     return Container(
       height: 36,
+      alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: R1Theme.cardSoft,
         borderRadius: BorderRadius.circular(8),
@@ -560,9 +573,9 @@ class _DebugPageState extends State<DebugPage> {
         maxLines: 1,
         onChanged: _onFilterChanged,
         textAlignVertical: TextAlignVertical.center,
-        style: TextStyle(fontSize: 14, height: 1.2, color: R1Theme.main),
+        style: TextStyle(fontSize: 16, height: 1.15, color: R1Theme.main),
         decoration: const InputDecoration(
-          isDense: true,
+          isCollapsed: true,
           filled: false,
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
@@ -588,6 +601,7 @@ class _DebugPageState extends State<DebugPage> {
             Expanded(
               child: Container(
                 height: 36,
+                alignment: Alignment.centerLeft,
                 decoration: BoxDecoration(
                   color: R1Theme.cardSoft,
                   borderRadius: BorderRadius.circular(8),
@@ -600,13 +614,13 @@ class _DebugPageState extends State<DebugPage> {
                   onSubmitted: (_) => _sendDebug(),
                   textAlignVertical: TextAlignVertical.center,
                   style: TextStyle(
-                    fontSize: 14,
-                    height: 1.2,
+                    fontSize: 16,
+                    height: 1.15,
                     color: R1Theme.main,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                   decoration: const InputDecoration(
-                    isDense: true,
+                    isCollapsed: true,
                     filled: false,
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,

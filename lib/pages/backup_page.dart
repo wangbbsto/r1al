@@ -321,17 +321,17 @@ class _BackupPageState extends State<BackupPage> {
                 padding: const EdgeInsets.all(14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
+                  children: [
                     Text(
                       '手动保存模块配置和仪表盘等小程序偏好，换设备后可一并恢复',
                       style: TextStyle(
-                          color: Colors.grey, fontSize: 13, height: 1.6),
+                          color: R1Theme.sub, fontSize: 13, height: 1.6),
                     ),
                     SizedBox(height: 6),
                     Text(
                       '支持读取的模块会额外保存座椅位置；当前固件尚不支持位置导入，恢复座椅名称不会恢复位置。',
                       style: TextStyle(
-                          color: Colors.grey, fontSize: 13, height: 1.6),
+                          color: R1Theme.sub, fontSize: 13, height: 1.6),
                     ),
                   ],
                 ),
@@ -356,7 +356,7 @@ class _BackupPageState extends State<BackupPage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(_msg,
-                    style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                    style: TextStyle(color: R1Theme.sub, fontSize: 12)),
               ),
             FilledButton.icon(
               onPressed: canBackup ? _doBackup : null,
@@ -369,11 +369,11 @@ class _BackupPageState extends State<BackupPage> {
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             if (_records.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(vertical: 20),
                 child: Center(
                   child: Text('暂无备份',
-                      style: TextStyle(color: Colors.grey, fontSize: 13)),
+                      style: TextStyle(color: R1Theme.sub, fontSize: 13)),
                 ),
               ),
             for (final rec in _records) _recCard(rec, _loading),
@@ -401,12 +401,12 @@ class _BackupPageState extends State<BackupPage> {
                           fontSize: 15, fontWeight: FontWeight.w700)),
                 ),
                 Text(rec.version,
-                    style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                    style: TextStyle(color: R1Theme.sub, fontSize: 12)),
               ],
             ),
             const SizedBox(height: 4),
             Text(rec.time,
-                style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                style: TextStyle(color: R1Theme.sub, fontSize: 12)),
             const SizedBox(height: 10),
             Row(
               children: [

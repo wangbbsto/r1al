@@ -138,8 +138,8 @@ class _BatteryPageState extends State<BatteryPage> {
                   children: [
                     Expanded(
                       child: Text(_msg,
-                          style: const TextStyle(
-                              color: Colors.grey, fontSize: 12)),
+                          style: TextStyle(
+                              color: R1Theme.sub, fontSize: 12)),
                     ),
                   ],
                 ),
@@ -151,11 +151,11 @@ class _BatteryPageState extends State<BatteryPage> {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.battery_unknown,
-                              size: 48, color: Colors.grey),
+                          Icon(Icons.battery_unknown,
+                              size: 48, color: R1Theme.sub),
                           const SizedBox(height: 12),
-                          const Text('暂无电池数据',
-                              style: TextStyle(color: Colors.grey)),
+                          Text('暂无电池数据',
+                              style: TextStyle(color: R1Theme.sub)),
                           const SizedBox(height: 6),
                           TextButton.icon(
                             onPressed: () =>
@@ -221,7 +221,7 @@ class _BatteryPageState extends State<BatteryPage> {
                   fontWeight: FontWeight.w700,
                   fontFamily: 'monospace')),
           const SizedBox(height: 2),
-          Text(label, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+          Text(label, style: TextStyle(color: R1Theme.sub, fontSize: 11)),
         ],
       );
 
@@ -252,7 +252,7 @@ class _BatteryPageState extends State<BatteryPage> {
                   children: [
                     Text(k,
                         style:
-                            const TextStyle(color: Colors.grey, fontSize: 13)),
+                            TextStyle(color: R1Theme.sub, fontSize: 13)),
                     Text(v,
                         style: const TextStyle(
                             fontFamily: 'monospace',

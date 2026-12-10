@@ -295,7 +295,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
                       child: Text(_msg,
                           style: TextStyle(
                               fontSize: 12,
-                              color: _loading ? Colors.amber : Colors.grey)),
+                              color: _loading ? Colors.amber : R1Theme.sub)),
                     ),
                   ],
                 ),
@@ -307,11 +307,11 @@ class _ShortcutPageState extends State<ShortcutPage> {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.touch_app_outlined,
-                              size: 48, color: Colors.grey),
+                          Icon(Icons.touch_app_outlined,
+                              size: 48, color: R1Theme.sub),
                           const SizedBox(height: 12),
                           Text(_loading ? '同步中…' : '暂无快捷指令',
-                              style: const TextStyle(color: Colors.grey)),
+                              style: TextStyle(color: R1Theme.sub)),
                           const SizedBox(height: 6),
                           if (!_loading)
                             TextButton.icon(
@@ -347,8 +347,8 @@ class _ShortcutPageState extends State<ShortcutPage> {
                                       tooltip: '删除',
                                       iconSize: 18,
                                       onPressed: () => _remove(i),
-                                      icon: const Icon(Icons.close,
-                                          color: Colors.grey),
+                                      icon: Icon(Icons.close,
+                                          color: R1Theme.sub),
                                     ),
                                   ],
                                 ),
@@ -366,8 +366,8 @@ class _ShortcutPageState extends State<ShortcutPage> {
                                                 style: const TextStyle(
                                                     fontWeight:
                                                         FontWeight.w600))),
-                                        const Icon(Icons.chevron_right,
-                                            size: 18, color: Colors.grey),
+                                        Icon(Icons.chevron_right,
+                                            size: 18, color: R1Theme.sub),
                                       ],
                                     ),
                                   ),

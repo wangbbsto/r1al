@@ -32,4 +32,14 @@ void main() {
     ));
     expect(s?.values, [false, true, false, true]);
   });
+
+  test('D9 查询帧与特控同字节：CAN ID 0xD93B + 01 00 00 00 00 E3', () {
+    // 特控实测这条能拿到唯一一条 D9 38 回包；不要改成 0x07FE 或先发 C0 [1]。
+    final frame = <int>[
+      (advD9QueryId >> 8) & 0xFF,
+      advD9QueryId & 0xFF,
+      ...advD9QueryData,
+    ];
+    expect(frame, [0xD9, 0x3B, 0x01, 0x00, 0x00, 0x00, 0x00, 0xE3]);
+  });
 }

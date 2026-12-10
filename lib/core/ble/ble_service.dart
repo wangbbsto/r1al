@@ -91,6 +91,11 @@ class BleService {
   /// 原始 notify 字节流（含非 0x55 0x7F 帧，如 D933 裸返回；调试页/自动发送用）
   final StreamController<Uint8List> _rawFrames = StreamController.broadcast();
 
+  /// 仅「没能解析成业务帧」的原始 notify 字节（调试页兜底显示用）。
+  /// 已经进入 [_rxFrames] 的 chunk 不会再从这里重复发一次。
+  final StreamController<Uint8List> _rawOnlyFrames =
+      StreamController.broadcast();
+
   /// 0xA8 密码校验响应状态流：1=正确 0=错误 254/255=需要密码
   final StreamController<int> _authEvents = StreamController.broadcast();
   Stream<int> get authEvents => _authEvents.stream;
@@ -198,12 +203,16 @@ class BleService {
   Stream<({int type, Uint8List data})> get rxFrames => _rxFrames.stream;
   Stream<Uint8List> get rawFrames => _rawFrames.stream;
 
+  /// 只发「解析不出业务帧」的原始字节，供调试页兜底显示
+  Stream<Uint8List> get rawOnlyFrames => _rawOnlyFrames.stream;
+
   bool get isConnected => connected.value;
 
   void dispose() {
     _scanSub?.cancel();
     _rxFrames.close();
     _rawFrames.close();
+    _rawOnlyFrames.close();
     _authEvents.close();
   }
 
@@ -469,7 +478,14 @@ class BleService {
           final hasRealTail = configBytes != null &&
               configBytes!.length > 18 &&
               configBytes!.skip(18).any((b) => b != 0);
-          if (!(tailAllZero && hasRealTail)) {
+          // UID 一致性：同一台设备的 UID 不会变。打开「接收全部 ID」后 CAN 洪流
+          // 里偶发被解析成 0xA0 的伪帧、或模块在调试接收态重推的不完整配置帧，
+          // 会带不同 UID，覆盖后首页 CAN2/CAN3 灯会无故熄灭。这类帧一律丢弃。
+          final sameUid = uid == null ||
+              (f.data[4] == uid![0] &&
+                  f.data[10] == uid![6] &&
+                  f.data[17] == uid![13]);
+          if (!(tailAllZero && hasRealTail) && sameUid) {
             configBytes = Uint8List.fromList(f.data);
           }
         }
@@ -501,6 +517,7 @@ class BleService {
     // 调试通道 D9 查询的回包可能是裸帧（不带 55 7F 业务头）。
     // FrameAccumulator 会把这类字节丢掉；这里补一条合成 0xC0 帧，
     // 让调试页和音量面板都能看到 D9 38 的实际回包。
+    var synthesized = false;
     if (AdvD9Status.parse(bytes) != null) {
       final hasD9Frame = frames.any((f) =>
           f.type == Op.custom && AdvD9Status.parse(f.data) != null);
@@ -512,7 +529,14 @@ class BleService {
           type: Op.custom,
           data: Uint8List.fromList([0x07, 0xFE, ...body]),
         ));
+        synthesized = true;
       }
+    }
+    // 兜底：这一批字节既没解析出业务帧、也没被 D9 合成，说明是调试通道的
+    // 未知裸回包。单独发一条，让调试页能看见「模块到底回没回」，
+    // 不与正常 RX 重复。
+    if (frames.isEmpty && !synthesized) {
+      _rawOnlyFrames.add(bytes);
     }
   }
 
@@ -935,7 +959,7 @@ class BleService {
   /// 模块按 0x55 帧头解析时会被打断 → 整页丢弃 → 等超时才算失败。
   static bool otaBusy = false;
 
-  Future<void> send(int type, List<int> data) {
+  Future<void> send(int type, List<int> data) async {
     if (otaBusy && (type == Op.gaugeDisp || type == Op.gaugeSub)) {
       return Future<void>.value(); // 刷写期间直接丢弃轮询帧
     }

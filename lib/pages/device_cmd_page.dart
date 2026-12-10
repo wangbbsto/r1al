@@ -244,7 +244,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
             Text('0x77AA8 落点 UID：\n$realUid'),
             const SizedBox(height: 8),
             Text(pages.join('\n'),
-                style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                style: TextStyle(fontSize: 12, color: R1Theme.sub)),
           ],
         ),
         actions: [

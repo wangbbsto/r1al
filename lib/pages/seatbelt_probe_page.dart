@@ -408,7 +408,7 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
                                     ? Icons.record_voice_over
                                     : Icons.check_circle,
                             color: t == null || !t.listening
-                                ? Colors.grey
+                                ? R1Theme.sub
                                 : t.listening
                                     ? Colors.redAccent
                                     : Colors.green),
@@ -419,14 +419,14 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
                         const Spacer(),
                         Text(
                             '帧 ${t?.totalFrames ?? 0} · 标记 ${t?.markers.length ?? 0}',
-                            style: const TextStyle(
-                                fontSize: 12, color: Colors.grey)),
+                            style: TextStyle(
+                                fontSize: 12, color: R1Theme.sub)),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       '步骤：开始采集 → 保持安全带未系 5 秒并点"未系" → 系上安全带 5 秒并点"已系" → 重复 2-3 轮 → 停止后复制报告。',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(fontSize: 12, color: R1Theme.sub),
                     ),
                   ],
                 ),
@@ -501,8 +501,8 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
             if (cands.isEmpty)
-              const Text('暂无稳定候选，请至少各保持已系/未系状态并重复多轮',
-                  style: TextStyle(fontSize: 12, color: Colors.grey))
+              Text('暂无稳定候选，请至少各保持已系/未系状态并重复多轮',
+                  style: TextStyle(fontSize: 12, color: R1Theme.sub))
             else
               for (final c in cands.take(6))
                 Padding(
@@ -534,7 +534,7 @@ class _SeatbeltProbePageState extends State<SeatbeltProbePage> {
                 padding: const EdgeInsets.symmetric(vertical: 1),
                 child: Text(
                   '[${f.stage}] ${f.canIdHex} ${_hex(f.data)}${f.eligible ? ' ✓' : ''}',
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  style: TextStyle(fontSize: 11, color: R1Theme.sub),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

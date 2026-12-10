@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../app.dart' show ble;
 import '../core/ble/ble_service.dart';
 import '../core/license.dart';
+import '../core/theme.dart';
 
 /// Lite 版启动验证页：未验证前只能在这里选蓝牙、连设备、取识别码、输密码。
 class LockPage extends StatefulWidget {
@@ -194,10 +195,10 @@ class _LockPageState extends State<LockPage> {
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
             ),
             const SizedBox(height: 6),
-            const Center(
+            Center(
               child: Text('连接设备获取设备识别码，输入启动密码后解锁全部功能',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13, color: Colors.grey)),
+                  style: TextStyle(fontSize: 13, color: R1Theme.sub)),
             ),
             const SizedBox(height: 24),
 
@@ -254,10 +255,10 @@ class _LockPageState extends State<LockPage> {
                           onTap: _connecting.isEmpty ? () => _connect(d) : null,
                         ),
                     if (!connected && !_scanning && results.isEmpty)
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.only(top: 8),
                         child: Text('没有找到设备，确认模块已上电后再扫一次',
-                            style: TextStyle(fontSize: 12, color: Colors.grey)),
+                            style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                       ),
                   ],
                 ),
@@ -304,8 +305,8 @@ class _LockPageState extends State<LockPage> {
                         ],
                       ),
                       const SizedBox(height: 4),
-                      const Text('把识别码填进「启动密码生成器」得到 8 位密码',
-                          style: TextStyle(fontSize: 12, color: Colors.grey)),
+                      Text('把识别码填进「启动密码生成器」得到 8 位密码',
+                          style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                     ],
                   ),
                 ),
@@ -362,7 +363,7 @@ class _LockPageState extends State<LockPage> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(_diag,
-                    style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                    style: TextStyle(color: R1Theme.sub, fontSize: 12)),
               ),
           ],
         ),

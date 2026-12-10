@@ -398,7 +398,7 @@ class _ScenePageState extends State<ScenePage> {
                             ? Colors.redAccent
                             : _loadState == 'loading'
                                 ? Colors.amber
-                                : Colors.grey)),
+                                : R1Theme.sub)),
               ),
             Expanded(
               child: _rules.isEmpty
@@ -406,11 +406,11 @@ class _ScenePageState extends State<ScenePage> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.toggle_off_outlined,
-                              size: 48, color: Colors.grey),
+                          Icon(Icons.toggle_off_outlined,
+                              size: 48, color: R1Theme.sub),
                           const SizedBox(height: 8),
-                          const Text('暂无场景，点击右上角 + 添加',
-                              style: TextStyle(color: Colors.grey)),
+                          Text('暂无场景，点击右上角 + 添加',
+                              style: TextStyle(color: R1Theme.sub)),
                           const SizedBox(height: 12),
                           TextButton(
                             onPressed: () => _requestConfig(),
@@ -457,7 +457,7 @@ class _ScenePageState extends State<ScenePage> {
                     rule.shortcuts.isEmpty
                         ? '未绑定指令'
                         : '${rule.shortcuts.length} 条 · ${rule.shortcuts.map((e) => _funName(e.fun)).take(3).join('、')}${rule.shortcuts.length > 3 ? '…' : ''}',
-                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    style: TextStyle(fontSize: 12, color: R1Theme.sub),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),

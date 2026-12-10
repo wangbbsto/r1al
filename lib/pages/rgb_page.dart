@@ -372,8 +372,8 @@ class _RgbPageState extends State<RgbPage> {
                   children: [
                     Expanded(
                       child: Text(_msg,
-                          style: const TextStyle(
-                              color: Colors.grey, fontSize: 12)),
+                          style: TextStyle(
+                              color: R1Theme.sub, fontSize: 12)),
                     ),
                   ],
                 ),
@@ -384,7 +384,7 @@ class _RgbPageState extends State<RgbPage> {
                 children: [
                   TabBar(
                     labelColor: const Color(0xFF3CBE7E),
-                    unselectedLabelColor: Colors.grey,
+                    unselectedLabelColor: R1Theme.sub,
                     tabs: const [Tab(text: '分区联动'), Tab(text: '整车效果')],
                     onTap: _switchTab,
                   ),
@@ -398,11 +398,11 @@ class _RgbPageState extends State<RgbPage> {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Icons.lightbulb_outline,
-                              size: 48, color: Colors.grey),
+                          Icon(Icons.lightbulb_outline,
+                              size: 48, color: R1Theme.sub),
                           const SizedBox(height: 12),
                           Text(_loading ? '同步中…' : '暂无氛围灯指令',
-                              style: const TextStyle(color: Colors.grey)),
+                              style: TextStyle(color: R1Theme.sub)),
                           const SizedBox(height: 6),
                           if (!_loading)
                             TextButton.icon(
@@ -466,7 +466,7 @@ class _RgbPageState extends State<RgbPage> {
                   tooltip: '删除',
                   iconSize: 18,
                   onPressed: () => _remove(i),
-                  icon: const Icon(Icons.close, color: Colors.grey),
+                  icon: Icon(Icons.close, color: R1Theme.sub),
                 ),
               ],
             ),
@@ -481,8 +481,8 @@ class _RgbPageState extends State<RgbPage> {
                         child: Text(_cmdName(it.cmd),
                             style:
                                 const TextStyle(fontWeight: FontWeight.w600))),
-                    const Icon(Icons.chevron_right,
-                        size: 18, color: Colors.grey),
+                    Icon(Icons.chevron_right,
+                        size: 18, color: R1Theme.sub),
                   ],
                 ),
               ),
@@ -519,7 +519,7 @@ class _RgbPageState extends State<RgbPage> {
                               border: Border.all(
                                   color: it.color == c
                                       ? Colors.white
-                                      : Colors.grey,
+                                      : R1Theme.sub,
                                   width: it.color == c ? 2 : 1),
                             ),
                           ),
@@ -569,7 +569,7 @@ class _RgbPageState extends State<RgbPage> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+        Text(label, style: TextStyle(fontSize: 12, color: R1Theme.sub)),
         IconButton(
           iconSize: 16,
           visualDensity: VisualDensity.compact,

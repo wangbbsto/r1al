@@ -668,9 +668,9 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
           ]),
           const SizedBox(height: 16),
           if (_busy)
-            const Center(
+            Center(
                 child: Text('正在同步模块配置…',
-                    style: TextStyle(color: Colors.grey, fontSize: 12))),
+                    style: TextStyle(color: R1Theme.sub, fontSize: 12))),
         ],
       ),
     );
@@ -723,7 +723,7 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(label.$2,
-              style: const TextStyle(color: Colors.grey, fontSize: 13)),
+              style: TextStyle(color: R1Theme.sub, fontSize: 13)),
           const Icon(Icons.chevron_right, size: 18),
         ],
       ),
@@ -755,7 +755,7 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('$cur $unit',
-              style: const TextStyle(color: Colors.grey, fontSize: 13)),
+              style: TextStyle(color: R1Theme.sub, fontSize: 13)),
           const Icon(Icons.chevron_right, size: 18),
         ],
       ),
