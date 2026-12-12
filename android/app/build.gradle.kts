@@ -34,6 +34,11 @@ android {
         versionName = flutter.versionName
         // 安装后显示的应用名（flutter build 时按 flavor 覆盖）
         resValue("string", "app_name", "R1al")
+        // 交付口径：只出 arm64（用户明确 apk 只要 arm64）
+        ndk {
+            abiFilters.clear()
+            abiFilters.add("arm64-v8a")
+        }
     }
 
     // 两套界面名：满血版 R1al / 精简版 TSL模块
