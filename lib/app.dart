@@ -301,7 +301,7 @@ class _RootPageState extends State<RootPage> {
       await [
         Permission.bluetoothScan,
         Permission.bluetoothConnect,
-        // 强制升级模式（TSL-BOOT 广播）依赖的独立运行时权限
+        // 强制升级模式（FFKJ-BOOT 广播）依赖的独立运行时权限
         Permission.bluetoothAdvertise,
         if (await Permission.location.status.isDenied) Permission.location,
       ].request();

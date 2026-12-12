@@ -1567,7 +1567,7 @@ class _OtaPageState extends State<OtaPage> {
     }
   }
 
-  /// 强制升级模式（救砖）：手机模拟 TSL-BOOT 外设广播（官方 B0813077）。
+  /// 强制升级模式（救砖）：手机模拟 FFKJ-BOOT 外设广播（官方 B0813077）。
   /// 确认 → 断开连接 → 原生外设广播（62B5）→ 5 秒后自动退出并跳蓝牙页。
   Future<void> _forceBoot() async {
     if (_running || _downloading) {
@@ -1604,7 +1604,7 @@ class _OtaPageState extends State<OtaPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('强制升级模式'),
-        content: const Text('强制升级模式将模拟 TSL-BOOT 广播\r\n'
+        content: const Text('强制升级模式将模拟 FFKJ-BOOT 广播\r\n'
             '设备检测到后强制重启进入升级模式\r\n\r\n'
             '确定进入吗?'),
         actions: [
@@ -2825,7 +2825,7 @@ class _OtaPageState extends State<OtaPage> {
                         : Icons.radio_button_checked,
                     color: isForceBoot ? Colors.redAccent : Colors.orange),
                 label: Text(
-                    isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 TSL-BOOT 广播）',
+                    isForceBoot ? '退出强制升级模式' : '进入强制升级模式（模拟 FFKJ-BOOT 广播）',
                     style: const TextStyle(fontSize: 13)),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 12),

@@ -229,7 +229,7 @@ class BleService {
       final scan = await Permission.bluetoothScan.status;
       final conn = await Permission.bluetoothConnect.status;
       // 广播权限（Android 12+ 独立运行时权限）：强制升级模式要用
-      // BluetoothLeAdvertiser 模拟 TSL-BOOT，不申请的话原生侧只会回
+      // BluetoothLeAdvertiser 模拟 FFKJ-BOOT，不申请的话原生侧只会回
       // 'location' 错误，永远开不起来（v1.78 补）。
       final adv = await Permission.bluetoothAdvertise.status;
       if (!scan.isGranted || !conn.isGranted || !adv.isGranted) {

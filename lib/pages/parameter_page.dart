@@ -204,7 +204,6 @@ class _ParameterPageState extends State<ParameterPage> {
               children: [
                 if (!_canWrite) _lockBanner(),
                 _toolsCard(),
-                _pwdTile(),
                 // 官方 set?scope=quick 分区顺序：
                 // 模块设置 → 驾驶偏好 → 灯光提醒 → 座舱便利 → 鸣笛联动 → 门盖联动 → 实验功能
                 for (final sec in _quickSectionOrder) ...[
@@ -360,6 +359,7 @@ class _ParameterPageState extends State<ParameterPage> {
                 // 小程序：蓝牙按钮 → pages/bleBtn（0xBA 按钮配置）
                 item(Icons.bluetooth_connected, '蓝牙按钮',
                     () => go(const BleBtnPage())),
+                item(Icons.password, '修改密码', _changePassword),
               ],
             ),
             Row(
@@ -375,29 +375,6 @@ class _ParameterPageState extends State<ParameterPage> {
       ),
     );
   }
-
-  Widget _pwdTile() => Card(
-        child: R1Pressable(
-          onTap: _changePassword,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            child: Row(
-              children: [
-                Icon(Icons.password, size: 19, color: R1Theme.pri),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text('修改密码',
-                      style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: R1Theme.main)),
-                ),
-                Icon(Icons.chevron_right, size: 18, color: R1Theme.sub),
-              ],
-            ),
-          ),
-        ),
-      );
 
   /// 维护模式：确认后发 0xA7 / 255（官方 serviceMode），失败给出提示
   Future<void> _goService() async {

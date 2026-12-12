@@ -25,8 +25,8 @@ import java.util.UUID
 /**
  * 强制升级模式（救砖）外设广播：模拟官方小程序 forceBoot（FFKJ-BOOT / serviceUuid 62B5）。
  *
- * 定名依据：旧版小程序 bootModeInto 写死 deviceName:"FFKJ-BOOT"（app-service.js:11999）；
- * 新版 22.zip 主包改成了 "FFKJ-BOOT"。本项目按 FFKJ-BOOT 强制升级模式文档执行（FFKJ-BOOT + 62B5，高功率、不可连接）。
+ * 定名依据：FFKJ-BOOT 强制升级模式文档 —— deviceName:"FFKJ-BOOT" + serviceUuids:["62B5"]，
+ * powerLevel:"high"、不可连接（connected:false）。
  *
  * 平台差异说明：微信小程序可用 BLE Peripheral API 自定义广播设备名；
  * Android 公开 API 只有 setIncludeDeviceName（播系统名），没有「本次广播用别的名字」。
