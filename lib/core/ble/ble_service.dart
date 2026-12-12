@@ -1177,6 +1177,15 @@ class BleService {
     _gaugeTx(1).catchError((_) {}); // 立即补发订阅
   }
 
+  /// 手动刷新：已订阅状态下立即补发 0xB0[1] 并重启保活计时（不改引用计数）
+  Future<void> refreshGauge() async {
+    if (!connected.value || !authenticated.value || _gaugeRefs <= 0) return;
+    try {
+      await _gaugeTx(1);
+    } catch (_) {}
+    _maybeStartGauge();
+  }
+
   Future<void> releaseGauge() async {
     _gaugeRefs = _gaugeRefs > 0 ? _gaugeRefs - 1 : 0;
     if (_gaugeRefs > 0) return;

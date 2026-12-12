@@ -125,6 +125,28 @@ class _HomePageState extends State<HomePage> {
         Timer.periodic(const Duration(milliseconds: 500), (_) => _pollBms());
   }
 
+  /// 下拉刷新：重新拉一次设备状态（0xA0）+ 电量/续航（0xB0）+ BMS 总览（0xD0）。
+  /// 常驻订阅在回首页时可能已经错过模块上报（刷机重连、模块省电停机），
+  /// 所以这里按用户手势主动再取一次。
+  Future<void> _pullRefresh() async {
+    if (!ble.ble.isConnected) {
+      _toast('未连接模块，请先在「设备」页连接');
+      return;
+    }
+    if (!ble.ble.authenticated.value) {
+      _toast('正在验证，请稍候');
+      return;
+    }
+    await ble.ble.refreshGauge();
+    try {
+      await ble.ble.queryInfo();
+    } catch (_) {}
+    _startBms();
+    if (!mounted) return;
+    _toast('状态已刷新');
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+  }
+
   void _pollBms() {
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     unawaited(
@@ -273,7 +295,11 @@ class _HomePageState extends State<HomePage> {
         children: [
           _header(),
           Expanded(
-            child: ble.ble.isConnected ? _connected() : _disconnected(),
+            child: RefreshIndicator(
+              color: R1Theme.pri,
+              onRefresh: _pullRefresh,
+              child: ble.ble.isConnected ? _connected() : _disconnected(),
+            ),
           ),
         ],
       ),
@@ -314,6 +340,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _disconnected() {
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       children: [
         // 未连接横幅：提示并可一键跳蓝牙页；下方宫格全部照常显示，
@@ -370,6 +397,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _connected() {
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       children: [
         if (_harnessUnplugged) _harnessBanner(),

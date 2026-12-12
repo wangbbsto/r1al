@@ -27,6 +27,11 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
   int _wheelSide = 0; // 0=左 1=右
   String _nameD = '主驾座椅';
   String _nameP = '副驾座椅';
+
+  /// 座椅下方 5 个快捷（记忆）按钮的可改名称：记忆1-3 / 女王 / 露营
+  static const List<String> _memDefault = ['记忆1', '记忆2', '记忆3', '女王', '露营'];
+  List<String> _memD = List<String>.of(_memDefault);
+  List<String> _memP = List<String>.of(_memDefault);
   Uint8List? _paramBuf;
 
   StreamSubscription? _rxSub;
@@ -59,33 +64,88 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     setState(() {
       _nameD = p.getString('seatNameD') ?? '主驾座椅';
       _nameP = p.getString('seatNameP') ?? '副驾座椅';
+      _memD = _readMemNames(p, 'seatMemD');
+      _memP = _readMemNames(p, 'seatMemP');
     });
   }
 
-  Future<void> _renameSeat(bool driver) async {
-    final ctl = TextEditingController(text: driver ? _nameD : _nameP);
-    final name = await showDialog<String>(
+  static List<String> _readMemNames(SharedPreferences p, String key) {
+    final v = p.getStringList(key);
+    final list = List<String>.of(_memDefault);
+    if (v != null) {
+      for (var i = 0; i < list.length && i < v.length; i++) {
+        if (v[i].trim().isNotEmpty) list[i] = v[i];
+      }
+    }
+    return list;
+  }
+
+  /// 编辑座椅下方 5 个快捷按钮的名称（不修改「主驾座椅 / 副驾座椅」标题本身）
+  Future<void> _editSeatMems(bool driver) async {
+    final cur = driver ? _memD : _memP;
+    final ctrls = [for (final t in cur) TextEditingController(text: t)];
+    final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('重命名座椅'),
-        content: TextField(
-            controller: ctl,
-            autofocus: true,
-            maxLength: 6,
-            decoration: const InputDecoration(hintText: '最多 6 个字')),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text('编辑${driver ? '主驾' : '副驾'}快捷按钮'),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 320,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < ctrls.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 6),
+                  TextField(
+                    key: ValueKey('mem-name-${driver ? 'd' : 'p'}-$i'),
+                    controller: ctrls[i],
+                    maxLength: 6,
+                    decoration: InputDecoration(
+                      counterText: '',
+                      isDense: true,
+                      labelText: '按钮 ${i + 1}',
+                      hintText: '最多 6 个字',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
+              onPressed: () => Navigator.pop(ctx, true),
               child: const Text('保存')),
         ],
       ),
     );
-    if (name == null || name.isEmpty || !mounted) return;
+    if (saved != true || !mounted) return;
+    final names = [
+      for (var i = 0; i < ctrls.length; i++)
+        () {
+          final t = ctrls[i].text.trim();
+          return t.isEmpty ? _memDefault[i] : t;
+        }(),
+    ];
     final p = await SharedPreferences.getInstance();
-    await p.setString(driver ? 'seatNameD' : 'seatNameP', name);
-    if (mounted) setState(() => driver ? _nameD = name : _nameP = name);
+    await p.setStringList(driver ? 'seatMemD' : 'seatMemP', names);
+    if (!mounted) return;
+    setState(() {
+      if (driver) {
+        _memD = names;
+      } else {
+        _memP = names;
+      }
+    });
   }
 
   Future<void> _sendFun(int code, String label) async {
@@ -134,17 +194,21 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     return ok == true;
   }
 
-  Future<void> _sendVehicle(int cmd, String label) async {
+  /// [quiet]：按住类控件（前移/后移/靠背）每 300ms 发一帧，不能再逐帧弹提示，
+  /// 否则长按期间提示框连续刷屏。按住类一律 quiet，不给任何弹窗。
+  Future<void> _sendVehicle(int cmd, String label, {bool quiet = false}) async {
     if (!ble.ble.isConnected) {
-      _toast('先连接蓝牙');
+      if (!quiet) _toast('先连接蓝牙');
       return;
     }
     if (!await _dangerGuard(cmd, label)) return;
     if (!mounted) return;
     try {
       await ble.ble.vehicleCtrl(cmd);
-      _toast('$label 已发送');
-    } catch (_) {}
+      if (!quiet) _toast('$label 已发送');
+    } catch (e) {
+      if (!quiet) _toast('发送失败：$e', err: true);
+    }
   }
 
   void _toggle(String id, String label, int onCode, int offCode) {
@@ -316,8 +380,9 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
           _HoldPad(
             cmd: cmd,
             label: label,
-            onSend: (c) => _sendVehicle(c, label),
-            onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
+            onSend: (c) => _sendVehicle(c, label, quiet: true),
+            onStop: () =>
+                _sendVehicle(VehicleCmd.seatStop, '座椅停止', quiet: true),
           ),
       ],
     );
@@ -783,20 +848,21 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
             (VehicleCmd.seatFrontPassenger + 2, '靠背前'),
             (VehicleCmd.seatRearPassenger + 2, '靠背后'),
           ];
+    final memNames = driver ? _memD : _memP;
     final mems = driver
-        ? const [
-            (VehicleCmd.memoryDriver1, '记忆1'),
-            (VehicleCmd.memoryDriver2, '记忆2'),
-            (VehicleCmd.memoryDriver3, '记忆3'),
-            (VehicleCmd.memoryDriverQueen, '女王'),
-            (VehicleCmd.memoryDriverCamp, '露营'),
+        ? [
+            (VehicleCmd.memoryDriver1, memNames[0]),
+            (VehicleCmd.memoryDriver2, memNames[1]),
+            (VehicleCmd.memoryDriver3, memNames[2]),
+            (VehicleCmd.memoryDriverQueen, memNames[3]),
+            (VehicleCmd.memoryDriverCamp, memNames[4]),
           ]
-        : const [
-            (VehicleCmd.memoryPassenger1, '记忆1'),
-            (VehicleCmd.memoryPassenger2, '记忆2'),
-            (VehicleCmd.memoryPassenger3, '记忆3'),
-            (VehicleCmd.memoryPassengerQueen, '女王'),
-            (VehicleCmd.memoryPassengerCamp, '露营'),
+        : [
+            (VehicleCmd.memoryPassenger1, memNames[0]),
+            (VehicleCmd.memoryPassenger2, memNames[1]),
+            (VehicleCmd.memoryPassenger3, memNames[2]),
+            (VehicleCmd.memoryPassengerQueen, memNames[3]),
+            (VehicleCmd.memoryPassengerCamp, memNames[4]),
           ];
     final massageOn = _sw[massKey] ?? false;
 
@@ -815,7 +881,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                         color: R1Theme.main)),
                 const SizedBox(width: 6),
                 R1Pressable(
-                  onTap: () => _renameSeat(driver),
+                  onTap: () => _editSeatMems(driver),
                   child: Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
@@ -867,8 +933,9 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                     child: _HoldPad(
                       cmd: dirs[i].$1,
                       label: dirs[i].$2,
-                      onSend: (c) => _sendVehicle(c, dirs[i].$2),
-                      onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
+                      onSend: (c) => _sendVehicle(c, dirs[i].$2, quiet: true),
+                      onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止',
+                          quiet: true),
                     ),
                   ),
                 ],

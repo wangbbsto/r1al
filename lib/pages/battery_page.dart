@@ -27,11 +27,29 @@ class _BatteryPageState extends State<BatteryPage> {
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    // 进页自动订阅：不再提供手动「订阅 / 停止 / 刷新」按钮，
+    // 连接（含断线重连）后自动起订，离开页面由 dispose 退订。
+    ble.ble.connected.addListener(_onConn);
     _subscribe();
+  }
+
+  void _onConn() {
+    if (!mounted) return;
+    if (ble.ble.isConnected) {
+      _subscribe();
+    } else {
+      _watchdog?.cancel();
+      _watchdog = null;
+      setState(() {
+        _subscribed = false;
+        _msg = '未连接蓝牙，已暂停订阅';
+      });
+    }
   }
 
   @override
   void dispose() {
+    ble.ble.connected.removeListener(_onConn);
     _rxSub?.cancel();
     _watchdog?.cancel();
     // 离开页面等同官方 release：0xD0 [0] 停止快照（不 await，页面已在销毁）
@@ -114,19 +132,6 @@ class _BatteryPageState extends State<BatteryPage> {
         scrolledUnderElevation: 0,
         title: const Text('电池状态',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-        actions: [
-          IconButton(
-            tooltip: _subscribed ? '停止订阅' : '订阅',
-            onPressed: _subscribed ? _stop : _subscribe,
-            icon: Icon(_subscribed ? Icons.pause_circle : Icons.play_circle,
-                color: const Color(0xFF3CBE7E)),
-          ),
-          IconButton(
-            tooltip: '手动刷新',
-            onPressed: () => ble.ble.send(Op.gaugeDisp, const [0x02]),
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(
@@ -138,8 +143,7 @@ class _BatteryPageState extends State<BatteryPage> {
                   children: [
                     Expanded(
                       child: Text(_msg,
-                          style: TextStyle(
-                              color: R1Theme.sub, fontSize: 12)),
+                          style: TextStyle(color: R1Theme.sub, fontSize: 12)),
                     ),
                   ],
                 ),
@@ -154,15 +158,11 @@ class _BatteryPageState extends State<BatteryPage> {
                           Icon(Icons.battery_unknown,
                               size: 48, color: R1Theme.sub),
                           const SizedBox(height: 12),
-                          Text('暂无电池数据',
-                              style: TextStyle(color: R1Theme.sub)),
+                          Text('暂无电池数据', style: TextStyle(color: R1Theme.sub)),
                           const SizedBox(height: 6),
-                          TextButton.icon(
-                            onPressed: () =>
-                                ble.ble.send(Op.gaugeDisp, const [0x02]),
-                            icon: const Icon(Icons.refresh),
-                            label: const Text('重新请求'),
-                          ),
+                          Text('正在自动重试…',
+                              style:
+                                  TextStyle(color: R1Theme.sub, fontSize: 12)),
                         ],
                       ),
                     )
@@ -250,9 +250,7 @@ class _BatteryPageState extends State<BatteryPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(k,
-                        style:
-                            TextStyle(color: R1Theme.sub, fontSize: 13)),
+                    Text(k, style: TextStyle(color: R1Theme.sub, fontSize: 13)),
                     Text(v,
                         style: const TextStyle(
                             fontFamily: 'monospace',
