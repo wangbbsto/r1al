@@ -60,8 +60,15 @@ abstract final class Op {
   /// 调试通道（0xC0）：`[idHi, idLo, data…]` 发 CAN 数据；`[0]` 关闭调试通道
   static const int custom = 0xC0;
 
-  /// 电池概览请求（0xD0，固定 `[2]`；回电压/电流/SOC/单体/温度/里程）
+  /// 电池总览请求（0xD0）：`[1]` 起快照 / `[2]` 总览 / `[3]` 电芯 / `[4]` DC-DC / `[0]` 停。
+  /// 三个页签的请求都走这条命令，只是子命令不同（官方 batteryInfo 页 `pollBatteryInfo`）。
   static const int gaugeDisp = 0xD0;
+
+  /// 电芯电压帧（0xD1，回 3 串/帧，首字节为起始序号）
+  static const int gaugeCell = 0xD1;
+
+  /// DC-DC 帧（0xD2）
+  static const int gaugeDcdc = 0xD2;
 
   /// BLE host 透传（0xF0）：14B UID + 子命令/数据
   static const int bleHost = 0xF0;
@@ -85,7 +92,8 @@ abstract final class Op {
 /// 座椅记忆、电机、漂移、维护模式已用官方 4.0.2 源码逐条核对：
 ///   `pages/vehicleControl`（记忆/座椅）、`pages/advanced`（电机/漂移/重启/维护）。
 abstract final class VehicleCmd {
-  /// 车门（官方 vehicleControl 页 data-code）
+  /// 车门（官方 vehicleControl WXML data-code 明文：
+  /// 0=左前 1=右前 2=左后 3=右后；前备箱 8、后备箱 9）
   static const int doorFrontLeft = 0;
   static const int doorFrontRight = 1;
   static const int doorRearLeft = 2;
@@ -106,12 +114,13 @@ abstract final class VehicleCmd {
   static const int seatBackFrontDriver = 28;
   static const int seatBackRearDriver = 29;
 
-  /// 座椅按摩（官方 `sendControl(base + (on?1:0))`，base 来自 WXML data-base；
-  /// 1.2.7 记录为 17/19 关、18/20 开 —— **待抓包确认**）
-  static const int massageDriverOff = 17;
-  static const int massageDriverOn = 18;
-  static const int massagePassengerOff = 19;
-  static const int massagePassengerOn = 20;
+  /// 座椅按摩（官方 `toggleSeatMassage`：`sendControl(code + (on?1:0))`，
+  /// code 来自 vehicleControl WXML 的 data-code —— 主驾 18、副驾 20，
+  /// 所以关=18/20、开=19/21。已用分包源码核实，勿再按 17/19 写。）
+  static const int massageDriverOff = 18;
+  static const int massageDriverOn = 19;
+  static const int massagePassengerOff = 20;
+  static const int massagePassengerOn = 21;
 
   /// 车锁（官方 `sendCarLock`：22=锁 23=解锁）
   static const int lock = 22;
@@ -129,19 +138,20 @@ abstract final class VehicleCmd {
   static const int driftOff = 48;
   static const int driftOn = 49;
 
-  /// 主驾座椅记忆（官方 `driverMemory`：52/54/56 记忆1-3、女王 60、露营 58）
+  /// 主驾座椅记忆（官方 `services/seatMemorySlots.js`：
+  /// 记忆1/2/3 = 52/54/56、女王 = 58、露营 = 60）
   static const int memoryDriver1 = 52;
   static const int memoryDriver2 = 54;
   static const int memoryDriver3 = 56;
-  static const int memoryDriverCamp = 58;
-  static const int memoryDriverQueen = 60;
+  static const int memoryDriverQueen = 58;
+  static const int memoryDriverCamp = 60;
 
-  /// 副驾座椅记忆（官方 `passengerMemory`：62/64/66 记忆1-3、女王 70、露营 68）
+  /// 副驾座椅记忆（官方同表：记忆1/2/3 = 62/64/66、女王 = 68、露营 = 70）
   static const int memoryPassenger1 = 62;
   static const int memoryPassenger2 = 64;
   static const int memoryPassenger3 = 66;
-  static const int memoryPassengerCamp = 68;
-  static const int memoryPassengerQueen = 70;
+  static const int memoryPassengerQueen = 68;
+  static const int memoryPassengerCamp = 70;
 
   /// 旧命名（主驾露营/女王，保留兼容）
   static const int memoryCamp = memoryDriverCamp;

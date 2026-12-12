@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -27,12 +28,15 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
   int _wheelSide = 0; // 0=左 1=右
   String _nameD = '主驾座椅';
   String _nameP = '副驾座椅';
-
-  /// 座椅下方 5 个快捷（记忆）按钮的可改名称：记忆1-3 / 女王 / 露营
-  static const List<String> _memDefault = ['记忆1', '记忆2', '记忆3', '女王', '露营'];
-  List<String> _memD = List<String>.of(_memDefault);
-  List<String> _memP = List<String>.of(_memDefault);
   Uint8List? _paramBuf;
+
+  /// 座椅卡改名态：0=主驾 1=副驾 -1=都不在
+  int _renameSeat = -1;
+  final Map<int, String> _memNames = {}; // 记忆按钮本地显示名（cmd → 名称）
+  final Map<int, TextEditingController> _memCtrls = {};
+  TextEditingController? _titleCtrl;
+  int _lastMemoryLongPress = 0;
+  static const _memNameKey = 'seatMemNames';
 
   StreamSubscription? _rxSub;
 
@@ -61,91 +65,67 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
   Future<void> _loadNames() async {
     final p = await SharedPreferences.getInstance();
     if (!mounted) return;
+    final raw = p.getString(_memNameKey);
     setState(() {
       _nameD = p.getString('seatNameD') ?? '主驾座椅';
       _nameP = p.getString('seatNameP') ?? '副驾座椅';
-      _memD = _readMemNames(p, 'seatMemD');
-      _memP = _readMemNames(p, 'seatMemP');
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final m = jsonDecode(raw) as Map<String, dynamic>;
+          m.forEach((k, v) => _memNames[int.parse(k)] = '$v');
+        } catch (_) {}
+      }
     });
   }
 
-  static List<String> _readMemNames(SharedPreferences p, String key) {
-    final v = p.getStringList(key);
-    final list = List<String>.of(_memDefault);
-    if (v != null) {
-      for (var i = 0; i < list.length && i < v.length; i++) {
-        if (v[i].trim().isNotEmpty) list[i] = v[i];
+  /// 铅笔改名：不再弹窗，直接把标题和记忆按钮变成可编辑状态
+  void _toggleRenameSeat(bool driver) {
+    setState(() {
+      final target = driver ? 0 : 1;
+      final on = _renameSeat != target;
+      _renameSeat = on ? target : -1;
+      if (on) {
+        _titleCtrl?.dispose();
+        _titleCtrl = TextEditingController(text: driver ? _nameD : _nameP);
       }
-    }
-    return list;
+    });
   }
 
-  /// 编辑座椅下方 5 个快捷按钮的名称（不修改「主驾座椅 / 副驾座椅」标题本身）
-  Future<void> _editSeatMems(bool driver) async {
-    final cur = driver ? _memD : _memP;
-    final ctrls = [for (final t in cur) TextEditingController(text: t)];
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Expanded(
-              child: Text('编辑${driver ? '主驾' : '副驾'}快捷按钮'),
-            ),
-          ],
-        ),
-        content: SizedBox(
-          width: 320,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < ctrls.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 6),
-                  TextField(
-                    key: ValueKey('mem-name-${driver ? 'd' : 'p'}-$i'),
-                    controller: ctrls[i],
-                    maxLength: 6,
-                    decoration: InputDecoration(
-                      counterText: '',
-                      isDense: true,
-                      labelText: '按钮 ${i + 1}',
-                      hintText: '最多 6 个字',
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('保存')),
-        ],
-      ),
-    );
-    if (saved != true || !mounted) return;
-    final names = [
-      for (var i = 0; i < ctrls.length; i++)
-        () {
-          final t = ctrls[i].text.trim();
-          return t.isEmpty ? _memDefault[i] : t;
-        }(),
-    ];
+  Future<void> _saveSeatTitle(bool driver, String v) async {
+    final name = v.trim();
+    if (name.isEmpty) return;
     final p = await SharedPreferences.getInstance();
-    await p.setStringList(driver ? 'seatMemD' : 'seatMemP', names);
+    await p.setString(driver ? 'seatNameD' : 'seatNameP', name);
     if (!mounted) return;
     setState(() {
       if (driver) {
-        _memD = names;
+        _nameD = name;
       } else {
-        _memP = names;
+        _nameP = name;
       }
     });
+  }
+
+  String _memLabel(int cmd, String fallback) => _memNames[cmd] ?? fallback;
+
+  TextEditingController _memCtrl(int cmd, String fallback) {
+    final c = _memCtrls.putIfAbsent(
+        cmd, () => TextEditingController(text: _memLabel(cmd, fallback)));
+    return c;
+  }
+
+  Future<void> _saveMemName(int cmd, String v) async {
+    final name = v.trim();
+    setState(() {
+      if (name.isEmpty) {
+        _memNames.remove(cmd);
+      } else {
+        _memNames[cmd] = name;
+      }
+    });
+    final p = await SharedPreferences.getInstance();
+    await p.setString(
+        _memNameKey, jsonEncode(_memNames.map((k, v) => MapEntry('$k', v))));
   }
 
   Future<void> _sendFun(int code, String label) async {
@@ -194,21 +174,17 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     return ok == true;
   }
 
-  /// [quiet]：按住类控件（前移/后移/靠背）每 300ms 发一帧，不能再逐帧弹提示，
-  /// 否则长按期间提示框连续刷屏。按住类一律 quiet，不给任何弹窗。
-  Future<void> _sendVehicle(int cmd, String label, {bool quiet = false}) async {
+  Future<void> _sendVehicle(int cmd, String label) async {
     if (!ble.ble.isConnected) {
-      if (!quiet) _toast('先连接蓝牙');
+      _toast('先连接蓝牙');
       return;
     }
     if (!await _dangerGuard(cmd, label)) return;
     if (!mounted) return;
     try {
       await ble.ble.vehicleCtrl(cmd);
-      if (!quiet) _toast('$label 已发送');
-    } catch (e) {
-      if (!quiet) _toast('发送失败：$e', err: true);
-    }
+      _toast('$label 已发送');
+    } catch (_) {}
   }
 
   void _toggle(String id, String label, int onCode, int offCode) {
@@ -380,9 +356,8 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
           _HoldPad(
             cmd: cmd,
             label: label,
-            onSend: (c) => _sendVehicle(c, label, quiet: true),
-            onStop: () =>
-                _sendVehicle(VehicleCmd.seatStop, '座椅停止', quiet: true),
+            onSend: (c) => _sendVehicle(c, label),
+            onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
           ),
       ],
     );
@@ -483,23 +458,24 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
       _toast('先连接蓝牙');
       return;
     }
+    _lastMemoryLongPress = DateTime.now().millisecondsSinceEpoch;
+    // 官方 sendSeatMemory：长按弹「确定保存X？」，确认后发 a+1
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('保存到$label'),
-        content: const Text('确定把当前座椅位置保存到该记忆位吗？'),
+        title: Text('确定保存$label？'),
+        content: const Text('把当前座椅位置保存到这个记忆位'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('保存')),
+              child: const Text('确定')),
         ],
       ),
     );
-    if (ok != true || !mounted) return;
-    await _sendVehicle(cmd + 1, '保存$label');
+    if (ok == true) await _sendVehicle(cmd + 1, '保存$label');
   }
 
   // ---- 车门 / 前备箱 / 后备箱 ----
@@ -834,6 +810,7 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
 
   Widget _seatCardNew(bool driver) {
     final name = driver ? _nameD : _nameP;
+    final renaming = _renameSeat == (driver ? 0 : 1);
     final massKey = driver ? 'massageD' : 'massageP';
     final dirs = driver
         ? const [
@@ -848,21 +825,20 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
             (VehicleCmd.seatFrontPassenger + 2, '靠背前'),
             (VehicleCmd.seatRearPassenger + 2, '靠背后'),
           ];
-    final memNames = driver ? _memD : _memP;
     final mems = driver
-        ? [
-            (VehicleCmd.memoryDriver1, memNames[0]),
-            (VehicleCmd.memoryDriver2, memNames[1]),
-            (VehicleCmd.memoryDriver3, memNames[2]),
-            (VehicleCmd.memoryDriverQueen, memNames[3]),
-            (VehicleCmd.memoryDriverCamp, memNames[4]),
+        ? const [
+            (VehicleCmd.memoryDriver1, '记忆1'),
+            (VehicleCmd.memoryDriver2, '记忆2'),
+            (VehicleCmd.memoryDriver3, '记忆3'),
+            (VehicleCmd.memoryDriverQueen, '女王'),
+            (VehicleCmd.memoryDriverCamp, '露营'),
           ]
-        : [
-            (VehicleCmd.memoryPassenger1, memNames[0]),
-            (VehicleCmd.memoryPassenger2, memNames[1]),
-            (VehicleCmd.memoryPassenger3, memNames[2]),
-            (VehicleCmd.memoryPassengerQueen, memNames[3]),
-            (VehicleCmd.memoryPassengerCamp, memNames[4]),
+        : const [
+            (VehicleCmd.memoryPassenger1, '记忆1'),
+            (VehicleCmd.memoryPassenger2, '记忆2'),
+            (VehicleCmd.memoryPassenger3, '记忆3'),
+            (VehicleCmd.memoryPassengerQueen, '女王'),
+            (VehicleCmd.memoryPassengerCamp, '露营'),
           ];
     final massageOn = _sw[massKey] ?? false;
 
@@ -874,21 +850,52 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
           children: [
             Row(
               children: [
-                Text(name,
-                    style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: R1Theme.main)),
+                if (renaming)
+                  SizedBox(
+                    width: 132,
+                    height: 30,
+                    child: TextField(
+                      controller: _titleCtrl,
+                      autofocus: false,
+                      maxLines: 1,
+                      textInputAction: TextInputAction.done,
+                      style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: R1Theme.main),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding:
+                            const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        filled: true,
+                        fillColor: R1Theme.cardSoft,
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            borderSide: BorderSide(color: R1Theme.pri)),
+                        enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            borderSide: BorderSide(color: R1Theme.pri)),
+                      ),
+                      onSubmitted: (v) => _saveSeatTitle(driver, v),
+                    ),
+                  )
+                else
+                  Text(name,
+                      style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: R1Theme.main)),
                 const SizedBox(width: 6),
                 R1Pressable(
-                  onTap: () => _editSeatMems(driver),
+                  onTap: () => _toggleRenameSeat(driver),
                   child: Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                        color: R1Theme.cardSoft,
+                        color:
+                            renaming ? R1Theme.pri.withValues(alpha: .18) : R1Theme.cardSoft,
                         borderRadius: BorderRadius.circular(8)),
-                    child:
-                        Icon(Icons.edit_outlined, size: 15, color: R1Theme.pri),
+                    child: Icon(renaming ? Icons.check : Icons.edit_outlined,
+                        size: 15, color: R1Theme.pri),
                   ),
                 ),
                 const Spacer(),
@@ -933,9 +940,9 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                     child: _HoldPad(
                       cmd: dirs[i].$1,
                       label: dirs[i].$2,
-                      onSend: (c) => _sendVehicle(c, dirs[i].$2, quiet: true),
-                      onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止',
-                          quiet: true),
+                      onSend: (c) => _sendVehicle(c, dirs[i].$2),
+                      onStop: () =>
+                          _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
                     ),
                   ),
                 ],
@@ -947,23 +954,63 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                 for (var i = 0; i < mems.length; i++) ...[
                   if (i > 0) const SizedBox(width: 6),
                   Expanded(
-                    child: R1Pressable(
-                      onTap: () => _restoreMemory(mems[i].$1, mems[i].$2),
-                      onLongPress: () => _saveMemory(mems[i].$1, mems[i].$2),
+                    child: SizedBox(
+                      height: 36,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
                         decoration: BoxDecoration(
                           color: R1Theme.cardSoft,
                           borderRadius: BorderRadius.circular(9),
-                          border: Border.all(color: R1Theme.line2),
+                          border: Border.all(
+                              color: renaming ? R1Theme.pri : R1Theme.line2),
                         ),
-                        child: Center(
-                          child: Text(mems[i].$2,
-                              style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: R1Theme.main)),
-                        ),
+                        child: renaming
+                            ? Center(
+                                child: TextField(
+                                  controller:
+                                      _memCtrl(mems[i].$1, mems[i].$2),
+                                  textAlign: TextAlign.center,
+                                  textAlignVertical: TextAlignVertical.center,
+                                  maxLines: 1,
+                                  strutStyle: const StrutStyle(
+                                      height: 1.0, forceStrutHeight: true),
+                                  textInputAction: TextInputAction.done,
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      height: 1.0,
+                                      fontWeight: FontWeight.w600,
+                                      color: R1Theme.main),
+                                  decoration: const InputDecoration(
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.zero,
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      disabledBorder: InputBorder.none,
+                                      isCollapsed: true),
+                                  onSubmitted: (v) =>
+                                      _saveMemName(mems[i].$1, v),
+                                  onTapOutside: (_) =>
+                                      _saveMemName(mems[i].$1,
+                                          _memCtrl(mems[i].$1, mems[i].$2).text),
+                                ),
+                              )
+                            : R1Pressable(
+                                onTap: () => _restoreMemory(
+                                    mems[i].$1, _memLabel(mems[i].$1, mems[i].$2)),
+                                onLongPress: () => _saveMemory(
+                                    mems[i].$1, _memLabel(mems[i].$1, mems[i].$2)),
+                                child: Center(
+                                  child: Text(
+                                    _memLabel(mems[i].$1, mems[i].$2),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: R1Theme.main),
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
                   ),
@@ -976,23 +1023,27 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     );
   }
 
+  /// 官方 sendSeatMemory：点按弹「确定恢复X？」，确认后才发。
   Future<void> _restoreMemory(int cmd, String label) async {
     if (!ble.ble.isConnected) {
       _toast('先连接蓝牙');
       return;
     }
+    // 长按刚结束（650ms 内）时松手触发的点按要吞掉，否则保存后又弹恢复
+    if (DateTime.now().millisecondsSinceEpoch - _lastMemoryLongPress < 650) {
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('恢复$label'),
-        content: Text('确定把座椅恢复到「$label」的位置吗？'),
+        title: Text('确定恢复$label？'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('恢复')),
+              child: const Text('确定')),
         ],
       ),
     );
@@ -1294,11 +1345,12 @@ class _HoldPadState extends State<_HoldPad> {
         scale: _holding ? 0.95 : 1.0,
         duration: const Duration(milliseconds: 120),
         child: Container(
+          height: 36,
           decoration: BoxDecoration(
             color: _holding
                 ? R1Theme.pri.withValues(alpha: 0.12)
                 : R1Theme.cardSoft,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(9),
             border: Border.all(color: _holding ? R1Theme.pri : R1Theme.line2),
           ),
           child: Center(

@@ -7,6 +7,7 @@ import 'package:real_tsl/core/proto/frame.dart';
 import 'package:real_tsl/core/proto/gauge_state.dart';
 import 'package:real_tsl/core/proto/opcodes.dart';
 import 'package:real_tsl/core/proto/ota.dart';
+import 'package:real_tsl/core/proto/rgb_ambient.dart';
 import 'package:real_tsl/core/proto/settings.dart';
 import 'package:real_tsl/core/proto/shortcut.dart';
 
@@ -357,11 +358,22 @@ void main() {
       expect(Op.bleHost, 0xF0);
     });
 
-    test('座椅记忆：副驾女王 70 / 露营 68', () {
-      expect(VehicleCmd.memoryPassengerQueen, 70);
-      expect(VehicleCmd.memoryPassengerCamp, 68);
-      expect(VehicleCmd.memoryDriverQueen, 60);
-      expect(VehicleCmd.memoryDriverCamp, 58);
+    // 官方 pages/vehicleControl/services/seatMemorySlots.js：
+    // 主驾 52/54/56 + 女王 58 + 露营 60；副驾 62/64/66 + 女王 68 + 露营 70
+    test('座椅记忆：主驾女王 58 / 露营 60，副驾女王 68 / 露营 70', () {
+      expect(VehicleCmd.memoryDriverQueen, 58);
+      expect(VehicleCmd.memoryDriverCamp, 60);
+      expect(VehicleCmd.memoryPassengerQueen, 68);
+      expect(VehicleCmd.memoryPassengerCamp, 70);
+      expect(VehicleCmd.memoryDriver1, 52);
+      expect(VehicleCmd.memoryPassenger3, 66);
+    });
+
+    test('座椅按摩：主驾 18/19，副驾 20/21（官方 data-code 18/20 +1 开）', () {
+      expect(VehicleCmd.massageDriverOff, 18);
+      expect(VehicleCmd.massageDriverOn, 19);
+      expect(VehicleCmd.massagePassengerOff, 20);
+      expect(VehicleCmd.massagePassengerOn, 21);
     });
 
     test('滚轮走 0xBB 功能码', () {
@@ -373,5 +385,70 @@ void main() {
       expect(FunCmd.wheelRightUp, 146);
       expect(FunCmd.wheelRightCenter, 24);
     });
+  });
+
+  test('氛围灯 ambient 8B×31：头尾/位域/回环', () {
+    final base = Uint8List(RgbAmbientCodec.len)..[3] = 0x81;
+    final cfg = RgbAmbientCodec.encode([
+      AmbientItem(slot: 0, trigger: 84, zones: 63, color: '22D3EE', bright: 18, breathe: 1),
+      AmbientItem(slot: 1, trigger: 153, zones: 15, color: 'F472B6', bright: 14),
+      AmbientItem(slot: 5, trigger: 104, zones: 21, color: 'FBBF24', bright: 20, breathe: 3, mode: 1),
+    ], base);
+    expect(cfg[0], 0xA5);
+    expect(cfg[1], 0x4C);
+    expect(cfg[2], 0x03);
+    expect(cfg[3], 0x81); // 已安装 + 启用
+    expect(cfg[255], 0x5A);
+    // slot 0 首字节布局：trigger / (run<<1 | mode<<2) / zones / RGB / bright|breathe<<5
+    expect(cfg[4], 84);
+    expect(cfg[5], 0x02); // run=1 mode=0
+    expect(cfg[6], 63);
+    expect([cfg[7], cfg[8], cfg[9]], [0x22, 0xD3, 0xEE]);
+    expect(cfg[10], (1 << 5) | 18);
+    expect(cfg[11], 0); // blink 固定 0
+    // slot 5
+    final o = RgbAmbientCodec.offsetOf(5);
+    expect(cfg[o], 104);
+    expect(cfg[o + 1], 0x06); // run=1 mode=1
+    expect(cfg[o + 2], 21);
+    // 回环
+    final back = RgbAmbientCodec.parse(cfg);
+    expect(back.length, 3);
+    expect(back[0].trigger, 84);
+    expect(back[0].bright, 18);
+    expect(back[0].breathe, 1);
+    expect(back[2].slot, 5);
+    expect(back[2].mode, 1);
+    expect(back[2].zones, 21);
+    // 写帧 257B：[1] + 256B
+    final frame = RgbAmbientCodec.buildWritePayload(cfg);
+    expect(frame.length, 257);
+    expect(frame[0], 1);
+    expect(frame[256], 0x5A);
+  });
+
+  test('氛围灯 ambient 校验：前两条必填 / 亮度 20 上限 / 呼吸 3 上限', () {
+    final only0 = [AmbientItem(slot: 0, trigger: 84)];
+    expect(RgbAmbientCodec.validate(only0), isNotNull); // 缺 slot 1
+    expect(
+        RgbAmbientCodec.validate(
+            [AmbientItem(slot: 0), AmbientItem(slot: 1)]),
+        isNull);
+    expect(
+        RgbAmbientCodec.validate([
+          AmbientItem(slot: 0),
+          AmbientItem(slot: 1),
+          AmbientItem(slot: 2, bright: 21),
+        ]),
+        isNotNull);
+    expect(
+        RgbAmbientCodec.validate([
+          AmbientItem(slot: 0),
+          AmbientItem(slot: 1),
+          AmbientItem(slot: 2, breathe: 4),
+        ]),
+        isNotNull);
+    // 头不对不当成 ambient
+    expect(RgbAmbientCodec.isAmbient(Uint8List(256)), isFalse);
   });
 }
