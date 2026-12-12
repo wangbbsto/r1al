@@ -13,7 +13,6 @@ import '../core/theme.dart';
 import 'blebtn_page.dart';
 import 'blehost_page.dart';
 import 'module_switch_page.dart';
-import 'rgb_page.dart';
 
 /// 控制页（官方 4.0.2 set 页布局，用户验收稿）：
 /// 3 个子 tab（快捷功能 / AP辅助 / 基础参数）+ 公共区
@@ -361,7 +360,6 @@ class _ParameterPageState extends State<ParameterPage> {
                 // 小程序：蓝牙按钮 → pages/bleBtn（0xBA 按钮配置）
                 item(Icons.bluetooth_connected, '蓝牙按钮',
                     () => go(const BleBtnPage())),
-                item(Icons.lightbulb_outline, '氛围灯', () => go(const RgbPage())),
               ],
             ),
             Row(

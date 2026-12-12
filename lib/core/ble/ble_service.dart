@@ -213,6 +213,7 @@ class BleService {
     _rxFrames.close();
     _rawFrames.close();
     _rawOnlyFrames.close();
+    _flashReconnectTimer?.cancel();
     _authEvents.close();
   }
 
@@ -269,7 +270,11 @@ class BleService {
     _scanSub = FlutterBluePlus.scanResults.listen((results) {
       // 不再过滤空名字：部分机型未授扫描权限时 platformName 为空，
       // 过滤掉会表现为"一个设备都搜不到"，UI 层用地址兜底显示。
+      // 官方 startBluetoothDevicesDiscovery({services:["FFF0"]})：只留广播里
+      // 带 FFF0 的模块。不过滤会把已下电的旧 BOOT、其它厂商设备都留在列表里。
+      final want = Guid(serviceUuid);
       scanResults.value = results
+          .where((r) => r.advertisementData.serviceUuids.contains(want))
           .map((r) =>
               BleDeviceInfo(r.device.platformName, r.device.remoteId.str))
           .toList();
@@ -278,6 +283,7 @@ class BleService {
       // 必须 await：startScan 会校验权限/适配器，异常若不等就变成静默失败
       await FlutterBluePlus.startScan(
         timeout: const Duration(seconds: 20),
+        withServices: [Guid(serviceUuid)],
         androidScanMode: AndroidScanMode.lowLatency,
       );
       state.value = BleState.idle;
@@ -500,7 +506,10 @@ class BleService {
         // 1.84/多机型实测：部分 TSL9 对正确密码静默接受，只回 1 帧 0xA0；
         // 因此不能强制 2 帧。但必须先确认本次连接真的发过 0xA8，且没有被
         // 模块以 0xA8=0 拒绝——否则未授权的配置帧会被误判成“已连接”。
-        if (f.data.length >= 18 &&
+        if (f.data.length >= 18 && !authenticated.value && isBootDevice) {
+          // BOOT：官方对「运行固件未就绪」的设备直接放行，不要求密码
+          _setAuthenticated('boot-no-password');
+        } else if (f.data.length >= 18 &&
             !authenticated.value &&
             !_authRejected &&
             _authKeySentThisConnection) {
@@ -556,24 +565,16 @@ class BleService {
   /// 最近一次连接的设备（密码验证失败后自动重连用）
   BleDeviceInfo? _lastInfo;
 
-  /// 缓存密码只允许自动发给「上次认证成功的同一地址」。
-  /// iOS 重装/换机可能按名称兜底命中另一台同名设备，必须强制重新输入。
-  Future<bool> _passwordBelongsToCurrentDevice() async {
-    final current = _lastInfo;
-    if (current == null) return false;
-    final last = await loadDevice();
-    if (last == null || last.address.isEmpty) return false;
-    return last.address.toLowerCase() == current.address.toLowerCase();
-  }
-
   /// 0xA8=255：只发「属于当前设备」的缓存密码；没有就等 UI 弹框。
   /// 绝不再静默试默认 1234，避免把错误密码发出去造成假认证。
   Future<void> _answerPasswordRequest() async {
     if (_authKeySentThisConnection || _authRejected) return;
     if (!connected.value || authenticated.value) return;
+    if (isBootDevice) return; // BOOT 不要密码
+    final currentAddress = _lastInfo?.address ?? '';
     final pending = _pendingPassword;
     final saved = pending ??
-        ((await _passwordBelongsToCurrentDevice()) ? await loadPassword() : '');
+        (currentAddress.isEmpty ? '' : await loadPasswordFor(currentAddress));
     if (saved.isEmpty) return;
     _authKeySentThisConnection = true;
     await bleKey(saved);
@@ -587,13 +588,17 @@ class BleService {
     handshakeOk = false;
     try {
       await queryInfo();
+      if (isBootDevice) {
+        // TSL6/8/9-BOOT：引导固件没有密码校验，查一次设备信息即可
+        handshakeOk = true;
+        return;
+      }
       // 先等第一帧 0xA0 回来，拿到当前设备地址后再判断缓存密码归属；
       // 否则 queryInfo 只代表写入成功，_lastInfo 可能还是空的/上一台设备的。
       await Future.delayed(const Duration(milliseconds: 200));
       final pending = _pendingPassword;
-      final stored = await loadPassword();
-      final trusted =
-          stored.isNotEmpty && await _passwordBelongsToCurrentDevice();
+      final stored = await loadPasswordFor(_lastInfo?.address ?? '');
+      final trusted = stored.isNotEmpty;
       final key = pending ?? (trusted ? stored : '');
       _pendingPassword = null;
       if (key.isEmpty) {
@@ -658,6 +663,60 @@ class BleService {
     if (info == null) return;
     await saveDevice(info.address, info.name);
     await cacheDevice(info.address, info.name);
+  }
+
+  // ================= 按设备 id 存密码 =================
+  // 键 = 蓝牙名称下方那串 id（iOS 为 CoreBluetooth UUID，Android 为 MAC）。
+  // 之前只有一条全局 ble_password，且要求「上次认证地址 == 当前地址」才自动发，
+  // 所以两个模块来回切换时每次都要重新输密码。
+  static const _prefPwdMap = 'ble_passwords_by_id_v1';
+
+  static String _idKey(String address) => address.trim().toUpperCase();
+
+  static Future<Map<String, String>> _pwdMap() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefPwdMap);
+    if (raw == null || raw.isEmpty) return <String, String>{};
+    try {
+      return (jsonDecode(raw) as Map)
+          .map((k, v) => MapEntry('$k', '$v'));
+    } catch (_) {
+      return <String, String>{};
+    }
+  }
+
+  /// 取某台设备的密码；旧版单条全局密码在同地址时自动迁移过来。
+  static Future<String> loadPasswordFor(String address) async {
+    if (address.isEmpty) return '';
+    final m = await _pwdMap();
+    final hit = m[_idKey(address)];
+    if (hit != null && hit.isNotEmpty) return hit;
+    final last = await loadDevice();
+    if (last != null && _idKey(last.address) == _idKey(address)) {
+      final legacy = await loadPassword();
+      if (legacy.isNotEmpty) {
+        await savePasswordFor(address, legacy);
+        return legacy;
+      }
+    }
+    return '';
+  }
+
+  static Future<void> savePasswordFor(String address, String key) async {
+    if (address.isEmpty || key.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final m = await _pwdMap();
+    m[_idKey(address)] = key;
+    await prefs.setString(_prefPwdMap, jsonEncode(m));
+    // 同步旧字段：设置页/旧逻辑仍读它展示「当前密码」
+    await prefs.setString('ble_password', key);
+  }
+
+  static Future<void> clearPasswordFor(String address) async {
+    final prefs = await SharedPreferences.getInstance();
+    final m = await _pwdMap();
+    m.remove(_idKey(address));
+    await prefs.setString(_prefPwdMap, jsonEncode(m));
   }
 
   /// 当前蓝牙密码（默认 1234），供设置页读写
@@ -738,9 +797,8 @@ class BleService {
       await prefs.remove('last_device_mac');
       await prefs.remove('last_device_name');
     }
-    // 密码是全局单条缓存，删除任意缓存设备都一并忘掉：
-    // 下次连接必须手动连接并重新输入密码（不加地址黑名单）。
-    await clearPassword();
+    // 只清这台设备的密码，其它模块的缓存密码保留
+    await clearPasswordFor(address);
   }
 
   static Future<void> clearCachedDevices() async {
@@ -849,6 +907,30 @@ class BleService {
   /// 命中后的认证跟进（后台执行，不阻塞「已自动连接」提示）。
   /// 4s 内没认证成功 → 自动断开重连验证一次（verifyPassword 自带互斥锁）。
   /// 手动连接成功时重置自动尝试计数（v1.30）
+  Timer? _flashReconnectTimer;
+
+  /// 固件刷写完成后自动重连缓存设备。
+  /// 模块刷完会重启（先进 BOOT 再回主固件），立刻连必失败，
+  /// 所以每 4s 试一次、最多 10 次（约 40s 覆盖重启窗口），连上即停。
+  void scheduleReconnectAfterFlash() {
+    _flashReconnectTimer?.cancel();
+    _userHandsOn = false; // 刷写是用户主动发起的，但重连必须允许自动路径
+    resetAutoAttempts();
+    var tries = 0;
+    _flashReconnectTimer =
+        Timer.periodic(const Duration(seconds: 4), (t) async {
+      tries++;
+      if (connected.value || tries > 10) {
+        t.cancel();
+        return;
+      }
+      _autoAttempts = 0; // 每轮重置次数闸，避免被 _maxAutoAttempts 卡死
+      try {
+        await autoConnect();
+      } catch (_) {}
+    });
+  }
+
   void resetAutoAttempts() => _autoAttempts = 0;
 
   /// 用户手动接管连接：阻止自动重连干扰（点击设备/已手动连接后置位）
@@ -866,6 +948,13 @@ class BleService {
   /// 已存密码（免弹窗判断）
   static Future<bool> hasSavedPassword() async =>
       (await loadPassword()).isNotEmpty;
+
+  /// 当前连接的是不是 BOOT 引导固件（TSL6-BOOT / TSL8-BOOT / TSL9-BOOT）。
+  /// 官方：BOOT 没有密码流程，点击即连并提示「处于升级模式」。
+  bool get isBootDevice {
+    final n = (_lastInfo?.name ?? deviceName.value).trim().toUpperCase();
+    return n.contains('BOOT');
+  }
 
   /// 发送通道是否就绪（诊断用）
   bool get txReady => _txChar != null;
@@ -896,7 +985,7 @@ class BleService {
     final info = _lastInfo;
     if (info == null) return -1;
     _debugLog.add('verify 保存密码并重连，让握手在窗口内认证...');
-    await savePassword(code);
+    await savePasswordFor(info.address, code);
     await disconnect();
     // iOS CoreBluetooth 断开后立即重连常失败/时序不稳（认证窗口错过 → 反复重连），
     // 给系统释放连接的时间再重连。

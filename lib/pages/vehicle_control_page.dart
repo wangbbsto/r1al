@@ -34,7 +34,6 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
   int _renameSeat = -1;
   final Map<int, String> _memNames = {}; // 记忆按钮本地显示名（cmd → 名称）
   final Map<int, TextEditingController> _memCtrls = {};
-  TextEditingController? _titleCtrl;
   int _lastMemoryLongPress = 0;
   static const _memNameKey = 'seatMemNames';
 
@@ -78,31 +77,13 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
     });
   }
 
-  /// 铅笔改名：不再弹窗，直接把标题和记忆按钮变成可编辑状态
+  /// 铅笔改名：不弹窗，只把「记忆1/2/3、女王、露营」按钮变成可编辑状态；
+  /// 主驾座椅/副驾座椅标题固定，不参与改名。
   void _toggleRenameSeat(bool driver) {
     setState(() {
       final target = driver ? 0 : 1;
       final on = _renameSeat != target;
       _renameSeat = on ? target : -1;
-      if (on) {
-        _titleCtrl?.dispose();
-        _titleCtrl = TextEditingController(text: driver ? _nameD : _nameP);
-      }
-    });
-  }
-
-  Future<void> _saveSeatTitle(bool driver, String v) async {
-    final name = v.trim();
-    if (name.isEmpty) return;
-    final p = await SharedPreferences.getInstance();
-    await p.setString(driver ? 'seatNameD' : 'seatNameP', name);
-    if (!mounted) return;
-    setState(() {
-      if (driver) {
-        _nameD = name;
-      } else {
-        _nameP = name;
-      }
     });
   }
 
@@ -172,6 +153,16 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
       ),
     );
     return ok == true;
+  }
+
+  /// 座椅前后移 / 靠背前后：按住连发、松手停止。
+  /// 用户口径：点按长按都不弹窗——这里完全静默，不走 _sendVehicle 的 toast，
+  /// 也不进 _dangerGuard（这些码本就不在危险清单里）。
+  Future<void> _sendSeatMotion(int cmd) async {
+    if (!ble.ble.isConnected) return;
+    try {
+      await ble.ble.vehicleCtrl(cmd);
+    } catch (_) {}
   }
 
   Future<void> _sendVehicle(int cmd, String label) async {
@@ -356,8 +347,8 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
           _HoldPad(
             cmd: cmd,
             label: label,
-            onSend: (c) => _sendVehicle(c, label),
-            onStop: () => _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
+            onSend: _sendSeatMotion,
+            onStop: () => _sendSeatMotion(VehicleCmd.seatStop),
           ),
       ],
     );
@@ -850,41 +841,12 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
           children: [
             Row(
               children: [
-                if (renaming)
-                  SizedBox(
-                    width: 132,
-                    height: 30,
-                    child: TextField(
-                      controller: _titleCtrl,
-                      autofocus: false,
-                      maxLines: 1,
-                      textInputAction: TextInputAction.done,
-                      style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: R1Theme.main),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding:
-                            const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                        filled: true,
-                        fillColor: R1Theme.cardSoft,
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(color: R1Theme.pri)),
-                        enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(color: R1Theme.pri)),
-                      ),
-                      onSubmitted: (v) => _saveSeatTitle(driver, v),
-                    ),
-                  )
-                else
-                  Text(name,
-                      style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: R1Theme.main)),
+                // 主驾/副驾座椅名固定不可改：铅笔只进入「记忆按钮改名」状态
+                Text(name,
+                    style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: R1Theme.main)),
                 const SizedBox(width: 6),
                 R1Pressable(
                   onTap: () => _toggleRenameSeat(driver),
@@ -940,9 +902,8 @@ class _VehicleControlPageState extends State<VehicleControlPage> {
                     child: _HoldPad(
                       cmd: dirs[i].$1,
                       label: dirs[i].$2,
-                      onSend: (c) => _sendVehicle(c, dirs[i].$2),
-                      onStop: () =>
-                          _sendVehicle(VehicleCmd.seatStop, '座椅停止'),
+                      onSend: _sendSeatMotion,
+                      onStop: () => _sendSeatMotion(VehicleCmd.seatStop),
                     ),
                   ),
                 ],

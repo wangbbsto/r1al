@@ -6,6 +6,7 @@ import 'dart:ui' show FontFeature;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
 import '../core/proto/adv_volume.dart';
@@ -84,8 +85,12 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     // 裸 D9 3B 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
     _rawSub = ble.ble.rawFrames.listen(_onRawFrame);
-    _readConfig();
-    _autoQueryOnce();
+    // 先用上次读到的状态渲染，避免每次进来开关都跳回全关；
+    // 随后 _readConfig/_queryD9 读回真实值，不一样才覆盖（一样不动）。
+    unawaited(_restoreCachedState().then((_) {
+      _readConfig();
+      _autoQueryOnce();
+    }));
   }
 
   @override
@@ -105,6 +110,35 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void _toast(String msg, {bool err = false}) {
     if (!mounted) return;
     R1Toast.show(context, msg, err: err);
+  }
+
+  static const _kVolState = 'adv_volume_states_v1';
+  static const _kVolValue = 'adv_volume_value_v1';
+
+  Future<void> _restoreCachedState() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString(_kVolState);
+      final vol = p.getInt(_kVolValue);
+      if (!mounted) return;
+      setState(() {
+        if (raw != null && raw.length == 4) {
+          for (var i = 0; i < 4; i++) {
+            _states[i] = raw[i] == '1';
+          }
+        }
+        if (vol != null) _volume = vol;
+      });
+    } catch (_) {}
+  }
+
+  /// 读取/拨动后落盘：下次进页先展示这份，读到不同再改。
+  Future<void> _cacheState() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kVolState, _states.map((b) => b ? '1' : '0').join());
+      await p.setInt(_kVolValue, _volume);
+    } catch (_) {}
   }
 
   void _onAuthChanged() {
@@ -153,13 +187,14 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     for (var i = 0; i < 4; i++) {
       if (_states[i] != status.values[i]) changed = true;
     }
-    if (!changed) return;
+    if (!changed) return; // 与本地一致：不改状态、不刷新
     setState(() {
       _d9Ok = true;
       for (var i = 0; i < 4; i++) {
         _states[i] = status.values[i];
       }
     });
+    unawaited(_cacheState());
   }
 
   void _applyConfig(Uint8List cfg) {
@@ -177,6 +212,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (pct == null || pct == _volume) return;
     if (!mounted) return;
     setState(() => _volume = pct);
+    unawaited(_cacheState());
     if (_wheelOpen) {
       _wheelCtrl.dispose();
       _wheelCtrl = FixedExtentScrollController(initialItem: pct ~/ 5);
@@ -289,6 +325,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         }
       });
     }
+    unawaited(_cacheState());
     // 动作与查询分开：写 beep 成功后不再自动发 D9，状态以本次动作为准。
   }
 
@@ -318,6 +355,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         _volume = old;
       });
     }
+    unawaited(_cacheState());
     // 动作与查询分开：拨动后不再自动查 D9，避免多一条下行查询；
     // 状态以本次拨动为准，需要校准时由用户点「重新获取」。
   }

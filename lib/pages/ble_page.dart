@@ -129,6 +129,32 @@ class _BlePageState extends State<BlePage> {
     if (mounted) setState(() => _scanning = false);
   }
 
+  /// 官方 ffkjBootInto：长按切换强制升级模式。
+  /// 已开启 → 退出；扫描中 → 不允许进入（硬限制）。
+  Future<void> _toggleForceBoot() async {
+    if (ForceBoot.isModeActive()) {
+      await ForceBoot.exit();
+      if (mounted) R1Toast.show(context, '强制升级模式已退出');
+      return;
+    }
+    if (_scanning) {
+      R1Toast.show(context, '请先停止扫描，再长按进入强制升级模式', ok: false);
+      return;
+    }
+    try {
+      await ble.ble.disconnect();
+    } catch (_) {}
+    try {
+      final ok = await ForceBoot.start();
+      if (!mounted) return;
+      R1Toast.show(
+          context, ok ? '强制升级模式已开启（广播 FFKJ-BOOT / 62B5）' : '广播开启失败',
+          ok: ok);
+    } catch (e) {
+      if (mounted) R1Toast.show(context, '开启强制升级模式失败：$e', ok: false);
+    }
+  }
+
   Future<void> _connect(BleDeviceInfo d) async {
     ble.ble.markUserConnect(); // 阻止自动重连干扰手动流程
     if (mounted) {
@@ -142,7 +168,12 @@ class _BlePageState extends State<BlePage> {
       ble.ble.resetAutoAttempts();
       if (!mounted) return;
       setState(() => _phase = _BlePhase.connected);
-      _toast('已连接，正在验证设备信息…');
+      if (ble.ble.isBootDevice) {
+        // 官方：点击 BOOT 即进入，不要密码，提示处于升级模式
+        _toast('模块处于升级模式：无需密码，只能升级运行固件');
+      } else {
+        _toast('已连接，正在验证设备信息…');
+      }
       unawaited(_loadCached());
       // 握手（0xA0，必要时 0xA8）由 BleService 负责；认证事件已在 initState 订阅。
       // 认证超时/失败都不再自动弹密码框：20s 后显示「验证超时」+ 手动入口。
@@ -173,6 +204,7 @@ class _BlePageState extends State<BlePage> {
   Future<void> _onAuth(int status) async {
     // 只有蓝牙页可见时由本页处理；其他 tab 交给 App 全局弹窗，避免双弹
     if (rootTab.value != 1) return;
+    if (ble.ble.isBootDevice) return; // BOOT 引导固件无密码流程
     // 已认证成功（2×0xA0 / 0xA8=1）后，模块偶发的"需要密码"提示帧不再介入
     if (ble.ble.authenticated.value) return;
     if (status == 1 || _prompting || !mounted) return;
@@ -185,7 +217,9 @@ class _BlePageState extends State<BlePage> {
       await _promptPassword();
       return;
     }
-    if (status == 0) await BleService.clearPassword();
+    if (status == 0) {
+      await BleService.clearPasswordFor(ble.ble.deviceAddress.value);
+    }
     // 255 由 BleService 静默发缓存/默认 1234；0 由它再补试一次。
     // 这里只留 2s 兜底，认证成功就不弹（_promptPassword 会短路）。
     if (_pwdGrace?.isActive == true) return;
@@ -210,7 +244,7 @@ class _BlePageState extends State<BlePage> {
       return;
     }
     final controller = TextEditingController();
-    final key = await BleService.loadPassword();
+    final key = await BleService.loadPasswordFor(ble.ble.deviceAddress.value);
     if (!mounted) return;
     if (key.isNotEmpty) {
       controller.text = key;
@@ -614,11 +648,18 @@ class _BlePageState extends State<BlePage> {
           ),
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _scanning ? null : _scan,
-          icon: Icon(_scanning ? Icons.radar : Icons.bluetooth_searching),
-          label: Text(_scanning ? '正在搜索附近的蓝牙模块…' : '开始扫描'),
+        GestureDetector(
+          onLongPress: _toggleForceBoot,
+          child: FilledButton.icon(
+            onPressed: _scanning ? null : _scan,
+            icon: Icon(_scanning ? Icons.radar : Icons.bluetooth_searching),
+            label: Text(_scanning ? '正在搜索附近的蓝牙模块…' : '开始扫描'),
+          ),
         ),
+        const SizedBox(height: 6),
+        Text('长按扫描按钮可进入/退出强制升级模式（FFKJ-BOOT 广播）',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11, color: R1Theme.textSub)),
         const SizedBox(height: 16),
         if (list.isEmpty)
           Container(

@@ -926,6 +926,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
 
   /// 启停先落本地：关闭的条目保存时从模块移除，不再写 0xC4 规则块。
   final Set<int> _offSlots = {};
+  static const _inactiveKey = 'sc_inactive_entries_v1';
   static const _offKey = 'shortcut_off_slots';
 
   /// 座椅卡按钮的本地显示名（模块协议里没有名称字段，只存本机）
@@ -1080,11 +1081,37 @@ class _ShortcutPageState extends State<ShortcutPage> {
       s.shortcuts.map(_matchSlot).whereType<int>().where(_slotEnabled).length;
 
   Future<void> _loadOffSlots() async {
-    final raw = (await SharedPreferences.getInstance()).getString(_offKey);
-    if (raw == null) return;
-    _offSlots
-      ..clear()
-      ..addAll(raw.split(',').where((e) => e.isNotEmpty).map(int.parse));
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_offKey);
+    if (raw != null) {
+      _offSlots
+        ..clear()
+        ..addAll(raw.split(',').where((e) => e.isNotEmpty).map(int.parse));
+    }
+    // 停用条目本体（指令码+动作码）必须落盘：只记槽号的话，重启 App 后
+    // 模块里已经没有这条，本地也不知道它原来是什么，就永远恢复不了。
+    final saved = prefs.getString(_inactiveKey);
+    if (saved != null && saved.isNotEmpty) {
+      try {
+        final list = jsonDecode(saved) as List;
+        _inactive = [
+          for (final e in list)
+            ShortcutEntry((e as Map)['slot'] as int? ?? 0,
+                e['btn'] as int? ?? 0, e['fun'] as int? ?? 0)
+        ];
+        if (mounted) setState(() {});
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _persistInactive() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        _inactiveKey,
+        jsonEncode([
+          for (final e in _inactive)
+            {'slot': e.slot, 'btn': e.btn, 'fun': e.fun}
+        ]));
   }
 
   Future<void> _persistOffSlots() async {
@@ -1168,6 +1195,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
       });
     }
     await _persistOffSlots();
+    await _persistInactive();
   }
 
   Widget _buildReplica(BuildContext context) {
@@ -1192,7 +1220,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
             child: Row(children: [
               _rvTab(0, '全部指令', _entries.length),
               const SizedBox(width: 8),
-              _rvTab(1, '按场景', _scenes.length),
+              _rvTab(1, '已停用', _inactive.length),
               const Spacer(),
             ]),
           ),
@@ -1208,13 +1236,20 @@ class _ShortcutPageState extends State<ShortcutPage> {
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                     children: [
                       RvNote(_view == 0
-                          ? '开关直接控制这条快捷指令的启用与关闭，保存后生效'
-                          : '场景 = 一组快捷指令的批量开关，组开关一次切换组内全部条目'),
+                          ? '点「停用」会把这条从模块里移除，并存入本机「已停用」列表'
+                          : '这里保存的是已从模块移除的指令，点「启用」按保存的内容重新写回模块'),
                       const SizedBox(height: 8),
                       if (_view == 0)
                         ...List.generate(_entries.length, _rvRuleCard)
+                      else if (_inactive.isEmpty)
+                        RvEmpty(
+                          icon: Icons.pause_circle_outline,
+                          text: '暂无已停用指令',
+                          action: '返回全部指令',
+                          onAction: () => setState(() => _view = 0),
+                        )
                       else
-                        ..._rvSceneGroups(),
+                        ...List.generate(_inactive.length, _rvInactiveCard),
                     ],
                   ),
           ),
@@ -1437,11 +1472,10 @@ class _ShortcutPageState extends State<ShortcutPage> {
             RvTag('已停用', color: Rv.sub),
           ],
           const Spacer(),
-          RvSwitch(
-            switchKey: ValueKey('sc-switch-$i'),
-            value: on,
-            onChanged: (_) => _toggleEnabled(i),
-          ),
+          RvMiniBtn('停用',
+              icon: Icons.pause_circle_outline,
+              color: Rv.danger,
+              onTap: () => _toggleEnabled(i)),
         ]),
         const SizedBox(height: 4),
         Row(children: [
@@ -1481,6 +1515,75 @@ class _ShortcutPageState extends State<ShortcutPage> {
       ]),
     );
     return Opacity(opacity: on ? 1 : 0.62, child: body);
+  }
+
+  /// 已停用条目（只存在本机缓存里，模块配置体中已被移除）
+  Widget _rvInactiveCard(int i) {
+    final e = _inactive[i];
+    return RvCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(children: [
+        Row(children: [
+          RvTag('已停用 ${i + 1}', color: Rv.sub),
+          const Spacer(),
+          RvMiniBtn('启用',
+              icon: Icons.play_circle_outline,
+              color: Rv.green,
+              onTap: () => _enableInactive(i)),
+        ]),
+        const SizedBox(height: 6),
+        Row(children: [
+          Expanded(
+            child: RvField(label: '指令', value: _btnName(e.btn)),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Icon(Icons.arrow_forward, size: 16, color: Rv.line),
+          ),
+          Expanded(
+            child: RvField(
+                label: '动作', value: _funName(e.fun), accent: Rv.green),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          RvMiniBtn('彻底删除',
+              icon: Icons.delete_outline,
+              color: Rv.danger,
+              onTap: () => _dropInactive(i)),
+          const Spacer(),
+          Text('仅存于本机', style: TextStyle(fontSize: 11, color: Rv.sub)),
+        ]),
+      ]),
+    );
+  }
+
+  /// 启用：按缓存的 btn/fun 重新写回模块（回读校验），成功后从已停用移除
+  Future<void> _enableInactive(int i) async {
+    if (i < 0 || i >= _inactive.length) return;
+    final e = _inactive[i];
+    setState(() => _msg = '正在写回模块…');
+    final active = <ShortcutEntry>[..._entries, e];
+    final ok = await _commit(active, okMsg: '已启用并写回模块（已回读校验）');
+    if (!mounted) return;
+    if (ok) {
+      setState(() {
+        _inactive.removeWhere((x) => x.btn == e.btn && x.fun == e.fun);
+        _offSlots.remove(e.slot);
+      });
+    } else {
+      setState(() => _msg = '写回失败，条目仍保留在已停用列表');
+    }
+    await _persistInactive();
+    await _persistOffSlots();
+  }
+
+  /// 从本机缓存删除（不动模块，模块里本来就没有这条）
+  Future<void> _dropInactive(int i) async {
+    if (i < 0 || i >= _inactive.length) return;
+    setState(() => _inactive.removeAt(i));
+    await _persistInactive();
   }
 
   Widget build(BuildContext context) => _buildReplica(context);

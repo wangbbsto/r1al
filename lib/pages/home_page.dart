@@ -848,45 +848,57 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 从功能页返回时的后台刷新：重拉设备状态 + 电量续航 + BMS，
+  /// 完全静默（不像下拉刷新那样弹「状态已刷新」）。
+  Future<void> _silentRefresh() async {
+    if (!mounted) return;
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    try {
+      await ble.ble.refreshGauge();
+      await ble.ble.queryInfo();
+    } catch (_) {}
+    if (!mounted) return;
+    _startBms();
+    if (mounted) setState(() {});
+  }
+
+  /// 包一层 push：返回首页自动触发一次后台刷新
+  Future<void> _pushAndRefresh(Widget page) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    unawaited(_silentRefresh());
+  }
+
   void _onFeatTap(String title) {
     switch (title) {
       case '车辆控制':
-        Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const VehicleControlPage()));
+        _pushAndRefresh(const VehicleControlPage());
       case '辅助驾驶':
-        Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => const ApSettingsPage()));
+        _pushAndRefresh(const ApSettingsPage());
       case '模块设置':
         // 模块设置 → 控制页的参数设置（ParameterPage，带返回栏）
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => Scaffold(
-            backgroundColor: R1Theme.bg,
-            appBar: AppBar(title: const Text('模块设置')),
-            body: const ParameterPage(),
-          ),
+        _pushAndRefresh(Scaffold(
+          backgroundColor: R1Theme.bg,
+          appBar: AppBar(title: const Text('模块设置')),
+          body: const ParameterPage(),
         ));
       case '快捷指令':
-        Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => const ShortcutPage()));
+        _pushAndRefresh(const ShortcutPage());
       case '高级功能':
         // 高级功能 → D933 开关（6 拨动 + 全部打开/全部关闭）；精简版不提供
         if (kLite) return;
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => Scaffold(
+        _pushAndRefresh(Scaffold(
+          backgroundColor: R1Theme.bg,
+          appBar: AppBar(
             backgroundColor: R1Theme.bg,
-            appBar: AppBar(
-              backgroundColor: R1Theme.bg,
-              foregroundColor: R1Theme.main,
-              elevation: 0,
-              title: const Text(''),
-            ),
-            body: const D933Page(),
+            foregroundColor: R1Theme.main,
+            elevation: 0,
+            title: const Text(''),
           ),
+          body: const D933Page(),
         ));
       case '仪表盘':
         // 仪表盘 → 官方 gauge 仪表盘显示页（横屏实时数据）
-        Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => const GaugePage()));
+        _pushAndRefresh(const GaugePage());
     }
   }
 }

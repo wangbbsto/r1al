@@ -23,14 +23,14 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.UUID
 
 /**
- * 强制升级模式（救砖）外设广播：模拟官方小程序 forceBoot（TSL-BOOT / serviceUuid 62B5）。
+ * 强制升级模式（救砖）外设广播：模拟官方小程序 forceBoot（FFKJ-BOOT / serviceUuid 62B5）。
  *
- * 定名依据：旧版小程序 bootModeInto 写死 deviceName:"TSL-BOOT"（app-service.js:11999）；
- * 新版 22.zip 主包改成了 "FFKJ-BOOT"。本项目按实测可用的 TSL-BOOT 执行。
+ * 定名依据：旧版小程序 bootModeInto 写死 deviceName:"FFKJ-BOOT"（app-service.js:11999）；
+ * 新版 22.zip 主包改成了 "FFKJ-BOOT"。本项目按 FFKJ-BOOT 强制升级模式文档执行（FFKJ-BOOT + 62B5，高功率、不可连接）。
  *
  * 平台差异说明：微信小程序可用 BLE Peripheral API 自定义广播设备名；
  * Android 公开 API 只有 setIncludeDeviceName（播系统名），没有「本次广播用别的名字」。
- * 因此这里采用：临时把系统蓝牙名改成 TSL-BOOT → 广播 → 退出时恢复原名。
+ * 因此这里采用：临时把系统蓝牙名改成 FFKJ-BOOT → 广播 → 退出时恢复原名。
  * 原名备份在 SharedPreferences，进程被杀也会在下次启动自检里恢复。
  */
 class MainActivity : FlutterActivity() {
@@ -40,7 +40,7 @@ class MainActivity : FlutterActivity() {
         private val SERVICE_62B5 = UUID.fromString("000062b5-0000-1000-8000-00805f9b34fb")
 
         /** 广播期间使用的系统蓝牙名（模块靠这个名字识别进升级模式） */
-        private const val ADV_NAME = "TSL-BOOT"
+        private const val ADV_NAME = "FFKJ-BOOT"
         private const val PREFS = "r1al_bt_name"
         private const val KEY_ORIG = "orig_name"
         private const val KEY_DIRTY = "dirty"
@@ -60,7 +60,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         flutterEngine?.let { bindChannel(it) }
-        // 自检：上次广播后进程被杀，系统蓝牙名会一直停在 TSL-BOOT，这里恢复
+        // 自检：上次广播后进程被杀，系统蓝牙名会一直停在 FFKJ-BOOT，这里恢复
         restoreBtNameIfDirty()
     }
 
@@ -127,7 +127,7 @@ class MainActivity : FlutterActivity() {
             result.error("not_available", "请先开启手机蓝牙", null)
             return
         }
-        // 先把系统蓝牙名改成 TSL-BOOT（模块只认这个名字，播系统名它不认）
+        // 先把系统蓝牙名改成 FFKJ-BOOT（模块只认这个名字，播系统名它不认）
         val nameErr = saveAndSetAdvName(adapter)
         if (nameErr != null) {
             result.error("name_rejected", nameErr, null)
@@ -156,7 +156,7 @@ class MainActivity : FlutterActivity() {
                     override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
                         advertising = true
                         advertiser = leAdvertiser
-                        Log.i(TAG, "TSL-BOOT 广播已开启（62B5）")
+                        Log.i(TAG, "FFKJ-BOOT 广播已开启（62B5）")
                         runOnUiThread { result.success(true) }
                     }
 

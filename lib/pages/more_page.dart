@@ -23,7 +23,6 @@ import 'debug_page.dart';
 import 'battery_page.dart';
 import 'module_switch_page.dart';
 import 'rgb_page.dart';
-import 'scene_page.dart';
 
 /// 更多页（参考官方小程序「我的」页）：设备信息 + 维护操作 + 固件刷写/帮助/关于
 class MorePage extends StatefulWidget {
@@ -504,11 +503,6 @@ class _MorePageState extends State<MorePage> {
                   [const Color(0xFF0EA5E9), const Color(0xFF22C55E)],
                   () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const BatteryPage()))),
-              _entry('场景开关', '一键启停快捷指令组', Icons.toggle_on_outlined,
-                  [const Color(0xFF22D3EE), const Color(0xFFA855F7)], () {
-                Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const ScenePage()));
-              }),
               _entry(
                   '关于',
                   'APP信息',
@@ -1892,6 +1886,8 @@ class _OtaPageState extends State<OtaPage> {
       hwVer: hwVer,
       onFinished: (ok, msg) async {
         if (ok) {
+          // 刷写完成：自动重连缓存设备（模块重启需要几秒，内部按 4s×10 重试）
+          ble.ble.scheduleReconnectAfterFlash();
           unawaited(_watchBootAfterFlash()); // 刷完可能已进升级模式，2–5 秒内提示
           await _clearSession(await SharedPreferences.getInstance());
           // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本

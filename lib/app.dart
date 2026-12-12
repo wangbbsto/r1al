@@ -312,6 +312,7 @@ class _RootPageState extends State<RootPage> {
 
   void _onAuthEvent(int status) {
     if (!mounted) return;
+    if (ble.ble.isBootDevice) return; // BOOT 引导固件无密码流程
     if (status == 1) {
       _prompting = false;
       return;
@@ -352,7 +353,7 @@ class _RootPageState extends State<RootPage> {
     if (ble.ble.authenticated.value) return;
     if (otaActive.value || ForceBoot.isModeActive()) return;
     if (AuthDialogGate.activationOpen) return;
-    final saved = await BleService.loadPassword();
+    final saved = await BleService.loadPasswordFor(ble.ble.deviceAddress.value);
     if (!forcePrompt && saved.isNotEmpty) {
       // 有缓存密码也不再直接跳过：先自动验证一次，失败（模块被重置/改密）
       // 继续走下面的弹框，让用户重新输入。
