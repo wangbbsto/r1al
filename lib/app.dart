@@ -252,6 +252,8 @@ class _RootPageState extends State<RootPage> {
     super.initState();
     rootTab.addListener(_onTabChange);
     _requestBlePermissions();
+    // 回填上次缓存的 0xA0 设备信息帧（缓存过去只写不读，重开后设备信息恒为空）
+    unawaited(ble.ble.restoreCachedDeviceInfo());
     // 启动即自动扫描并连接已缓存模块（按最近使用顺序，优先自动握手）
     unawaited(_autoConnectOnStart());
     // Lite / Tsl控制：解锁后盯着设备识别码，换设备就退回验证页

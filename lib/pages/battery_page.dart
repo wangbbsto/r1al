@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
 import '../core/proto/battery.dart';
@@ -35,15 +36,20 @@ class _BatteryPageState extends State<BatteryPage> {
   bool _subscribed = false;
   int _tab = 0;
 
-  /// 电芯 12 串：一帧 3 串，需要累 4 帧（官方 parseCellFrame 的 state）
+  /// 电芯累积：官方 `parseCellFrame` 的 state 是不定长数组，串数由模块决定
   final CellState _cellState = BatteryCellCodec.createState();
   DcdcFrame? _dcdcData;
+
+  /// 手填出厂容量（Kwh）：模块位域只有 10bit，常报不准，手填后优先用它算健康
+  double? _factoryKwh;
+  static const String _kFactoryKey = 'battery_factory_kwh';
 
   @override
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     ble.ble.connected.addListener(_onConn);
+    _loadFactory();
     _subscribe();
   }
 
@@ -75,7 +81,7 @@ class _BatteryPageState extends State<BatteryPage> {
   void _onFrame(({int type, Uint8List data}) f) {
     if (!mounted) return;
     if (f.type == Op.gaugeDisp) {
-      final ov = BatteryCodec.parse(f.data);
+      final ov = BatteryCodec.parse(f.data, factoryOverride: _factoryKwh);
       if (ov == null) return;
       setState(() {
         _ov = ov;
@@ -102,6 +108,99 @@ class _BatteryPageState extends State<BatteryPage> {
 
   static String _fixed(double? v, int dec, String unit) =>
       v == null ? '--- $unit' : '${v.toStringAsFixed(dec)} $unit';
+
+  Future<void> _loadFactory() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final v = p.getDouble(_kFactoryKey);
+      if (mounted && (v == null || v > 0)) setState(() => _factoryKwh = v);
+    } catch (_) {}
+  }
+
+  /// 出厂容量手填：留空 / 0 = 恢复用模块上报值
+  Future<void> _editFactory() async {
+    final cur = _factoryKwh ?? _num(_ov?.factoryKwh);
+    final ctrl = TextEditingController(
+        text: cur == null ? '' : cur.toStringAsFixed(1));
+    final r = await showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('出厂容量'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const ValueKey('factory-kwh-input'),
+              controller: ctrl,
+              autofocus: true,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                suffixText: 'Kwh',
+                hintText: '例如 78.8',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text('填车辆的电池出厂容量，留空恢复模块上报值',
+                style: TextStyle(color: Rv.sub, fontSize: 11)),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(0.0),
+              child: const Text('清除')),
+          FilledButton(
+            key: const ValueKey('factory-kwh-save'),
+            onPressed: () {
+              final v = _num(ctrl.text);
+              Navigator.of(ctx).pop(v ?? -1);
+            },
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (r == null || !mounted) return;
+    final v = r <= 0 ? null : r;
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (v == null) {
+        await p.remove(_kFactoryKey);
+      } else {
+        await p.setDouble(_kFactoryKey, v);
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _factoryKwh = v);
+  }
+
+  /// 估算当前满容量：剩余电量 ÷ 实际 SOC（等价 BMS 上报的「当前容量」，
+  /// 手填出厂容量时用这条口径避免模块位域脏值干扰）
+  double? get _estCapacity {
+    final remain = _num(_ov?.remainingKwh);
+    final soc = _num(_ov?.realSoc);
+    if (remain != null && soc != null && soc > 0) {
+      final c = remain / (soc / 100);
+      if (c > 0 && c < 400) return c;
+    }
+    return _num(_ov?.capacityKwh);
+  }
+
+  /// 电池健康：手填出厂容量时 = 估算满容量 / 出厂容量；否则用模块上报值
+  String get _healthTxt {
+    final f = _factoryKwh;
+    final cap = _estCapacity;
+    if (f != null && f > 0 && cap != null) {
+      final h = cap / f * 100;
+      if (h > 0 && h < 200) return h.toStringAsFixed(2);
+      return '--';
+    }
+    return _ov?.health ?? '---';
+  }
 
   Future<void> _subscribe() async {
     if (!ble.ble.isConnected) {
@@ -280,9 +379,10 @@ class _BatteryPageState extends State<BatteryPage> {
 
   Widget _cells() {
     final st = _cellState;
-    final filled = st.cells.whereType<double>().toList();
-    final maxV = filled.isEmpty ? null : filled.reduce((a, b) => a > b ? a : b);
-    final minV = filled.isEmpty ? null : filled.reduce((a, b) => a < b ? a : b);
+    final list = st.filled; // 只取读到值的串，空洞不占位
+    final vals = [for (final e in list) e.$2];
+    final maxV = vals.isEmpty ? null : vals.reduce((a, b) => a > b ? a : b);
+    final minV = vals.isEmpty ? null : vals.reduce((a, b) => a < b ? a : b);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -296,20 +396,26 @@ class _BatteryPageState extends State<BatteryPage> {
           ),
         ),
         const SizedBox(height: 7),
-        GridView.count(
-          crossAxisCount: 4,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 7,
-          crossAxisSpacing: 7,
-          childAspectRatio: 0.98,
-          children: [
-            for (var i = 0; i < 12; i++)
-              _cellTile(i, st.cells[i], maxV, minV),
-          ],
-        ),
+        if (list.isEmpty)
+          _empty('暂无电芯电压', '模块未上报 0xD1，读到即逐串显示')
+        else
+          GridView.count(
+            crossAxisCount: 4,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            mainAxisSpacing: 7,
+            crossAxisSpacing: 7,
+            childAspectRatio: 0.98,
+            children: [
+              // 按串号顺序排下去，没读到的串跳过
+              for (final e in list) _cellTile(e.$1, e.$2, maxV, minV),
+            ],
+          ),
         const SizedBox(height: 8),
-        Text('已收 ${filled.length}/12 串，最高与最低串自动着色',
+        Text(
+            list.isEmpty
+                ? '等待电芯电压…'
+                : '已收 ${list.length} 串（最大串号 Cell ${list.last.$1 + 1}），最高与最低串自动着色',
             style: TextStyle(color: Rv.sub, fontSize: 10.5)),
       ],
     );
@@ -365,7 +471,12 @@ class _BatteryPageState extends State<BatteryPage> {
         ['电池温度', num(ov?.temp, 1), '℃'],
       ],
       [
-        ['出厂容量', num(ov?.factoryKwh, 1), 'Kwh'],
+        [
+          '出厂容量',
+          _factoryKwh?.toStringAsFixed(1) ?? num(ov?.factoryKwh, 1),
+          'Kwh',
+          'edit', // 点一下手填
+        ],
         ['当前容量', num(ov?.capacityKwh, 1), 'Kwh'],
         ['剩余电量', num(ov?.remainingKwh, 1), 'Kwh'],
         ['保留电量', num(ov?.keepKwh, 1), 'Kwh'],
@@ -373,7 +484,7 @@ class _BatteryPageState extends State<BatteryPage> {
       [
         ['实际SOC', num(_socReal, 2), '%'],
         ['车机SOC', num(ov?.soc, 2), '%'],
-        ['电池健康', num(ov?.health, 2), '%'],
+        ['电池健康', _healthTxt, '%'],
         // 不在加热状态整行不显示；加热中高亮
         if (ov?.heating == true) ['电池加热', '进行中', '', 'warn'],
       ],
@@ -408,7 +519,8 @@ class _BatteryPageState extends State<BatteryPage> {
             if (i > 0) const SizedBox(height: 7),
             Builder(builder: (_) {
               final warn = rows[i].length > 3 && rows[i][3] == 'warn';
-              return Row(
+              final editable = rows[i].length > 3 && rows[i][3] == 'edit';
+              final row = Row(
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
@@ -425,6 +537,10 @@ class _BatteryPageState extends State<BatteryPage> {
                           color: warn ? Rv.warn : Rv.main,
                           fontSize: 12,
                           fontWeight: FontWeight.w800)),
+                  if (editable) ...[
+                    const SizedBox(width: 1.5),
+                    Icon(Icons.edit_rounded, size: 9.5, color: Rv.pri),
+                  ],
                   if (rows[i][2].isNotEmpty) ...[
                     const SizedBox(width: 1.5),
                     Text(rows[i][2],
@@ -434,6 +550,13 @@ class _BatteryPageState extends State<BatteryPage> {
                             fontWeight: FontWeight.w700)),
                   ],
                 ],
+              );
+              if (!editable) return row;
+              return InkWell(
+                key: const ValueKey('factory-kwh-row'),
+                onTap: _editFactory,
+                borderRadius: BorderRadius.circular(4),
+                child: row,
               );
             }),
           ],

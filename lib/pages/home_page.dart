@@ -61,6 +61,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     super.initState();
     ble.ble.connected.addListener(_onConn);
     ble.ble.authenticated.addListener(_onAuthChanged);
+    ble.ble.deviceInfoTick.addListener(_onInfoTick);
     rootTab.addListener(_onTabChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
 
@@ -74,6 +75,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
   void dispose() {
     ble.ble.connected.removeListener(_onConn);
     ble.ble.authenticated.removeListener(_onAuthChanged);
+    ble.ble.deviceInfoTick.removeListener(_onInfoTick);
     rootTab.removeListener(_onTabChanged);
     routeObserver.unsubscribe(this);
     _rxSub?.cancel();
@@ -173,6 +175,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
     unawaited(
       ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
     );
+  }
+
+  /// 设备信息帧刷新（0xA0 到达 / 启动时从缓存回填）
+  void _onInfoTick() {
+    if (mounted) setState(() {});
   }
 
   void _onFrame(({int type, Uint8List data}) f) {

@@ -165,6 +165,10 @@ class BleService {
   /// 设备信息帧（0xA0）原样缓存，供离线状态展示
   Uint8List? deviceInfoFrame;
 
+  /// 设备信息帧变化通知：收到新帧 / 从本地缓存回填时 +1。
+  /// 页面靠它刷新「设备信息」区块（Tsl控制 连上不发命令，只能走缓存回填）。
+  final ValueNotifier<int> deviceInfoTick = ValueNotifier<int>(0);
+
   /// 最近一次认证成功的设备信息（自动连接用）
 
   /// 最近一次 0xA8 响应的状态（verifyPassword 重连后等待认证结果用）
@@ -507,6 +511,7 @@ class BleService {
               uid == null || f.data[4] != uid![0] || f.data[17] != uid![13];
           deviceInfoFrame = Uint8List.fromList(f.data);
           uid = Uint8List.fromList(f.data.sublist(4, 18));
+          deviceInfoTick.value++;
           if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
         }
         // 1.84 口径（《Boot刷写_修复逻辑》2.2.13）：TSL9 对正确密码静默接受，
@@ -1192,6 +1197,20 @@ class BleService {
     }
   }
 
+  /// 启动时把上次缓存的设备信息帧回填到内存。
+  ///
+  /// `cacheDeviceFrame` 只负责落盘，过去没有任何地方调用 `loadCachedDeviceFrame`，
+  /// 等于只写不读——重开 App（或 Tsl控制 连上后不发任何命令）时 `deviceInfoFrame`
+  /// 一直是 null，页面上的设备信息就永远是空的。
+  Future<void> restoreCachedDeviceInfo() async {
+    if (deviceInfoFrame != null) return;
+    final f = await loadCachedDeviceFrame();
+    if (f == null || deviceInfoFrame != null) return;
+    deviceInfoFrame = f;
+    uid ??= Uint8List.fromList(f.sublist(4, 18));
+    deviceInfoTick.value++;
+  }
+
   /// 写参数表（0xA3，76B 配置帧）
   Future<void> writeParams(List<int> table) => send(Op.writeParams, table);
 
@@ -1347,7 +1366,8 @@ class BleService {
     _pendingPassword = null;
     authTimedOut.value = false;
     uid = null;
-    deviceInfoFrame = null;
+    // deviceInfoFrame 故意保留：这是「上次看到的设备信息」，
+    // 断开/重开后仍要能显示（落盘缓存由 restoreCachedDeviceInfo 回填）。
     configBytes = null;
   }
 

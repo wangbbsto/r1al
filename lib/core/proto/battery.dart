@@ -77,16 +77,16 @@ class BatteryCodec {
   /// 不同固件回的总览帧长度差异很大（8B / 12B / 30B 都有）。旧实现上来就
   /// 读 o[12]、o[21]、o[25]，短帧直接抛 RangeError，隐患是整个页面
   /// 永远收不到数据（异常发生在 stream 回调里，UI 只显示"等待电池数据"）。
-  static BatteryOverview? parse(Uint8List o) {
+  static BatteryOverview? parse(Uint8List o, {double? factoryOverride}) {
     if (o.length < 4) return null;
     try {
-      return _parse(o);
+      return _parse(o, factoryOverride: factoryOverride);
     } catch (_) {
       return null; // 畸形/超短帧：丢弃，等下一帧（官方同样静默）
     }
   }
 
-  static BatteryOverview? _parse(Uint8List o) {
+  static BatteryOverview? _parse(Uint8List o, {double? factoryOverride}) {
     final f0 = _u32(o, 0);
     final f12 = o.length >= 16 ? _u32(o, 12) : 0;
     final f21 = o.length >= 25 ? _u32(o, 21) : 0;
@@ -133,8 +133,16 @@ class BatteryCodec {
       // 剩余里程 bit10-19（1.61KM），出厂容量 bit0-9（0.1KWH），
       // 预热 bit20-21，温度 bit22-30（0.5℃ 偏移 -40）
       final range = 1.61 * ((f21 >> 10) & 1023);
-      final factoryRaw = 0.1 * (f21 & 0x3FF);
-      final hasFactory = factoryRaw > 0 && (factoryRaw - 0.1).abs() > 1e-9;
+      // 出厂容量：用户手填值优先（模块位域只有 10bit / 0.1KWH 步长，常报不准）
+      double factoryRaw;
+      bool hasFactory;
+      if (factoryOverride != null && factoryOverride > 0) {
+        factoryRaw = factoryOverride;
+        hasFactory = true;
+      } else {
+        factoryRaw = 0.1 * (f21 & 0x3FF);
+        hasFactory = factoryRaw > 0 && (factoryRaw - 0.1).abs() > 1e-9;
+      }
       if (hasFactory && cap > factoryRaw) cap = factoryRaw;
 
       final socRaw = (remain - keep) / (cap - keep) * 100;
