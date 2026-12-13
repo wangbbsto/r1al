@@ -173,7 +173,7 @@ class _BlePageState extends State<BlePage> {
         // 官方：点击 BOOT 即进入，不要密码，提示处于升级模式
         _toast('模块处于升级模式：无需密码，只能升级运行固件');
       } else {
-        _toast('已连接，正在验证设备信息…');
+        _toast('已连接，正在验证蓝牙密码…');
       }
       unawaited(_loadCached());
       // 握手（0xA0，必要时 0xA8）由 BleService 负责；认证事件已在 initState 订阅。
@@ -208,7 +208,11 @@ class _BlePageState extends State<BlePage> {
     if (ble.ble.isBootDevice) return; // BOOT 引导固件无密码流程
     // 已认证成功（2×0xA0 / 0xA8=1）后，模块偶发的"需要密码"提示帧不再介入
     if (ble.ble.authenticated.value) return;
-    if (status == 1 || _prompting || !mounted) return;
+    if (!mounted) return;
+    if (status == 1) {
+      _prompting = false;
+      return;
+    }
     if (AuthDialogGate.activationOpen) return; // 激活弹窗优先，密码框不叠加
     if (status == 254) {
       // 254 = 模块明确要求人工输入，立即弹框（对齐小程序）
@@ -219,10 +223,18 @@ class _BlePageState extends State<BlePage> {
       return;
     }
     if (status == 0) {
+      // status=0 是「缓存密码 + 默认 1234 都已被模块拒绝」的确定失败，
+      // 不再等 2s 宽限，直接弹框，避免用户以为没反应。
+      _pwdGrace?.cancel();
+      _pwdGrace = null;
       await BleService.clearPasswordFor(ble.ble.deviceAddress.value);
+      _prompting = true;
+      await _promptPassword();
+      return;
     }
-    // 255 由 BleService 静默发缓存/默认 1234；0 由它再补试一次。
-    // 这里只留 2s 兜底，认证成功就不弹（_promptPassword 会短路）。
+    // 255 由 BleService 静默发缓存/默认 1234，留 2s 兜底；
+    // 认证成功就不弹（_promptPassword 会短路）。
+    if (_prompting) return;
     if (_pwdGrace?.isActive == true) return;
     _prompting = true;
     _pwdGrace = Timer(const Duration(milliseconds: 2000), () {
@@ -466,7 +478,7 @@ class _BlePageState extends State<BlePage> {
                               ? '已连接 · 设备信息验证通过'
                               : (ble.ble.authTimedOut.value
                                   ? '已连接 · 验证超时，可手动输入密码'
-                                  : '已连接 · 正在验证设备信息…'),
+                                  : '已连接 · 待验证蓝牙密码'),
                           style:
                               TextStyle(fontSize: 12, color: R1Theme.textSub)),
                     ],

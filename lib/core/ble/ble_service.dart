@@ -35,6 +35,10 @@ class CachedDevice {
       {'address': address, 'name': name, 'lastUsed': lastUsed};
 }
 
+/// 模块默认蓝牙密码（官方小程序正式版 y()[0] = "1234"）。
+/// 只在「本设备没有缓存密码」时静默试一次，不重复、不轮询。
+const String kDefaultBleKey = '1234';
+
 class BleService {
   static const String serviceUuid = '0000fff0-0000-1000-8000-00805f9b34fb';
   static const String charUuid = '0000fff1-0000-1000-8000-00805f9b34fb';
@@ -150,6 +154,9 @@ class BleService {
 
   /// 官方 readinessProbe：收到第 1 帧 0xA0 后 120ms 补发一次查询。
   Timer? _authProbeTimer;
+
+  /// 0xA8=1 迟迟不来时（TSL9 静默接受）的兜底判定定时器
+  Timer? _silentAcceptTimer;
   bool _authProbeSent = false;
 
   /// 最近一次收到的 0xA0 配置帧 payload（TSL9 76B 参数表），供首页开关/参数页读取
@@ -180,6 +187,16 @@ class BleService {
   /// 本次连接是否已经被模块明确拒绝（0xA8=0）。
   /// 被拒绝后禁止再用 0xA0 配置帧误判为认证成功。
   bool _authRejected = false;
+
+  /// 本次连接已经发出去过的密码（用于「缓存 → 1234」只各试一次）
+  final Set<String> _triedKeys = <String>{};
+
+  /// 本次连接最后发出的密码（0xA8=1 时入库）
+  String _lastSubmittedKey = '';
+
+  /// 本次连接被模块拒绝（0xA8=0）的那个密码值。
+  /// 用于防止「同一串错密码」在静默接受兜底里被当成通过。
+  String _rejectedKey = '';
 
   /// 用户在密码框确认后，待本次重连发送的密码。
   /// 只用于显式 verify，不参与自动连接，避免把旧密码发给另一台设备。
@@ -313,6 +330,10 @@ class BleService {
     _handshakeRetried = false; // 每次连接都允许 2s 后补发握手
     _authKeySentThisConnection = false;
     _authRejected = false;
+    _triedKeys.clear();
+    _lastSubmittedKey = '';
+    _rejectedKey = '';
+    _lastBleKeyStatus = null;
     _a0ConfigCount = 0;
     state.value = BleState.connecting;
     deviceName.value = info.name;
@@ -436,20 +457,33 @@ class BleService {
         // 0xA8 密码校验响应：1=正确 0=错误 254=明确要求人工输入
         // 255=需要密码但本机未发送（→ 有存密码自动验证，无存密码由 UI 弹框）
         final status = f.data.isEmpty ? 255 : f.data[0];
+        // 补试默认密码期间不向上层广播「密码错误」，避免弹窗抢在兜底之前
+        var suppressAuthEvent = false;
         // 认证只在连接握手期判定；认证通过后偶发的 0xA8 不再降级状态。
         if (!authenticated.value && status == 1) {
           _setAuthenticated('168');
         } else if (status == 0) {
           // 密码被模块明确拒绝：立即撤销认证状态，禁止后续 0xA0 再误判；
-          // 同时清掉本机缓存，下一次连接必须由用户重新输入。
+          // 同时清掉本机缓存（1234 除外，免得把默认值也清掉反复重试）。
           _authRejected = true;
+          _rejectedKey = _lastSubmittedKey;
           _pendingPassword = null;
           authenticated.value = false;
           _authWindowTimer?.cancel();
           _authProbeTimer?.cancel();
+    _silentAcceptTimer?.cancel();
           _gaugeKeepAlive?.cancel();
           _gaugeKeepAlive = null;
-          unawaited(clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
+          if (_lastSubmittedKey != kDefaultBleKey) {
+            unawaited(
+                clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
+          }
+          // 还有没试过的候选（默认 1234）就先补试，别急着弹框：
+          // 对齐小程序 handleBleKeyFailed 的「候选列表继续试」。
+          if (!_triedKeys.contains(kDefaultBleKey)) {
+            unawaited(_retryWithDefaultKey());
+            suppressAuthEvent = true;
+          }
         } else if (status == 254 && !authenticated.value) {
           // 254 同样是“未通过/需要人工密码”；先锁死本轮 0xA0 自动认证，
           // 等用户重新输入后由新连接重新握手。
@@ -457,16 +491,17 @@ class BleService {
           _pendingPassword = null;
           _authWindowTimer?.cancel();
           _authProbeTimer?.cancel();
+    _silentAcceptTimer?.cancel();
           _gaugeKeepAlive?.cancel();
           _gaugeKeepAlive = null;
           unawaited(clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
         }
         if (status == 255 && !authenticated.value) {
-          // 255 = 模块要求密码：只发属于当前设备的缓存密码；
-          // 没有缓存就交给 UI 弹框，不再静默试默认 1234。
+          // 255 = 模块要求密码：先发本设备缓存密码，没有缓存再静默试默认 1234，
+          // 两者都失败才交给 UI 弹框（对齐小程序 handleBleKeyResponse）。
           unawaited(_answerPasswordRequest());
         }
-        _authEvents.add(status);
+        if (!suppressAuthEvent) _authEvents.add(status);
         // 记录最近一次 0xA8 响应，供 verifyPassword 重连后取用
         _lastBleKeyStatus = status;
       } else if (f.type == Op.queryInfo) {
@@ -476,6 +511,7 @@ class BleService {
         if (!_authProbeSent) {
           _authProbeSent = true;
           _authProbeTimer?.cancel();
+    _silentAcceptTimer?.cancel();
           _authProbeTimer = Timer(const Duration(milliseconds: 120), () {
             if (connected.value && !authenticated.value) {
               unawaited(queryInfo());
@@ -523,9 +559,13 @@ class BleService {
           _setAuthenticated('boot-no-password');
         } else if (f.data.length >= 18 &&
             !authenticated.value &&
-            (otaBootMode || !_authRejected)) {
-          // BOOT 刷写期间不看 _authRejected：2.2.16 实测口径是「首帧有效 0xA0
-          // 即认证」，未认证时模块会接受 0x53 却静默丢弃所有 0x57（页 0 无 ACK）。
+            (otaBootMode || (_authKeySentThisConnection && !_authRejected))) {
+          // 必须「本轮已经发过 0xA8」才允许用 0xA0 判定认证：
+          // 模块在校验密码前会先推配置帧，若只看 A0，就会在密码错误、
+          // 甚至一次密码都没发的情况下被误判成已认证（假认证：显示已连接但指令发不出去）。
+          // BOOT 刷写期间（otaBootMode）不看该前提也不看 _authRejected：
+          // 2.2.16 实测口径是「首帧有效 0xA0 即认证」，未认证时模块会接受 0x53
+          // 却静默丢弃所有 0x57（页 0 无 ACK）。
           _setAuthenticated('160x1');
         }
       } else if (f.type == Op.gaugeSub) {
@@ -567,6 +607,15 @@ class BleService {
   void injectNotify(List<int> data) => _onNotify(data);
 
   /// 测试注入一帧（golden/单测用，不经过 BLE 通道）
+  /// 测试钩子：模拟「本轮已经发出过一次密码」，
+  /// 用于验证「发过密码后 0xA0 才可认证」与静默接受判定。
+  @visibleForTesting
+  void debugSimulateKeySent(String key) {
+    _authKeySentThisConnection = true;
+    _lastSubmittedKey = key;
+    _triedKeys.add(key);
+  }
+
   @visibleForTesting
   void emitFrame({required int type, required Uint8List data}) {
     _rxFrames.add((type: type, data: data));
@@ -578,8 +627,46 @@ class BleService {
   /// 最近一次连接的设备（密码验证失败后自动重连用）
   BleDeviceInfo? _lastInfo;
 
-  /// 0xA8=255：只发「属于当前设备」的缓存密码；没有就等 UI 弹框。
-  /// 绝不再静默试默认 1234，避免把错误密码发出去造成假认证。
+  /// 统一发密码入口：记录本轮已试的密码，并挂上「静默接受」兜底判定。
+  /// 所有密码都必须经这里发出，保证 [authenticated] 只会在真的发过密码后成立。
+  Future<void> _submitKey(String key) async {
+    _authKeySentThisConnection = true;
+    _lastSubmittedKey = key;
+    _triedKeys.add(key);
+    _lastBleKeyStatus = null;
+    await bleKey(key);
+    _armSilentAccept();
+  }
+
+  /// TSL9 等型号对正确密码「静默接受」：只回 0xA0 设备信息，不回 0xA8=1。
+  /// 发出密码 1.2s 后若既没被拒（0/254）、也没明确通过（1），
+  /// 但确实收到过有效 0xA0，则视为密码已被接受。
+  void _armSilentAccept() {
+    _silentAcceptTimer?.cancel();
+    _silentAcceptTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!connected.value || authenticated.value) return;
+      final st = _lastBleKeyStatus;
+      if (st == 0 || st == 254) return; // 模块已明确拒绝，不能当通过
+      // 刚被拒的同一串密码不能再被兜底判定为通过
+      if (_rejectedKey.isNotEmpty && _rejectedKey == _lastSubmittedKey) return;
+      if (_a0ConfigCount < 1) return; // 一帧设备信息都没收到，无法推断
+      _setAuthenticated('168-silent');
+    });
+  }
+
+  /// 缓存密码被模块拒绝后补试默认密码（对齐小程序 handleBleKeyFailed 候选列表）。
+  /// 只补一次；仍失败则放开广播，由 UI 立刻弹「蓝牙密码错误」。
+  Future<void> _retryWithDefaultKey() async {
+    await Future.delayed(const Duration(milliseconds: 150));
+    if (!connected.value || authenticated.value) return;
+    if (isBootDevice) return;
+    if (_triedKeys.contains(kDefaultBleKey)) return;
+    await _submitKey(kDefaultBleKey);
+  }
+
+  /// 0xA8=255：模块要求密码。
+  /// 有本设备缓存密码就发缓存，没有就静默试默认 1234；
+  /// 两者都失败（0xA8=0）才会广播错误事件让 UI 弹框。
   Future<void> _answerPasswordRequest() async {
     if (_authKeySentThisConnection || _authRejected) return;
     if (!connected.value || authenticated.value) return;
@@ -588,15 +675,16 @@ class BleService {
     final pending = _pendingPassword;
     final saved = pending ??
         (currentAddress.isEmpty ? '' : await loadPasswordFor(currentAddress));
-    if (saved.isEmpty) return;
-    _authKeySentThisConnection = true;
-    await bleKey(saved);
+    _pendingPassword = null;
+    final key = saved.isNotEmpty ? saved : kDefaultBleKey;
+    if (_triedKeys.contains(key)) return;
+    await _submitKey(key);
   }
 
   /// 连接后主动握手：0xA0 查询 → 200ms → 0xA8 密码帧。
-  /// 只有显式验证（_pendingPassword）或同一 MAC 的历史密码才自动发；
-  /// 没有密码时只查询设备信息，等模块 255/超时后由 UI 弹密码框。
-  /// 2s 后若仍未认证，再补发一次（覆盖 iOS notify 延迟）。
+  /// 候选顺序：显式验证密码（_pendingPassword）→ 本设备缓存 → 默认 1234。
+  /// 默认值只试一次，失败即弹框；不再有「没发密码就显示已连接」的假认证。
+  /// 2s 后若模块连 0xA8 都没回，补发一次同一密码（覆盖 iOS notify 延迟）。
   Future<void> _sendHandshake() async {
     handshakeOk = false;
     try {
@@ -611,32 +699,23 @@ class BleService {
       await Future.delayed(const Duration(milliseconds: 200));
       final pending = _pendingPassword;
       final stored = await loadPasswordFor(_lastInfo?.address ?? '');
-      final trusted = stored.isNotEmpty;
-      final key = pending ?? (trusted ? stored : '');
+      final key = (pending != null && pending.isNotEmpty)
+          ? pending
+          : (stored.isNotEmpty ? stored : kDefaultBleKey);
       _pendingPassword = null;
-      if (key.isEmpty) {
-        handshakeOk = true;
-        // 没有可用的缓存密码：不要再拿默认 1234 试。
-        // 主动发一次 255，让 UI 走「请输入蓝牙密码」，避免干等 20s 超时。
-        if (connected.value &&
-            !authenticated.value &&
-            !_authKeySentThisConnection &&
-            !_authRejected) {
-          _authEvents.add(255);
-        }
-        return;
-      }
-      if (connected.value && !_authKeySentThisConnection) {
-        _authKeySentThisConnection = true;
-        await bleKey(key);
+      if (connected.value && !_authRejected && !_triedKeys.contains(key)) {
+        await _submitKey(key);
       }
       handshakeOk = true;
       if (!_handshakeRetried) {
         _handshakeRetried = true;
         await Future.delayed(const Duration(seconds: 2));
-        if (connected.value && !authenticated.value && !_authRejected) {
-          _authKeySentThisConnection = true;
-          await bleKey(key);
+        // 只有「模块完全没回应 0xA8」才补发；明确拒绝过就不再骚扰
+        if (connected.value &&
+            !authenticated.value &&
+            !_authRejected &&
+            _lastBleKeyStatus == null) {
+          await _submitKey(key);
         }
       }
     } catch (_) {
@@ -648,6 +727,7 @@ class BleService {
   void _startAuthWindow() {
     _authWindowTimer?.cancel();
     _authProbeTimer?.cancel();
+    _silentAcceptTimer?.cancel();
     _authProbeSent = false;
     _a0ConfigCount = 0;
     authTimedOut.value = false;
@@ -661,11 +741,18 @@ class BleService {
   /// 业务订阅（0xB0）必须在认证之后，否则未认证时发 0xB0 会诱发 0xA8=254。
   void _setAuthenticated(String reason) {
     if (authenticated.value) return;
+    // 本轮模块认可的密码入库，下次连接直接复用（对齐小程序 _saveBleKey）
+    final ok = _lastSubmittedKey;
+    if (ok.isNotEmpty && !isBootDevice) {
+      unawaited(savePasswordFor(
+          _lastInfo?.address ?? deviceAddress.value, ok));
+    }
     _authRejected = false;
     authenticated.value = true;
     authTimedOut.value = false;
     _authWindowTimer?.cancel();
     _authProbeTimer?.cancel();
+    _silentAcceptTimer?.cancel();
     unawaited(rememberCurrentDevice());
     _maybeStartGauge();
   }
@@ -1001,8 +1088,9 @@ class BleService {
     if (code.length != 4) return -1;
     final info = _lastInfo;
     if (info == null) return -1;
-    _debugLog.add('verify 保存密码并重连，让握手在窗口内认证...');
-    await savePasswordFor(info.address, code);
+    _debugLog.add('verify 重连，让握手在窗口内认证...');
+    // 不在入口就入库：密码只有在模块返回 0xA8=1 / 静默接受后
+    // 才由 _setAuthenticated 写入，避免把错密码缓存下来反复自动发。
     await disconnect();
     // iOS CoreBluetooth 断开后立即重连常失败/时序不稳（认证窗口错过 → 反复重连），
     // 给系统释放连接的时间再重连。
@@ -1033,6 +1121,11 @@ class BleService {
       }
       final s = _lastBleKeyStatus;
       if (s == 0) {
+        // 缓存密码被拒但默认密码还没试过：等兜底结果，别急着判失败
+        if (!_triedKeys.contains(kDefaultBleKey)) {
+          await Future.delayed(const Duration(milliseconds: 100));
+          continue;
+        }
         status = 0;
         break;
       }
@@ -1046,8 +1139,8 @@ class BleService {
     if (status == 1) {
       _setAuthenticated('verify');
     }
-    if (status == 0) {
-      // 密码错：只清这台设备的错误密码，避免下次连接自动发它
+    if (status == 0 || status == null) {
+      // 密码错 / 完全无响应：清这台设备的缓存密码，避免下次连接自动发错密码
       await clearPasswordFor(info.address);
     }
     return status; // 1 成功 / 0 错误 / null 无响应 / 255 需要密码
@@ -1358,6 +1451,7 @@ class BleService {
   void _clearSessionState() {
     _authWindowTimer?.cancel();
     _authProbeTimer?.cancel();
+    _silentAcceptTimer?.cancel();
     _authProbeSent = false;
     _a0ConfigCount = 0;
     _lastBleKeyStatus = null;

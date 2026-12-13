@@ -8,22 +8,39 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('1.84 口径：未发 0xA8 时首帧有效 0xA0（≥18B）即认证通过', () async {
-    // 《Boot刷写_修复逻辑》2.2.13：TSL9 对正确密码静默接受、只回 1 帧 0xA0。
-    // 若要求"先发过 0xA8 才认证"，App 停在未认证态，模块接受 0x53 却静默
-    // 丢弃所有 0x57（BOOT 刷写页 0 无 ACK 的根因）。
+  // 2026-12 修复：模块在校验密码前会先推 0xA0 配置帧。
+  // 若只看 0xA0 就认证，会出现「一次密码都没发却显示已连接，但指令发不出去」
+  // 的假认证（用户实机现象）。认证前提必须是「本轮真的发出过 0xA8」。
+  test('防假认证：本轮没发过 0xA8，0xA0 不认证', () async {
     final ble = BleService();
+    ble.injectNotify(TslFrame.encode(0xA0, List<int>.filled(76, 0x11)));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ble.authenticated.value, isFalse);
+  });
+
+  test('发过 0xA8 后首帧有效 0xA0 即认证（TSL9 静默接受口径）', () async {
+    final ble = BleService();
+    ble.debugSimulateKeySent('1234');
     ble.injectNotify(TslFrame.encode(0xA0, List<int>.filled(76, 0x11)));
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(ble.authenticated.value, isTrue);
   });
 
-  test('0xA8=0 明确拒绝优先：拒绝后 0xA0 不再自动认证', () async {
+  test('0xA8=0 明确拒绝优先：即使发过密码，0xA0 也不再自动认证', () async {
     final ble = BleService();
+    ble.debugSimulateKeySent('1234');
     ble.injectNotify(TslFrame.encode(0xA8, const [0]));
     await Future<void>.delayed(const Duration(milliseconds: 20));
     ble.injectNotify(TslFrame.encode(0xA0, List<int>.filled(76, 0x11)));
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(ble.authenticated.value, isFalse);
+  });
+
+  test('0xA8=1 直接认证', () async {
+    final ble = BleService();
+    ble.debugSimulateKeySent('2468');
+    ble.injectNotify(TslFrame.encode(0xA8, const [1]));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ble.authenticated.value, isTrue);
   });
 }
