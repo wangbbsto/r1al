@@ -21,7 +21,6 @@ class BlePage extends StatefulWidget {
 enum _BlePhase { list, connecting, connected, error }
 
 class _BlePageState extends State<BlePage> {
-  final _nameFilter = TextEditingController();
   List<BleDeviceInfo> _results = [];
   StreamSubscription<int>? _authSub;
   bool _prompting = false;
@@ -99,7 +98,9 @@ class _BlePageState extends State<BlePage> {
     setState(() {});
   }
 
-  Future<void> _scan() async {
+  Future<void> _scan({bool showAll = false}) async {
+    // 手动扫描一律回到默认 FFF0 过滤；只有「显示全部蓝牙设备」入口传 true。
+    BleService.scanAllDevices = showAll;
     if (ForceBoot.isModeActive()) {
       // 官方：强制升级模式中拒绝扫描
       R1Toast.show(context, '强制升级模式中，请先退出该模式再扫描', ok: false);
@@ -339,13 +340,7 @@ class _BlePageState extends State<BlePage> {
       _phase = _BlePhase.list;
     }
     final authed = ble.ble.authenticated.value;
-    final filtered = _nameFilter.text.trim().isEmpty
-        ? _results
-        : _results
-            .where((d) => d.name
-                .toLowerCase()
-                .contains(_nameFilter.text.trim().toLowerCase()))
-            .toList();
+    final filtered = _results;
     return SafeArea(
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -556,8 +551,6 @@ class _BlePageState extends State<BlePage> {
                       fontWeight: FontWeight.w700,
                       color: R1Theme.textSub)),
               const Spacer(),
-              Text('优先自动握手',
-                  style: TextStyle(fontSize: 12, color: R1Theme.textSub)),
             ],
           ),
         ),
@@ -639,27 +632,31 @@ class _BlePageState extends State<BlePage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _cachedCard(),
-        TextField(
-          controller: _nameFilter,
-          onChanged: (_) => setState(() {}),
-          decoration: const InputDecoration(
-            labelText: '过滤设备名（留空扫全部）',
-            prefixIcon: Icon(Icons.search),
-          ),
-        ),
-        const SizedBox(height: 12),
         GestureDetector(
           onLongPress: _toggleForceBoot,
           child: FilledButton.icon(
-            onPressed: _scanning ? null : _scan,
+            onPressed: _scanning ? null : () => _scan(),
             icon: Icon(_scanning ? Icons.radar : Icons.bluetooth_searching),
             label: Text(_scanning ? '正在搜索附近的蓝牙模块…' : '开始扫描'),
           ),
         ),
         const SizedBox(height: 6),
-        Text('长按扫描按钮可进入/退出强制升级模式（FFKJ-BOOT 广播）',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 11, color: R1Theme.textSub)),
+        // 搜不到设备时的逃生口：点一下解除 FFF0 过滤显示全部蓝牙设备；
+        // 再点「开始扫描」即恢复默认只显示 TSL 模块。
+        Center(
+          child: BleService.scanAllDevices
+              ? Text('已显示全部设备',
+                  style: TextStyle(fontSize: 12, color: R1Theme.pri))
+              : InkWell(
+                  onTap: () => _scan(showAll: true),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 4),
+                    child: Text('搜不到设备？显示全部蓝牙设备',
+                        style: TextStyle(fontSize: 12, color: R1Theme.pri)),
+                  ),
+                ),
+        ),
         const SizedBox(height: 16),
         if (list.isEmpty)
           Container(

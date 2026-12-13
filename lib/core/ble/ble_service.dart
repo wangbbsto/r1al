@@ -272,9 +272,11 @@ class BleService {
       // 过滤掉会表现为"一个设备都搜不到"，UI 层用地址兜底显示。
       // 官方 startBluetoothDevicesDiscovery({services:["FFF0"]})：只留广播里
       // 带 FFF0 的模块。不过滤会把已下电的旧 BOOT、其它厂商设备都留在列表里。
+      // 蓝牙页「搜不到设备？显示全部蓝牙设备」可临时关掉这层过滤。
       final want = Guid(serviceUuid);
       scanResults.value = results
-          .where((r) => r.advertisementData.serviceUuids.contains(want))
+          .where((r) =>
+              scanAllDevices || r.advertisementData.serviceUuids.contains(want))
           .map((r) =>
               BleDeviceInfo(r.device.platformName, r.device.remoteId.str))
           .toList();
@@ -283,7 +285,7 @@ class BleService {
       // 必须 await：startScan 会校验权限/适配器，异常若不等就变成静默失败
       await FlutterBluePlus.startScan(
         timeout: const Duration(seconds: 20),
-        withServices: [Guid(serviceUuid)],
+        withServices: scanAllDevices ? const [] : [Guid(serviceUuid)],
         androidScanMode: AndroidScanMode.lowLatency,
       );
       state.value = BleState.idle;
@@ -439,7 +441,7 @@ class BleService {
           _authProbeTimer?.cancel();
           _gaugeKeepAlive?.cancel();
           _gaugeKeepAlive = null;
-          unawaited(clearPassword());
+          unawaited(clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
         } else if (status == 254 && !authenticated.value) {
           // 254 同样是“未通过/需要人工密码”；先锁死本轮 0xA0 自动认证，
           // 等用户重新输入后由新连接重新握手。
@@ -449,7 +451,7 @@ class BleService {
           _authProbeTimer?.cancel();
           _gaugeKeepAlive?.cancel();
           _gaugeKeepAlive = null;
-          unawaited(clearPassword());
+          unawaited(clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
         }
         if (status == 255 && !authenticated.value) {
           // 255 = 模块要求密码：只发属于当前设备的缓存密码；
@@ -661,6 +663,9 @@ class BleService {
   Future<void> rememberCurrentDevice() async {
     final info = _lastInfo;
     if (info == null) return;
+    // BOOT 引导态只是刷写中转，不进缓存/last_device：
+    // 否则下次自动重连会一直停在 Boot，正常模块反而连不上。
+    if (isBootDevice) return;
     await saveDevice(info.address, info.name);
     await cacheDevice(info.address, info.name);
   }
@@ -884,7 +889,9 @@ class BleService {
     }
   }
 
-  /// 缓存匹配：先按 MAC 精确匹配，再按名称兜底。
+  /// 缓存匹配：先按地址精确匹配；只有「缓存里就一台设备」时才按名称兜底
+  /// （普通用户单模块，iOS 重装/换机 remoteId 变了还能找回来）。
+  /// 缓存有多台时禁用名称兜底：开发测试多台同名模块，兜底会连错。
   /// 返回扫描/系统结果里排最前的一台，保证「最近使用」优先。
   static BleDeviceInfo? _matchCached(
       List<CachedDevice> cached, List<BleDeviceInfo> found) {
@@ -894,12 +901,14 @@ class BleService {
           .firstOrNull;
       if (m != null) return m;
     }
-    for (final d in cached) {
-      if (d.name.isEmpty) continue;
-      final m = found
-          .where((r) => r.name.toLowerCase() == d.name.toLowerCase())
-          .firstOrNull;
-      if (m != null) return m;
+    if (cached.length == 1) {
+      for (final d in cached) {
+        if (d.name.isEmpty) continue;
+        final m = found
+            .where((r) => r.name.toLowerCase() == d.name.toLowerCase())
+            .firstOrNull;
+        if (m != null) return m;
+      }
     }
     return null;
   }
@@ -909,10 +918,10 @@ class BleService {
   /// 手动连接成功时重置自动尝试计数（v1.30）
   Timer? _flashReconnectTimer;
 
-  /// 固件刷写完成后自动重连缓存设备。
-  /// 模块刷完会重启（先进 BOOT 再回主固件），立刻连必失败，
+  /// 刷写成功 / 模块重启后的自动重连缓存设备。
+  /// 模块重启需要几秒（刷写还会先进 BOOT 再回主固件），立刻连必失败，
   /// 所以每 4s 试一次、最多 10 次（约 40s 覆盖重启窗口），连上即停。
-  void scheduleReconnectAfterFlash() {
+  void scheduleAutoReconnect() {
     _flashReconnectTimer?.cancel();
     _userHandsOn = false; // 刷写是用户主动发起的，但重连必须允许自动路径
     resetAutoAttempts();
@@ -946,9 +955,6 @@ class BleService {
   DateTime? _readyAt;
 
   /// 已存密码（免弹窗判断）
-  static Future<bool> hasSavedPassword() async =>
-      (await loadPassword()).isNotEmpty;
-
   /// 当前连接的是不是 BOOT 引导固件（TSL6-BOOT / TSL8-BOOT / TSL9-BOOT）。
   /// 官方：BOOT 没有密码流程，点击即连并提示「处于升级模式」。
   bool get isBootDevice {
@@ -1030,8 +1036,8 @@ class BleService {
       _setAuthenticated('verify');
     }
     if (status == 0) {
-      // 密码错：清掉错误密码，避免下次连接自动发它
-      await clearPassword();
+      // 密码错：只清这台设备的错误密码，避免下次连接自动发它
+      await clearPasswordFor(info.address);
     }
     return status; // 1 成功 / 0 错误 / null 无响应 / 255 需要密码
   }
@@ -1048,9 +1054,23 @@ class BleService {
   /// 模块按 0x55 帧头解析时会被打断 → 整页丢弃 → 等超时才算失败。
   static bool otaBusy = false;
 
+  /// 蓝牙页「搜不到设备？」入口：true 时扫描不再按 FFF0 过滤，显示全部蓝牙设备。
+  /// 默认 false；每次手动点「开始扫描」都会复位成默认过滤。
+  static bool scanAllDevices = false;
+
   Future<void> send(int type, List<int> data) async {
-    if (otaBusy && (type == Op.gaugeDisp || type == Op.gaugeSub)) {
-      return Future<void>.value(); // 刷写期间直接丢弃轮询帧
+    if (otaBusy) {
+      // 刷写独占链路（刷写 MD 第六节/红线 9）：除了 OTA 自己的
+      // 0x55/0x53/0x57/0x52/0x45，任何业务帧都不许插进页数据分包之间——
+      // 模块按 55 7F 帧头解析时会把整页丢掉，表现为卡在某页等超时。
+      const otaTypes = {
+        OpOta.prepare,
+        OpOta.start,
+        OpOta.page,
+        OpOta.verify,
+        OpOta.done,
+      };
+      if (!otaTypes.contains(type)) return Future<void>.value();
     }
     final ch = _txChar;
     if (ch == null) throw Exception('未连接');

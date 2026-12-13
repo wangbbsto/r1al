@@ -7,7 +7,6 @@ import '../app.dart';
 import '../core/proto/battery.dart';
 import '../core/proto/battery_cell.dart';
 import '../core/proto/opcodes.dart';
-import '../core/theme.dart';
 import 'replica_kit.dart';
 
 /// 电池信息（官方小程序 `pages/batteryInfo` 一比一结构）
@@ -38,7 +37,6 @@ class _BatteryPageState extends State<BatteryPage> {
 
   /// 电芯 12 串：一帧 3 串，需要累 4 帧（官方 parseCellFrame 的 state）
   final CellState _cellState = BatteryCellCodec.createState();
-  CellFrameResult? _cell;
   DcdcFrame? _dcdcData;
 
   @override
@@ -87,7 +85,6 @@ class _BatteryPageState extends State<BatteryPage> {
       final r = BatteryCellCodec.parse(f.data, _cellState);
       if (r == null) return;
       setState(() {
-        _cell = r;
         _msg = '数据实时更新中';
       });
     } else if (f.type == Op.gaugeDcdc) {
@@ -151,7 +148,6 @@ class _BatteryPageState extends State<BatteryPage> {
       if (index == 1) {
         // 电芯页重新累积，官方切页签时同样 reset cellState
         _cellState.reset();
-        _cell = null;
       }
     });
     if (!ble.ble.isConnected) return;
@@ -266,7 +262,7 @@ class _BatteryPageState extends State<BatteryPage> {
       _Tile('剩余里程', ov.rangeKm),
       _Tile('DCDC输出电压', dv(d?.outputV, 1, 'V')),
       _Tile('DCDC输出电流', dv(d?.outputA, 1, 'A')),
-      _Tile('DCDC输出功率', dv(d?.outputW?.roundToDouble(), 0, 'W')),
+      _Tile('DCDC输出功率', dv(d?.outputW.roundToDouble(), 0, 'W')),
     ];
     return GridView.count(
       crossAxisCount: 2,
@@ -656,10 +652,10 @@ class _BatteryPageState extends State<BatteryPage> {
 }
 
 class _Tile {
-  const _Tile(this.label, this.value, {this.tint, this.dense = false});
+  const _Tile(this.label, this.value, {this.tint});
 
   final String label;
   final String value;
   final Color? tint;
-  final bool dense;
+  final bool dense = false;
 }

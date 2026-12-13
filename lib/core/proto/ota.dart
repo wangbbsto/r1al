@@ -468,6 +468,11 @@ class OtaController {
             (data.length == 1 && data[0] == 0) ||
             _verifyPage(data);
         if (ok) {
+          // 页级 ACK 日志：实机排障要看清模块到底回没回、回的是什么形态
+          if (_index < 2 || _index % kOtaCheckpointEvery == 0) {
+            onLog('0x57 第 $_index 页 ACK（${data.length}B'
+                '${data.isEmpty ? '，空帧' : ''}）');
+          }
           _index++;
           _retry = 0;
           if (_index % kOtaCheckpointEvery == 0) _checkpoint(); // 官方每 5 页 z(e)

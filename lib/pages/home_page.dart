@@ -31,7 +31,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with RouteAware {
   StreamSubscription? _rxSub;
 
   /// 本地乐观状态（发指令后立刻翻转；设备帧到了以设备为准）
@@ -61,6 +61,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     ble.ble.connected.addListener(_onConn);
     ble.ble.authenticated.addListener(_onAuthChanged);
+    rootTab.addListener(_onTabChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
 
     // 首页常驻订阅 0xB0：供顶部电量公里数模块实时显示
@@ -73,6 +74,8 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     ble.ble.connected.removeListener(_onConn);
     ble.ble.authenticated.removeListener(_onAuthChanged);
+    rootTab.removeListener(_onTabChanged);
+    routeObserver.unsubscribe(this);
     _rxSub?.cancel();
     _bmsTimer?.cancel();
     if (ble.ble.isConnected) {
@@ -104,10 +107,28 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     if (ble.ble.isConnected && ble.ble.authenticated.value) {
       _startBms();
+      // 认证刚恢复：之前因未认证被 guard 挡掉的刷新在这里补一次
+      unawaited(_silentRefresh());
     } else {
       _bmsTimer?.cancel();
     }
     setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null) routeObserver.subscribe(this, route);
+  }
+
+  /// 从任何页面返回首页（含系统返回手势）都会触发，不再只依赖首页按钮的 push
+  @override
+  void didPopNext() => unawaited(_silentRefresh());
+
+  /// 底部 tab 切回首页同样补拉一次
+  void _onTabChanged() {
+    if (rootTab.value == 0 && mounted) unawaited(_silentRefresh());
   }
 
   void _startBms() {
@@ -848,17 +869,34 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// 从功能页返回时的后台刷新：重拉设备状态 + 电量续航 + BMS，
+  /// 首页重新可见时的后台补拉：设备状态 + 电量续航快照 + 一帧 BMS。
   /// 完全静默（不像下拉刷新那样弹「状态已刷新」）。
+  /// 常驻订阅（0xB0 / 0xD0 轮询）不在这里停订重订——重订的空窗就是
+  /// 「从音量开关回首页电池信息中断」的根因；这里只补拉快照。
+  DateTime? _lastSilentRefresh;
+
   Future<void> _silentRefresh() async {
     if (!mounted) return;
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    // 1.5s 节流：路由返回 + tab 切换 + 认证恢复可能同时触发
+    final now = DateTime.now();
+    if (_lastSilentRefresh != null &&
+        now.difference(_lastSilentRefresh!) <
+            const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _lastSilentRefresh = now;
     try {
       await ble.ble.refreshGauge();
       await ble.ble.queryInfo();
     } catch (_) {}
     if (!mounted) return;
-    _startBms();
+    // 常驻轮询若还没起来（刚认证）才启动，否则只补一帧，不重启定时器
+    if (_bmsTimer == null || !_bmsTimer!.isActive) {
+      _startBms();
+    } else {
+      _pollBms();
+    }
     if (mounted) setState(() {});
   }
 

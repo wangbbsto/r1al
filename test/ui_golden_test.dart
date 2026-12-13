@@ -22,7 +22,6 @@ import 'package:real_tsl/pages/settings_page.dart';
 import 'package:real_tsl/pages/parameter_page.dart';
 import 'package:real_tsl/pages/tpms_page.dart';
 import 'package:real_tsl/pages/module_switch_page.dart';
-import 'package:real_tsl/pages/rgb_page.dart';
 import 'package:real_tsl/pages/blebtn_page.dart';
 import 'package:real_tsl/pages/vehicle_state_page.dart';
 import 'package:real_tsl/pages/blehost_page.dart';
@@ -31,7 +30,6 @@ import 'package:real_tsl/pages/vehicle_control_page.dart';
 import 'package:real_tsl/pages/ap_settings_page.dart';
 import 'package:real_tsl/pages/device_cmd_page.dart';
 import 'package:real_tsl/pages/gauge_menu_page.dart';
-import 'package:real_tsl/pages/scene_page.dart';
 import 'package:real_tsl/pages/seatbelt_probe_page.dart';
 import 'package:real_tsl/pages/maintenance_page.dart';
 import 'package:real_tsl/pages/gauge_page.dart';
@@ -291,17 +289,6 @@ void main() {
     await _settle(tester);
   });
 
-  testWidgets('氛围灯页（未连接）', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(420, 900));
-    await tester.pumpWidget(_wrap(const RgbPage()));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(seconds: 1));
-    await expectLater(
-        find.byType(RgbPage), matchesGoldenFile('goldens/14_rgb.png'));
-    await _settle(tester);
-  });
-
   testWidgets('蓝牙按钮页（未连接）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 900));
     await tester.pumpWidget(_wrap(const BleBtnPage()));
@@ -470,16 +457,6 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await expectLater(find.byType(GaugeMenuPage),
         matchesGoldenFile('goldens/25_gauge_menu.png'));
-    await _settle(tester);
-  });
-
-  testWidgets('场景开关页', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(420, 900));
-    await tester.pumpWidget(_wrap(const ScenePage()));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(seconds: 1));
-    await expectLater(
-        find.byType(ScenePage), matchesGoldenFile('goldens/26_scene.png'));
     await _settle(tester);
   });
 

@@ -76,12 +76,6 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     if (mounted) setState(() => _connected = ble.ble.isConnected);
   }
 
-  static String _actMsg(int code) => switch (code) {
-        1 => '激活成功',
-        2 => '设备未激活，请重试',
-        _ => '激活失败：授权码错误',
-      };
-
   bool _requireBle() {
     if (ble.ble.isConnected) return true;
     _toast('请先连接蓝牙');
@@ -143,14 +137,12 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     _showActResult(r);
   }
 
-  static String _hexOf(List<int> b) =>
-      b.map((x) => x.toRadixString(16).padLeft(2, '0').toUpperCase()).join(' ');
 
   Future<void> _afterActivation() async {
     try {
       await ble.ble.bleKey('1234');
     } catch (_) {}
-    await BleService.savePassword('1234');
+    await BleService.savePasswordFor(ble.ble.deviceAddress.value, '1234');
     unawaited(ble.ble.rememberCurrentDevice());
     unawaited(ble.ble.queryInfo());
   }
@@ -199,78 +191,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
     );
   }
 
-  // ---- E4：读真实 UID（0x53 开通道 + 0x52 读四页）----
-  Future<void> _readRealUid() async {
-    if (!_requireBle()) return;
-    final uid0 = ble.uid;
-    if (uid0 == null || uid0.length < 14) {
-      _toast('未取得 14B UID，先连接查询');
-      return;
-    }
-    _toast('正在读取，约 3 秒…');
-    final ch = await _txRx(
-        Op.uidChannel, const [0x00], Op.uidChannel, const Duration(seconds: 3));
-    final chUid = (ch != null && ch.length >= 15) ? ch.sublist(1, 15) : null;
-    final useUid = chUid ?? uid0;
 
-    final pages = <String>[];
-    Uint8List? p474;
-    for (var seq = 472; seq <= 475; seq++) {
-      final d = await _txRx(Op.uidPage, [seq >> 8, seq & 0xFF, ...useUid],
-          Op.uidPage, const Duration(seconds: 2));
-      if (d == null) {
-        pages.add('页 $seq：无返回');
-        continue;
-      }
-      pages.add('页 $seq：${d.length} B');
-      if (seq == 474) p474 = d;
-    }
-    // 落点 0x77AA8 → 页 474 偏移 0x2A8（0x77AA8 - 0x77000 = 0xAA8 = 0x800 + 0x2A8）
-    String realUid = '未定位';
-    if (p474 != null && p474.length > 0x2A8 + 14) {
-      realUid = _hexOf(p474.sublist(0x2A8, 0x2A8 + 14));
-    }
-    if (!mounted) return;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('读取真实 UID'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('0x53 通道 UID：\n${chUid == null ? '无返回' : _hexOf(chUid)}'),
-            const SizedBox(height: 8),
-            Text('0x77AA8 落点 UID：\n$realUid'),
-            const SizedBox(height: 8),
-            Text(pages.join('\n'),
-                style: TextStyle(fontSize: 12, color: R1Theme.sub)),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
-        ],
-      ),
-    );
-  }
-
-  /// 发一帧并等待指定 opcode 回包
-  Future<Uint8List?> _txRx(
-      int type, List<int> payload, int expectType, Duration wait) async {
-    final c = Completer<Uint8List>();
-    final sub = ble.ble.rxFrames.listen((f) {
-      if (f.type == expectType && !c.isCompleted) c.complete(f.data);
-    });
-    try {
-      await ble.ble.send(type, payload);
-      return await c.future.timeout(wait);
-    } catch (_) {
-      return null;
-    } finally {
-      await sub.cancel();
-    }
-  }
 
   /// 二次确认弹窗
   Future<bool> _confirm(
@@ -315,7 +236,7 @@ class _DeviceCmdPageState extends State<DeviceCmdPage> {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await ble.ble.disconnect();
       if (forgetPassword) {
-        await BleService.clearPassword();
+        await BleService.clearPasswordFor(ble.ble.deviceAddress.value);
         await BleService.removeCachedDevice(ble.ble.deviceAddress.value);
       }
     } catch (_) {}

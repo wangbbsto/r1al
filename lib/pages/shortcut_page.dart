@@ -13,7 +13,6 @@ import '../core/proto/opcodes.dart';
 import '../core/proto/shortcut.dart';
 import '../core/theme.dart';
 import 'replica_kit.dart';
-import 'scene_page.dart';
 
 /// 快捷指令（0xAB 读取/写入 256B，0xBB 执行 fun 动作码）
 /// 对齐官方：进页同步模块 256B → 列表增删改 → 显式保存回写 → 执行测试
@@ -32,10 +31,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
   List<ShortcutEntry>? _verifyExpect;
   Completer<bool>? _verifyDone;
   bool _applying = false;
-  String _activePart = '';
-  bool _wheelRight = false;
   Uint8List _base = Uint8List(ShortcutCodec.configLen);
-  bool _loading = false;
   String _msg = '尚未同步模块快捷指令';
   StreamSubscription? _rxSub;
   Timer? _loadTimer;
@@ -85,7 +81,6 @@ class _ShortcutPageState extends State<ShortcutPage> {
           _msg = got.isEmpty ? '模块未配置快捷指令' : '已加载 ${got.length} 条快捷指令';
         }
         _entries = got;
-        _loading = false;
       });
     }
   }
@@ -94,19 +89,16 @@ class _ShortcutPageState extends State<ShortcutPage> {
     if (!ble.ble.isConnected) {
       setState(() {
         _msg = '未连接蓝牙';
-        _loading = false;
       });
       return;
     }
     setState(() {
-      _loading = true;
       _msg = '正在同步模块中的快捷指令配置…';
     });
     _loadTimer?.cancel();
     _loadTimer = Timer(const Duration(seconds: 6), () {
       if (mounted) {
         setState(() {
-          _loading = false;
           _msg = '未收到 256 字节配置回包，请确认蓝牙密码已通过且模块在线';
         });
       }
@@ -117,7 +109,6 @@ class _ShortcutPageState extends State<ShortcutPage> {
       _loadTimer?.cancel();
       if (mounted) {
         setState(() {
-          _loading = false;
           _msg = '同步快捷指令失败：$e';
         });
       }
@@ -344,598 +335,35 @@ class _ShortcutPageState extends State<ShortcutPage> {
       ModuleCatalog.actionName(code) ??
       '模块动作 0x${code.toRadixString(16).toUpperCase().padLeft(2, '0')}';
 
-  static const _wxShortcutInk = Color(0xFFF8FAFC);
-  static const _wxShortcutMuted = Color(0xFF8FA0B4);
-  static const _wxShortcutCyan = Color(0xFF00D2FF);
 
-  /// 已被否决的车控台版本，仅留作对照，不再入口。
-  Widget _buildRejectedCar(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF030408),
-      body: SafeArea(
-          child: ListView(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
-              children: [
-            _wxShortcutTitle(context),
-            const SizedBox(height: 10),
-            _wxBodyConsole(),
-            if (_msg.isNotEmpty)
-              Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(_msg,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: _wxShortcutMuted, fontSize: 10))),
-            const SizedBox(height: 14),
-            const Text('座椅与记忆',
-                style: TextStyle(
-                    color: _wxShortcutInk,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900)),
-            const SizedBox(height: 8),
-            _wxSeatCard('主驾座椅', '点按记忆恢复，长按保存', '主驾按摩', 0),
-            const SizedBox(height: 8),
-            _wxSeatCard('副驾座椅', '含副驾按摩与记忆控制', '副驾按摩', 8),
-            const SizedBox(height: 14),
-            const Text('车辆功能',
-                style: TextStyle(
-                    color: _wxShortcutInk,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900)),
-            const SizedBox(height: 8),
-            GridView.count(
-                crossAxisCount: 3,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 7,
-                crossAxisSpacing: 7,
-                childAspectRatio: 1.75,
-                children: [
-                  _wxControlCard('新增指令', '编辑按钮与动作', Icons.add, _add),
-                  _wxControlCard('保存配置', '写入 0xAB', Icons.save_outlined, _save),
-                  _wxControlCard(
-                      '重新同步', '读取模块配置', Icons.refresh, _loading ? null : _load),
-                  _wxControlCard('清空', '清空当前列表', Icons.delete_outline,
-                      _entries.isEmpty ? null : _removeAll,
-                      danger: true),
-                ]),
-            const SizedBox(height: 12),
-            _wxWheelPanel(),
-          ])),
-    );
-  }
 
-  BoxDecoration _wxShortcutPanel({Color border = const Color(0x294A6A7D)}) =>
-      BoxDecoration(
-          color: const Color(0xF5141C2C),
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: border));
 
-  Widget _wxShortcutTitle(BuildContext context) {
-    return Container(
-        padding: const EdgeInsets.all(12),
-        decoration: _wxShortcutPanel(),
-        child: SizedBox(
-            height: 48,
-            child: Row(children: [
-              InkWell(
-                  onTap: () {
-                    if (Navigator.of(context).canPop())
-                      Navigator.of(context).pop();
-                  },
-                  borderRadius: BorderRadius.circular(8),
-                  child: const SizedBox(
-                      width: 32,
-                      height: 44,
-                      child: Icon(Icons.arrow_back_ios_new,
-                          color: _wxShortcutInk, size: 20))),
-              const SizedBox(width: 4),
-              const Expanded(
-                  child: Text('车辆控制',
-                      style: TextStyle(
-                          color: _wxShortcutInk,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900))),
-              Text('${_entries.length} 条',
-                  style: const TextStyle(
-                      color: _wxShortcutMuted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800)),
-            ])));
-  }
 
-  Widget _wxBodyConsole() {
-    return Container(
-        padding: const EdgeInsets.all(11),
-        decoration: _wxShortcutPanel().copyWith(
-            gradient: const LinearGradient(
-                colors: [Color(0xEB121826), Color(0xFA0A0E16)])),
-        child: Column(children: [
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text('车辆控制',
-                      style: TextStyle(
-                          color: _wxShortcutInk,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w900,
-                          height: 1.2)),
-                  SizedBox(height: 4),
-                  Text('车身状态实时展示',
-                      style: TextStyle(
-                          color: _wxShortcutMuted, fontSize: 11, height: 1.35)),
-                ])),
-            Container(
-                height: 22,
-                constraints: const BoxConstraints(minWidth: 47),
-                padding: const EdgeInsets.symmetric(horizontal: 7),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                    color: const Color(0x170DF2A3),
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: const Color(0x2E0DF2A3))),
-                child: Text(ble.ble.isConnected ? '已连接' : '未连接',
-                    style: TextStyle(
-                        color: ble.ble.isConnected
-                            ? const Color(0xFF0DF2A3)
-                            : _wxShortcutMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800))),
-          ]),
-          const SizedBox(height: 9),
-          Container(
-              constraints: const BoxConstraints(minHeight: 340),
-              decoration: BoxDecoration(
-                  gradient: const RadialGradient(
-                      center: Alignment(0, -.5),
-                      radius: .9,
-                      colors: [Color(0x102AD4FF), Color(0x00000000)]),
-                  color: const Color(0xFA080C16),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0x244A6A7D)),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Color(0x57000000),
-                        blurRadius: 35,
-                        offset: Offset(0, 13))
-                  ]),
-              child: Stack(children: [
-                Center(
-                    child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapUp: (d) => _onVehicleTap(d.localPosition),
-                        child: SizedBox(
-                            width: 220,
-                            height: 319,
-                            child: CustomPaint(
-                                painter: _WxVehiclePainter(_activePart))))),
-                const Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 8,
-                    child: Text('点击车辆部位直接发送控制指令',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            color: _wxShortcutCyan,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800))),
-              ])),
-        ]));
-  }
 
-  void _onVehicleTap(Offset p) {
-    String part;
-    int index;
-    if (p.dy < 91 && p.dx > 55 && p.dx < 165) {
-      part = 'frunk';
-      index = 0;
-    } else if (p.dy > 245 && p.dx > 55 && p.dx < 165) {
-      part = 'trunk';
-      index = 5;
-    } else if (p.dy > 85 && p.dy < 112 && (p.dx < 55 || p.dx > 165)) {
-      part = 'mirror';
-      index = 6;
-    } else if (p.dy >= 120 && p.dy < 184 && p.dx < 75) {
-      part = 'leftFront';
-      index = 1;
-    } else if (p.dy >= 120 && p.dy < 184 && p.dx > 145) {
-      part = 'rightFront';
-      index = 2;
-    } else if (p.dy >= 184 && p.dy < 240 && p.dx < 75) {
-      part = 'leftRear';
-      index = 3;
-    } else if (p.dy >= 184 && p.dy < 240 && p.dx > 145) {
-      part = 'rightRear';
-      index = 4;
-    } else {
-      return;
-    }
-    setState(() => _activePart = part);
-    Future<void>.delayed(const Duration(milliseconds: 260), () {
-      if (mounted) setState(() => _activePart = '');
-    });
-    if (index < _entries.length)
-      _exec(_entries[index].slot);
-    else
-      _add();
-  }
 
-  Widget _wxSeatCard(String title, String desc, String massage, int offset) {
-    return Container(
-        padding: const EdgeInsets.all(12),
-        decoration: _wxShortcutPanel().copyWith(
-            gradient: const LinearGradient(
-                colors: [Color(0xEB141C2C), Color(0xF5070A12)])),
-        child: Column(children: [
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Row(children: [
-                    Text(title,
-                        style: const TextStyle(
-                            color: _wxShortcutInk,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800)),
-                    const SizedBox(width: 5),
-                    InkWell(
-                        onTap: () => setState(() {
-                              _editingSeat = _editingSeat == offset ? -1 : offset;
-                              _msg = _editingSeat == offset
-                                  ? '点按钮上的文字即可改名（本机保存）'
-                                  : '已退出改名';
-                            }),
-                        child: Container(
-                            width: 23,
-                            height: 23,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                                color: const Color(0x1F00F0FF),
-                                borderRadius: BorderRadius.circular(7),
-                                border:
-                                    Border.all(color: const Color(0x5767E8F9))),
-                            child: const Icon(Icons.edit_outlined,
-                                size: 14, color: _wxShortcutCyan)))
-                  ]),
-                  const SizedBox(height: 4),
-                  Text(desc,
-                      style: const TextStyle(
-                          color: _wxShortcutMuted, fontSize: 11, height: 1.35)),
-                ])),
-            Column(children: [
-              Text(massage,
-                  style:
-                      const TextStyle(color: _wxShortcutMuted, fontSize: 10)),
-              const SizedBox(height: 4),
-              _wxMiniSwitch(offset + 7 < _entries.length, offset + 7)
-            ]),
-          ]),
-          const SizedBox(height: 11),
-          Container(
-              padding: const EdgeInsets.all(5),
-              decoration: BoxDecoration(
-                  color: const Color(0x61000000),
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: const Color(0x244A6A7D))),
-              child: Row(
-                  children: List.generate(
-                      4,
-                      (i) => Expanded(
-                          child: Padding(
-                              padding:
-                                  EdgeInsets.only(right: i < 3 ? 4 : 0),
-                              child: _wxControlChip(offset + i)))))),
-          const SizedBox(height: 4),
-          Row(
-              children: List.generate(
-                  4,
-                  (i) => Expanded(
-                      child: Padding(
-                          padding: EdgeInsets.only(right: i < 3 ? 4 : 0),
-                          child: i < 3
-                              ? _wxControlChip(offset + 4 + i, memory: true)
-                              : const SizedBox(height: _chipH))))),
-        ]));
-  }
 
-  Widget _wxMiniSwitch(bool enabled, int index) {
-    final active = enabled && _activePart == 'massage-$index';
-    return GestureDetector(
-        onTap: () {
-          if (!enabled) {
-            _add();
-            return;
-          }
-          setState(() => _activePart = active ? '' : 'massage-$index');
-          _exec(_entries[index].slot);
-        },
-        child: Container(
-            width: 31,
-            height: 18,
-            padding: const EdgeInsets.all(2),
-            alignment: active ? Alignment.centerRight : Alignment.centerLeft,
-            decoration: BoxDecoration(
-                color:
-                    active ? const Color(0xFF0F766E) : const Color(0xFF526678),
-                borderRadius: BorderRadius.circular(20)),
-            child: Container(
-                width: 14,
-                height: 14,
-                decoration: const BoxDecoration(
-                    color: Colors.white, shape: BoxShape.circle))));
-  }
 
-  static const _chipH = 32.0;
 
-  Widget _wxControlChip(int index, {bool memory = false}) {
-    if (index >= _entries.length) {
-      return InkWell(
-          onTap: _add,
-          child: Container(
-              height: _chipH,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                  color: const Color(0xEB141C2C),
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: const Color(0x244A6A7D))),
-              child: const Icon(Icons.add, size: 14, color: _wxShortcutMuted)));
-    }
-    final e = _entries[index];
-    final editing = _editingSeat >= 0 &&
-        e.slot >= _editingSeat &&
-        e.slot <= _editingSeat + 6;
-    final deco = BoxDecoration(
-        gradient: memory
-            ? null
-            : const LinearGradient(
-                colors: [Color(0x1100F0FF), Color(0xEB141C2C)]),
-        color: memory ? const Color(0xEB141C2C) : null,
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(
-            color: editing ? _wxShortcutCyan : const Color(0x2100F0FF)));
-    final style = TextStyle(
-        color: memory ? const Color(0xFFE2E8F0) : const Color(0xFFA7F3FF),
-        fontSize: 10,
-        fontWeight: FontWeight.w800);
 
-    // 改名编辑态：按钮本身变成输入框，点一下就能改，尺寸不变
-    if (editing) {
-      return Container(
-          height: _chipH,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: deco,
-          child: TextField(
-              controller: _ctrlOf(e.slot),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              cursorColor: _wxShortcutCyan,
-              style: style,
-              decoration: const InputDecoration(
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                  border: InputBorder.none,
-                  hintText: '改名'),
-              onSubmitted: (v) => _applyChipName(e.slot, v),
-              onChanged: (v) => _applyChipName(e.slot, v)));
-    }
-
-    return Tooltip(
-        message: '${_btnName(e.btn)} → ${_funName(e.fun)}\n点按执行',
-        child: InkWell(
-            onTap: () => _exec(e.slot),
-            child: Container(
-                height: _chipH,
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                decoration: deco,
-                child: Text(_chipLabel(index),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: style))));
-  }
-
-  void _applyChipName(int slot, String v) {
-    final name = v.trim();
-    setState(() {
-      if (name.isEmpty) {
-        _chipNames.remove(slot);
-      } else {
-        _chipNames[slot] = name;
-      }
-    });
-    unawaited(_persistChipNames());
-  }
-
-  Widget _wxControlCard(
-      String name, String desc, IconData icon, VoidCallback? onTap,
-      {bool danger = false}) {
-    final color = danger ? const Color(0xFFFB7185) : _wxShortcutCyan;
-    return Material(
-        color: const Color(0xEB141C2C),
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(11),
-            side: const BorderSide(color: Color(0x294A6A7D))),
-        child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(11),
-            child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 7),
-                child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(icon,
-                          size: 16,
-                          color: onTap == null ? _wxShortcutMuted : color),
-                      const SizedBox(height: 4),
-                      Text(name,
-                          maxLines: 1,
-                          style: TextStyle(
-                              color: onTap == null
-                                  ? _wxShortcutMuted
-                                  : _wxShortcutInk,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800)),
-                      const SizedBox(height: 3),
-                      Text(desc,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: _wxShortcutMuted, fontSize: 8.5)),
-                    ]))));
-  }
-
-  Widget _wxWheelPanel() {
-    final labels =
-        _wheelRight ? ['上', '左', '确认', '右', '下'] : ['上', '左', '确认', '右', '下'];
-    final offset = _wheelRight ? 5 : 0;
-    return Container(
-        padding: const EdgeInsets.all(12),
-        decoration: _wxShortcutPanel().copyWith(
-            gradient: const LinearGradient(
-                colors: [Color(0xFA0C1220), Color(0xFC080C16)])),
-        child: Column(children: [
-          Row(children: [
-            const Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text('方向盘滚轮',
-                      style: TextStyle(
-                          color: _wxShortcutInk,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w900)),
-                  SizedBox(height: 4),
-                  Text('五个方向执行已绑定快捷指令',
-                      style: TextStyle(color: _wxShortcutMuted, fontSize: 11)),
-                ])),
-            Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                    color: const Color(0xB8040A14),
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(color: const Color(0x1F4A6A7D))),
-                child: Row(children: [
-                  _wxWheelSide('左滚轮', false),
-                  _wxWheelSide('右滚轮', true)
-                ])),
-          ]),
-          const SizedBox(height: 11),
-          Container(
-              width: 167,
-              height: 167,
-              decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: const RadialGradient(
-                      colors: [Color(0xFF111827), Color(0xFF05070C)]),
-                  border: Border.all(color: const Color(0x1F4A6A7D)),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Color(0x85000000),
-                        blurRadius: 38,
-                        offset: Offset(0, 13))
-                  ]),
-              child: Stack(children: [
-                _wxWheelKey(
-                    'up', Icons.keyboard_arrow_up, labels[0], 58, 9, offset),
-                _wxWheelKey('left', Icons.keyboard_arrow_left, labels[1], 9, 58,
-                    offset + 1),
-                _wxWheelKey('center', null, labels[2], 58, 58, offset + 2),
-                _wxWheelKey('right', Icons.keyboard_arrow_right, labels[3], 108,
-                    58, offset + 3),
-                _wxWheelKey('down', Icons.keyboard_arrow_down, labels[4], 58,
-                    108, offset + 4),
-              ])),
-        ]));
-  }
-
-  Widget _wxWheelSide(String text, bool right) {
-    final selected = _wheelRight == right;
-    return GestureDetector(
-        onTap: () => setState(() => _wheelRight = right),
-        child: Container(
-            constraints: const BoxConstraints(minWidth: 56, minHeight: 30),
-            padding: const EdgeInsets.symmetric(horizontal: 9),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-                gradient: selected
-                    ? const LinearGradient(
-                        colors: [Color(0xFF22D3EE), Color(0xFF5EEAD4)])
-                    : null,
-                borderRadius: BorderRadius.circular(7)),
-            child: Text(text,
-                style: TextStyle(
-                    color: selected
-                        ? const Color(0xFF041014)
-                        : const Color(0xFF91A4B7),
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800))));
-  }
-
-  Widget _wxWheelKey(String dir, IconData? icon, String label, double left,
-      double top, int entryIndex) {
-    return Positioned(
-        left: left,
-        top: top,
-        child: SizedBox(
-            width: 50,
-            height: 50,
-            child: Material(
-                color: dir == 'center'
-                    ? const Color(0x140DF2A3)
-                    : const Color(0xEB141C2C),
-                shape: RoundedRectangleBorder(
-                    borderRadius:
-                        BorderRadius.circular(dir == 'center' ? 25 : 11),
-                    side: BorderSide(
-                        color: dir == 'center'
-                            ? const Color(0x380DF2A3)
-                            : const Color(0x1F4A6A7D))),
-                child: InkWell(
-                    borderRadius:
-                        BorderRadius.circular(dir == 'center' ? 25 : 11),
-                    onTap: () {
-                      if (entryIndex < _entries.length)
-                        _exec(_entries[entryIndex].slot);
-                      else
-                        _add();
-                    },
-                    child: Center(
-                        child: icon == null
-                            ? Text(label,
-                                style: const TextStyle(
-                                    color: Color(0xFFD8FFEE),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w900))
-                            : Icon(icon,
-                                color: const Color(0xFFDCE9F4), size: 24))))));
-  }
-
-  @override
 
   // ==== 快捷指令设置（按官方 btn 页复刻）====
-  static const _scInk = Color(0xFF16283C);
-  static const _scMuted = Color(0xFF8598AA);
-  static const _scTeal = Color(0xFF0FB7BB);
-  static const _scGreen = Color(0xFF0FB87F);
-  static const _scLine = Color(0xFFE7EEF5);
 
   /// 启停先落本地：关闭的条目保存时从模块移除，不再写 0xC4 规则块。
   final Set<int> _offSlots = {};
   static const _inactiveKey = 'sc_inactive_entries_v1';
   static const _offKey = 'shortcut_off_slots';
 
-  /// 座椅卡按钮的本地显示名（模块协议里没有名称字段，只存本机）
-  final Map<int, String> _chipNames = {};
+  /// 座椅卡按钮的本地显示名（模块协议里没有名称字段，只存本机）。
+  /// 键是 btn_fun 而不是槽号：指令重排/停用启用后槽号会变，
+  /// 按槽号存会把名字贴到别的指令上。
+  final Map<String, String> _chipNames = {};
   final Map<int, TextEditingController> _chipCtrls = {};
-  static const _chipNameKey = 'seat_chip_names';
+  static const _chipNameKey = 'seat_chip_names_v2';
+  static const _chipNameLegacyKey = 'seat_chip_names';
+
+  String _chipKeyOf(ShortcutEntry e) => '${e.btn}_${e.fun}';
 
   /// 当前处于「改名编辑态」的座椅卡起始槽号，-1 表示都不在编辑态
-  int _editingSeat = -1;
 
   /// 场景 = 一组快捷指令的批量开关（原「场景开关」页，已并入本页）
   List<_ShortcutScene> _scenes = [];
@@ -972,76 +400,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
     setState(() => _scenes = list);
   }
 
-  /// 场景总开关：一次切换组内所有条目
-  /// 官方 setSceneEnabled：开关立刻写模块并回读，启用时把占用条目从表里移除。
-  Future<void> _toggleScene(int index, bool on) async {
-    final scene = _scenes[index];
-    if (on) {
-      for (final e in scene.shortcuts) {
-        final owner = _ownerOf(e.btn, e.fun, exceptSlot: _matchSlot(e));
-        if (owner != null && owner != scene.name) {
-          _toast('已被「$owner」使用，请先禁用当前指令，再调整绑定指令');
-          return;
-        }
-      }
-    }
-    final touched = <int>[];
-    setState(() {
-      for (final e in scene.shortcuts) {
-        final slot = _matchSlot(e) ?? e.slot;
-        touched.add(slot);
-        if (on) {
-          _offSlots.remove(slot);
-        } else {
-          _offSlots.add(slot);
-          final cur = _entries.firstWhere((x) => x.slot == slot,
-              orElse: () => e);
-          if (!_inactive.any((x) => x.btn == cur.btn && x.fun == cur.fun)) {
-            _inactive.add(cur);
-          }
-        }
-      }
-      scene.enabled = on;
-      _msg = '正在同步模块…';
-    });
-    final active = <ShortcutEntry>[
-      ..._entries.where((x) => _slotEnabled(x.slot)),
-      ..._inactive.where((x) => !_offSlots.contains(x.slot)),
-    ];
-    final ok = await _commit(active,
-        okMsg: on ? '「${scene.name}」已启用（已回读校验）' : '「${scene.name}」已关闭，模块已移除（已回读校验）');
-    if (!ok && mounted) {
-      setState(() {
-        for (final slot in touched) {
-          if (on) {
-            _offSlots.add(slot);
-          } else {
-            _offSlots.remove(slot);
-          }
-        }
-        scene.enabled = !on;
-        _msg = '模块未能保存，请重试';
-      });
-    }
-    await _persistOffSlots();
-    await _persistScenes();
-  }
 
-  Future<void> _persistScenes() async {
-    final data = _scenes
-        .map((s) => {
-              'id': s.id,
-              'name': s.name,
-              'enabled': s.enabled,
-              'shortcuts': s.shortcuts
-                  .map((e) => {'slot': e.slot, 'btn': e.btn, 'fun': e.fun})
-                  .toList(),
-              'cachedShortcuts': <dynamic>[],
-            })
-        .toList();
-    await (await SharedPreferences.getInstance())
-        .setString('scene_rules', jsonEncode(data));
-  }
 
   /// 官方 buildSelectorEntries：一条指令只能被一个地方占用。
   /// 返回占用者（场景名或「快捷指令」），null 表示可绑定。
@@ -1071,14 +430,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
     return null;
   }
 
-  bool _sceneAllOn(_ShortcutScene s) {
-    final slots = s.shortcuts.map(_matchSlot).whereType<int>().toList();
-    if (slots.isEmpty) return false;
-    return slots.every(_slotEnabled);
-  }
 
-  int _sceneOnCount(_ShortcutScene s) =>
-      s.shortcuts.map(_matchSlot).whereType<int>().where(_slotEnabled).length;
 
   Future<void> _loadOffSlots() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1120,37 +472,34 @@ class _ShortcutPageState extends State<ShortcutPage> {
   }
 
   Future<void> _loadChipNames() async {
-    final raw = (await SharedPreferences.getInstance()).getString(_chipNameKey);
-    if (raw == null || raw.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_chipNameKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        if (!mounted) return;
+        setState(() => m.forEach((k, v) => _chipNames[k] = '$v'));
+      } catch (_) {}
+      return;
+    }
+    // 旧版按槽号存的名称：能对应到当前指令就迁到 btn_fun 键，随后删除旧键
+    final legacy = prefs.getString(_chipNameLegacyKey);
+    if (legacy == null || legacy.isEmpty) return;
     try {
-      final m = jsonDecode(raw) as Map<String, dynamic>;
-      if (!mounted) return;
-      setState(() {
-        m.forEach((k, v) => _chipNames[int.parse(k)] = '$v');
+      final m = jsonDecode(legacy) as Map<String, dynamic>;
+      m.forEach((k, v) {
+        final slot = int.tryParse(k);
+        if (slot == null) return;
+        final entry = _entries.where((e) => e.slot == slot).firstOrNull;
+        if (entry != null) _chipNames[_chipKeyOf(entry)] = '$v';
       });
+      await prefs.setString(_chipNameKey, jsonEncode(_chipNames));
+      await prefs.remove(_chipNameLegacyKey);
     } catch (_) {}
   }
 
-  Future<void> _persistChipNames() async {
-    final data = _chipNames.map((k, v) => MapEntry('$k', v));
-    await (await SharedPreferences.getInstance())
-        .setString(_chipNameKey, jsonEncode(data));
-  }
 
-  /// 按钮显示名：本地改过就用本地名，否则用模块动作名
-  String _chipLabel(int index) =>
-      _chipNames[_entries[index].slot] ?? _funName(_entries[index].fun);
 
-  TextEditingController _ctrlOf(int slot) {
-    final cur = _chipNames[slot];
-    final c = _chipCtrls.putIfAbsent(
-        slot,
-        () => TextEditingController(
-            text: cur ??
-                _funName(_entries.firstWhere((e) => e.slot == slot).fun)));
-    if (cur != null && c.text != cur) c.text = cur;
-    return c;
-  }
 
   /// 官方 shortcutRules 的启停语义：停用就从模块配置体里移除，启用再写回。
   /// 本地用 _offSlots + _inactive 记住顺序，关掉也能原样恢复。
@@ -1312,151 +661,10 @@ class _ShortcutPageState extends State<ShortcutPage> {
     );
   }
 
-  List<Widget> _rvSceneGroups() {
-    if (_scenes.isEmpty) {
-      return [
-        RvEmpty(icon: Icons.dashboard_customize_outlined, text: '还没有场景'),
-        const SizedBox(height: 8),
-        RvSoftBtn('去创建场景', icon: Icons.add, onTap: _openScenes),
-      ];
-    }
-    final grouped = <int>{};
-    for (final s in _scenes) {
-      for (final e in s.shortcuts) {
-        final slot = _matchSlot(e);
-        if (slot != null) grouped.add(slot);
-      }
-    }
-    final loose = _entries.where((e) => !grouped.contains(e.slot)).toList();
-    return [
-      ...List.generate(_scenes.length, _rvSceneCard),
-      if (loose.isNotEmpty) ...[
-        const SizedBox(height: 4),
-        RvSection('未归入场景（${loose.length}）'),
-        ...loose.map((e) => _rvSceneRow(e, sceneIndex: null)),
-      ],
-      const SizedBox(height: 10),
-      RvSoftBtn('管理场景', icon: Icons.tune, onTap: _openScenes),
-    ];
-  }
 
-  void _openScenes() {
-    Navigator.push(
-            context, MaterialPageRoute(builder: (_) => const ScenePage()))
-        .then((_) => _loadScenes());
-  }
 
-  Widget _rvSceneCard(int index) {
-    final s = _scenes[index];
-    final allOn = _sceneAllOn(s);
-    final onCount = _sceneOnCount(s);
-    return RvCard(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      child: Column(children: [
-        Row(children: [
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(s.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: Rv.main)),
-              const SizedBox(height: 3),
-              Text('$onCount/${s.shortcuts.length} 条启用',
-                  style: TextStyle(fontSize: 11.5, color: Rv.sub)),
-            ]),
-          ),
-          RvSwitch(
-            switchKey: ValueKey('scene-switch-${s.id}'),
-            value: allOn,
-            onChanged: (v) => _toggleScene(index, v),
-          ),
-        ]),
-        const SizedBox(height: 6),
-        if (s.shortcuts.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text('这个场景还没有绑定快捷指令',
-                  style: TextStyle(fontSize: 12, color: Rv.sub)),
-            ),
-          )
-        else
-          ...s.shortcuts.map((e) => _rvSceneRow(e, sceneIndex: index)),
-      ]),
-    );
-  }
 
-  Widget _rvSceneRow(ShortcutEntry e, {required int? sceneIndex}) {
-    final slot = _matchSlot(e) ?? e.slot;
-    final on = _slotEnabled(slot);
-    return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
-        decoration: BoxDecoration(
-            color: Rv.soft,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Rv.line2)),
-        child: Row(children: [
-          Container(
-              width: 20,
-              height: 20,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                  color: Rv.priSoft, borderRadius: BorderRadius.circular(6)),
-              child: Text('$slot',
-                  style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: Rv.pri))),
-          const SizedBox(width: 8),
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(_funName(e.fun),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Rv.main)),
-              const SizedBox(height: 2),
-              Text(_btnName(e.btn),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: Rv.sub)),
-            ]),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-            icon: Icon(Icons.play_arrow_rounded,
-                size: 20, color: on ? Rv.pri : Rv.line),
-            onPressed: on ? () => _exec(slot) : null,
-          ),
-          RvSwitch(
-            switchKey: ValueKey('row-switch-$slot'),
-            value: on,
-            width: 40,
-            height: 24,
-            onChanged: (_) => _toggleBySlot(slot),
-          ),
-        ]),
-      ),
-    );
-  }
 
-  Future<void> _toggleBySlot(int slot) async {
-    final idx = _entries.indexWhere((e) => e.slot == slot);
-    if (idx >= 0) await _toggleEnabled(idx);
-  }
 
   Widget _rvRuleCard(int i) {
     final e = _entries[i];
@@ -1588,560 +796,12 @@ class _ShortcutPageState extends State<ShortcutPage> {
 
   Widget build(BuildContext context) => _buildReplica(context);
 
-  Widget _buildRejectedV2(BuildContext context) {
-    const bg = Color(0xFF05070B);
-    return Scaffold(
-      backgroundColor: bg,
-      appBar: AppBar(
-        backgroundColor: bg,
-        foregroundColor: Colors.white,
-        title: const Text('快捷指令',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-        actions: [
-          IconButton(
-            tooltip: '重新同步',
-            onPressed: _loading ? null : _load,
-            icon: const Icon(Icons.refresh, color: Color(0xFF00F0FF)),
-          ),
-          IconButton(
-            tooltip: '保存',
-            onPressed: _save,
-            icon: const Icon(Icons.save_outlined, color: Color(0xFF0DF2A3)),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
-            child: _shortcutHero(),
-          ),
-          if (_msg.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 7),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(_msg,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: _loading
-                            ? const Color(0xFFFBBF24)
-                            : const Color(0xFF8FA0B4),
-                        fontSize: 10)),
-              ),
-            ),
-          Expanded(
-            child: _entries.isEmpty
-                ? Center(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.touch_app_outlined,
-                        size: 46, color: Color(0xFF8FA0B4)),
-                    const SizedBox(height: 10),
-                    Text(_loading ? '正在同步模块…' : '暂无快捷指令',
-                        style: const TextStyle(color: Color(0xFF8FA0B4))),
-                    if (!_loading)
-                      TextButton(onPressed: _load, child: const Text('重新同步模块')),
-                  ]))
-                : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            mainAxisSpacing: 8,
-                            crossAxisSpacing: 8,
-                            childAspectRatio: .88),
-                    itemCount: _entries.length,
-                    itemBuilder: (_, i) => _shortcutCard(i),
-                  ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 5, 14, 12),
-            child: Row(children: [
-              Expanded(
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF0F766E),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(43)),
-                  onPressed: _add,
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新增指令'),
-                ),
-              ),
-              const SizedBox(width: 9),
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFFDA4AF),
-                    side: const BorderSide(color: Color(0xFF55313D)),
-                    minimumSize: const Size(92, 43)),
-                onPressed: _entries.isEmpty ? null : _removeAll,
-                child: const Text('清空',
-                    style: TextStyle(color: Color(0xFFFDA4AF))),
-              ),
-            ]),
-          ),
-        ]),
-      ),
-    );
-  }
 
-  Widget _shortcutHero() {
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-            colors: [Color(0xFF121D2E), Color(0xFF090E18)]),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF294355)),
-      ),
-      child: Row(children: [
-        const Expanded(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('车辆控制',
-                style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900)),
-            SizedBox(height: 5),
-            Text('点击卡片编辑绑定，右侧按钮执行测试',
-                style: TextStyle(color: Color(0xFF8FA0B4), fontSize: 10)),
-          ]),
-        ),
-        Text('${_entries.length}',
-            style: const TextStyle(
-                color: Color(0xFF0DF2A3),
-                fontSize: 26,
-                fontWeight: FontWeight.w900)),
-        const SizedBox(width: 4),
-        const Text('条指令',
-            style: TextStyle(color: Color(0xFF8FA0B4), fontSize: 10)),
-      ]),
-    );
-  }
 
-  IconData _shortcutIcon(int fun) {
-    final name = _funName(fun);
-    if (name.contains('摄像头')) return Icons.photo_camera_outlined;
-    if (name.contains('预热')) return Icons.thermostat;
-    if (name.contains('座椅') || name.contains('便利')) {
-      return Icons.airline_seat_recline_normal;
-    }
-    if (name.contains('爆闪')) return Icons.flash_on_outlined;
-    if (name.contains('车辆')) return Icons.directions_car_outlined;
-    return Icons.touch_app_outlined;
-  }
 
-  Widget _shortcutCard(int i) {
-    final e = _entries[i];
-    return Container(
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-            colors: [Color(0xFF142032), Color(0xFF090E17)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF26394B)),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _edit(i, btn: true),
-        child: Padding(
-          padding: const EdgeInsets.all(9),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(_shortcutIcon(e.fun),
-                  color: const Color(0xFF67E8F9), size: 22),
-              const Spacer(),
-              InkResponse(
-                onTap: () => _exec(e.slot),
-                radius: 17,
-                child: const Padding(
-                  padding: EdgeInsets.all(3),
-                  child: Icon(Icons.play_arrow,
-                      size: 17, color: Color(0xFF0DF2A3)),
-                ),
-              ),
-            ]),
-            const Spacer(),
-            Text(_funName(e.fun),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    height: 1.25,
-                    fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text(_btnName(e.btn),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFF8FA0B4), fontSize: 9)),
-            const SizedBox(height: 3),
-            Text('槽 ${e.slot + 1} · 点击编辑',
-                style: const TextStyle(color: Color(0xFF60758A), fontSize: 8)),
-          ]),
-        ),
-      ),
-    );
-  }
 
-  Widget _buildLegacy(BuildContext context) {
-    return Scaffold(
-      backgroundColor: R1Theme.bg,
-      appBar: AppBar(
-        backgroundColor: R1Theme.bg,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        title: const Text('快捷指令',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-        actions: [
-          IconButton(
-            tooltip: '重新同步',
-            onPressed: _loading ? null : _load,
-            icon: const Icon(Icons.refresh),
-          ),
-          FilledButton.icon(
-            onPressed: _save,
-            icon: const Icon(Icons.save_outlined, size: 16),
-            label: const Text('保存'),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            if (_msg.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(_msg,
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: _loading ? Colors.amber : R1Theme.sub)),
-                    ),
-                  ],
-                ),
-              ),
-            const Divider(height: 12),
-            Expanded(
-              child: _entries.isEmpty
-                  ? Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.touch_app_outlined,
-                              size: 48, color: R1Theme.sub),
-                          const SizedBox(height: 12),
-                          Text(_loading ? '同步中…' : '暂无快捷指令',
-                              style: TextStyle(color: R1Theme.sub)),
-                          const SizedBox(height: 6),
-                          if (!_loading)
-                            TextButton.icon(
-                              onPressed: _load,
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('重新同步模块'),
-                            ),
-                        ],
-                      ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: _entries.length,
-                      itemBuilder: (_, i) {
-                        final e = _entries[i];
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 6),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Text('槽 ${e.slot + 1}',
-                                        style: const TextStyle(
-                                            color: Colors.blueGrey,
-                                            fontSize: 12,
-                                            fontFamily: 'monospace')),
-                                    const Spacer(),
-                                    IconButton(
-                                      tooltip: '删除',
-                                      iconSize: 18,
-                                      onPressed: () => _remove(i),
-                                      icon:
-                                          Icon(Icons.close, color: R1Theme.sub),
-                                    ),
-                                  ],
-                                ),
-                                InkWell(
-                                  onTap: () => _edit(i, btn: true),
-                                  child: Padding(
-                                    padding:
-                                        const EdgeInsets.symmetric(vertical: 4),
-                                    child: Row(
-                                      children: [
-                                        const SizedBox(
-                                            width: 64, child: Text('按钮/事件')),
-                                        Expanded(
-                                            child: Text(_btnName(e.btn),
-                                                style: const TextStyle(
-                                                    fontWeight:
-                                                        FontWeight.w600))),
-                                        Icon(Icons.chevron_right,
-                                            size: 18, color: R1Theme.sub),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                InkWell(
-                                  onTap: () => _edit(i, btn: false),
-                                  child: Padding(
-                                    padding:
-                                        const EdgeInsets.symmetric(vertical: 4),
-                                    child: Row(
-                                      children: [
-                                        const SizedBox(
-                                            width: 64, child: Text('动作')),
-                                        Expanded(
-                                            child: Text(_funName(e.fun),
-                                                style: const TextStyle(
-                                                    fontWeight:
-                                                        FontWeight.w600))),
-                                        IconButton(
-                                          tooltip: '执行测试',
-                                          iconSize: 18,
-                                          onPressed: () => _exec(e.slot),
-                                          icon: const Icon(Icons.play_arrow,
-                                              color: Color(0xFF3CBE7E)),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _add,
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('新增指令'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  OutlinedButton(
-                    onPressed: _entries.isEmpty ? null : _removeAll,
-                    child: const Text('删除全部'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
-class _WxVehiclePainter extends CustomPainter {
-  const _WxVehiclePainter(this.active);
-  final String active;
-
-  Color _color(String part) =>
-      active == part ? const Color(0xFF0DF2A3) : const Color(0xFF00D2FF);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.scale(size.width / 220, size.height / 319);
-
-    // 轮胎先画，让车身压在上层，避免四条灰柱浮在车外
-    final tireFill = Paint()..color = const Color(0xFF0A0E15);
-    final tireStroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
-      ..color = const Color(0x2E94A3B8);
-    for (final rect in [
-      const Rect.fromLTWH(46, 52, 20, 46),
-      const Rect.fromLTWH(154, 52, 20, 46),
-      const Rect.fromLTWH(46, 210, 20, 46),
-      const Rect.fromLTWH(154, 210, 20, 46)
-    ]) {
-      final rr = RRect.fromRectAndRadius(rect, const Radius.circular(9));
-      canvas.drawRRect(rr, tireFill);
-      canvas.drawRRect(rr, tireStroke);
-    }
-
-    // 车身（车头朝上）
-    final body = const Rect.fromLTWH(58, 16, 104, 287);
-    final bodyRR = RRect.fromRectAndCorners(body,
-        topLeft: const Radius.circular(46),
-        topRight: const Radius.circular(46),
-        bottomLeft: const Radius.circular(22),
-        bottomRight: const Radius.circular(22));
-    canvas.drawRRect(
-        bodyRR,
-        Paint()
-          ..shader = const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0xFF1A2233),
-                Color(0xFF0D111B),
-                Color(0xFF05070C)
-              ]).createShader(body));
-    canvas.drawRRect(
-        bodyRR,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6
-          ..color = const Color(0x3D67E8F9));
-
-    // 机盖、车顶、后窗、尾箱：只做面板分隔，不铺满高亮色
-    final panelLine = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = const Color(0x1F94A3B8);
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            const Rect.fromLTWH(66, 26, 88, 54), const Radius.circular(14)),
-        panelLine);
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            const Rect.fromLTWH(66, 272, 88, 24), const Radius.circular(10)),
-        panelLine);
-
-    final glass = Paint()
-      ..shader = const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0xFF13293A), Color(0xFF0B1520)])
-          .createShader(const Rect.fromLTWH(70, 84, 80, 152));
-    canvas.drawPath(
-        Path()
-          ..moveTo(72, 84)
-          ..lineTo(148, 84)
-          ..lineTo(154, 118)
-          ..lineTo(66, 118)
-          ..close(),
-        glass);
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            const Rect.fromLTWH(66, 118, 88, 116), const Radius.circular(12)),
-        glass);
-    canvas.drawPath(
-        Path()
-          ..moveTo(66, 234)
-          ..lineTo(154, 234)
-          ..lineTo(148, 266)
-          ..lineTo(72, 266)
-          ..close(),
-        glass);
-
-    void glowRect(String part, Rect rect, double radius, {double width = 3}) {
-      final color = _color(part);
-      canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, Radius.circular(radius)),
-          Paint()
-            ..color = color.withValues(alpha: .12)
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8));
-      canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, Radius.circular(radius)),
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = width
-            ..color = color.withValues(alpha: .75));
-    }
-
-    // 四门贴在车身腰线上，像门缝高亮而不是车外色块
-    glowRect('leftFront', const Rect.fromLTWH(55, 122, 10, 52), 5, width: 2.2);
-    glowRect('rightFront', const Rect.fromLTWH(155, 122, 10, 52), 5,
-        width: 2.2);
-    glowRect('leftRear', const Rect.fromLTWH(55, 180, 10, 50), 5, width: 2.2);
-    glowRect('rightRear', const Rect.fromLTWH(155, 180, 10, 50), 5, width: 2.2);
-
-    // 前后舱盖：勾出轮廓，避免大块实心矩形被误读成屏幕
-    final frunk = _color('frunk');
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            const Rect.fromLTWH(70, 30, 80, 46), const Radius.circular(12)),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8
-          ..color = frunk.withValues(alpha: .55));
-    final trunk = _color('trunk');
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            const Rect.fromLTWH(70, 274, 80, 20), const Radius.circular(9)),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8
-          ..color = trunk.withValues(alpha: .55));
-
-    // 后视镜：深色镜壳 + 细描边，避免整块高亮抢走车身
-    final mirrorFill = Paint()..color = const Color(0xFF101826);
-    final mirrorEdge = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4
-      ..color = _color('mirror').withValues(alpha: .8);
-    for (final path in [
-      Path()
-        ..moveTo(58, 98)
-        ..lineTo(42, 105)
-        ..lineTo(44, 114)
-        ..lineTo(58, 107)
-        ..close(),
-      Path()
-        ..moveTo(162, 98)
-        ..lineTo(178, 105)
-        ..lineTo(176, 114)
-        ..lineTo(162, 107)
-        ..close()
-    ]) {
-      canvas.drawPath(path, mirrorFill);
-      canvas.drawPath(path, mirrorEdge);
-    }
-
-    // 前排座椅
-    for (final rect in [
-      const Rect.fromLTWH(74, 150, 30, 46),
-      const Rect.fromLTWH(116, 150, 30, 46)
-    ]) {
-      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(9)),
-          Paint()..color = const Color(0xB3121A27));
-      canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, const Radius.circular(9)),
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1
-            ..color = const Color(0x4D67E8F9));
-      canvas.drawLine(
-          Offset(rect.left + 7, rect.bottom - 11),
-          Offset(rect.right - 7, rect.bottom - 11),
-          Paint()
-            ..strokeWidth = 1
-            ..color = const Color(0x8067E8F9));
-    }
-  }
-
-  @override
-  bool shouldRepaint(_WxVehiclePainter oldDelegate) =>
-      oldDelegate.active != active;
-}
 
 /// 场景：一组快捷指令的批量开关（数据仍读原 scene_rules，场景页保留管理能力）
 class _ShortcutScene {

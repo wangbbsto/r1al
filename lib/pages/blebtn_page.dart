@@ -26,7 +26,6 @@ class BleBtnPage extends StatefulWidget {
 class _BleBtnPageState extends State<BleBtnPage> {
   List<BleButton> _items = [];
   Uint8List _raw = Uint8List(BleButtonCodec.configLen);
-  String _msg = '等待模块自动同步蓝牙按钮配置';
   bool _loading = false;
   String? _pendingName; // 添加模式等待按键
   StreamSubscription? _rxSub;
@@ -71,7 +70,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
         _raw = Uint8List.fromList(data);
         _items = BleButtonCodec.parse(data);
         _loading = false;
-        _msg = _items.isEmpty ? '模块未配置蓝牙按钮' : '已加载 ${_items.length} 个蓝牙按钮';
       });
       _loadNames();
       return;
@@ -79,8 +77,7 @@ class _BleBtnPageState extends State<BleBtnPage> {
     // [1] = 模块已进入添加模式，等待实体按键
     if (data.length == 1 && data[0] == 1) {
       if (_pendingName != null) {
-        if (mounted) setState(() => _msg = '请点击实体蓝牙按钮完成添加');
-      }
+              }
       return;
     }
     // 6B = 添加事件：id u32 + batt u16（batt 高位 0x80 = 支持双击）
@@ -109,7 +106,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
           if (e.id == id) e.battery = batt;
         }
         _pendingName = null;
-        _msg = '这个按键已经添加过了，请换一个键';
       });
       _toast('这个按键已经添加过了，请换一个键');
       _saveBattery(id, batt);
@@ -118,7 +114,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
     if (_items.length >= BleButtonCodec.maxButtons) {
       setState(() {
         _pendingName = null;
-        _msg = '按键槽已满 ${BleButtonCodec.maxButtons} 个，请先删除不用的按钮';
       });
       _toast('按键槽已满 ${BleButtonCodec.maxButtons} 个');
       return;
@@ -130,7 +125,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
           name: name,
           battery: batt));
       _pendingName = null;
-      _msg = '已识别蓝牙按钮 ${BleButton.macOf(id)}，正在写入配置';
     });
     _saveName(id, name);
     _saveBattery(id, batt);
@@ -148,17 +142,16 @@ class _BleBtnPageState extends State<BleBtnPage> {
       if (e.id == id) hit = e;
     }
     if (hit == null) return;
-    hit.battery = batt;
+    final h = hit;
+    h.battery = batt;
     _saveBattery(id, batt);
     final code = isDouble ? hit.dbClick : hit.click;
     final action = _actionName(code);
     if (mounted) {
       setState(() {
-        _msg = '${hit!.name.isEmpty ? '蓝牙按钮' : hit!.name} '
-            '${isDouble ? '双击' : '单击'}：$action';
       });
     }
-    _toast('${hit!.name.isEmpty ? '蓝牙按钮' : hit!.name} '
+    _toast('${h.name.isEmpty ? '蓝牙按钮' : h.name} '
         '${isDouble ? '双击' : '单击'}\n$action');
   }
 
@@ -167,20 +160,17 @@ class _BleBtnPageState extends State<BleBtnPage> {
       setState(() {
         _loading = false;
         _items = [];
-        _msg = '未连接蓝牙';
       });
       return;
     }
     setState(() {
       _loading = true;
-      _msg = '正在同步模块中的蓝牙按钮配置';
     });
     _timer?.cancel();
     _timer = Timer(const Duration(seconds: 6), () {
       if (mounted) {
         setState(() {
           _loading = false;
-          _msg = '未收到 256 字节配置回包，请确认蓝牙密码已通过且模块在线';
         });
       }
     });
@@ -191,7 +181,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _msg = '同步蓝牙按钮失败：$e';
         });
       }
     }
@@ -232,7 +221,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
       await ble.ble.send(Op.addBleBtn, const [1]);
       setState(() {
         _pendingName = name;
-        _msg = name.isEmpty ? '请点击实体蓝牙按钮完成添加' : '请点击「$name」实体按钮完成添加';
       });
     } catch (e) {
       _toast('进入添加模式失败：$e');
@@ -246,7 +234,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
       if (!mounted) return;
       setState(() {
         _raw = bytes;
-        _msg = '已保存 ${_items.length} 个蓝牙按钮';
       });
       if (!silent) _toast('已保存');
     } catch (e) {
@@ -330,7 +317,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
           dbClick: dbClick ? code : _items[idx].dbClick,
           name: _items[idx].name,
           battery: _items[idx].battery);
-      _msg = '配置已保存';
     });
     await _save(silent: true);
   }
@@ -377,7 +363,6 @@ class _BleBtnPageState extends State<BleBtnPage> {
     if (ok != true || !mounted) return;
     setState(() {
       _items.removeAt(idx);
-      _msg = '已删除';
     });
     await _save(silent: true);
   }

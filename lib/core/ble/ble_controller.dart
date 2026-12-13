@@ -19,11 +19,13 @@ class BleController {
     }
   }
 
-  /// 蓝牙密码（**唯一**存储点，键名 `ble_password`；不再维护第二份 `ble_key`）
-  Future<void> saveKey(String code) => BleService.savePassword(code);
+  /// 蓝牙密码按设备 id 存取（`ble_passwords_by_id_v1`），
+  /// 旧全局键 `ble_password` 仅作同地址迁移兼容，不再作为读取入口。
+  Future<void> saveKey(String code) =>
+      BleService.savePasswordFor(ble.deviceAddress.value, code);
 
   Future<String?> getSavedKey() async {
-    final v = await BleService.loadPassword();
+    final v = await BleService.loadPasswordFor(ble.deviceAddress.value);
     return v.isEmpty ? null : v;
   }
 

@@ -25,8 +25,6 @@ class _BleHostPageState extends State<BleHostPage> {
   Uint8List? _uid;
   List<BleHostDevice> _devices = [];
   List<BleHostDevice> _found = [];
-  String _msg = '等待蓝牙业务连接';
-  String? _status;
   bool _searching = false;
   bool _loading = false;
   bool _sessionStarted = false;
@@ -42,7 +40,6 @@ class _BleHostPageState extends State<BleHostPage> {
   bool _connectPending = false;
   Map<String, BleHostDevice> _findCache = {};
   bool _pendingLoading = false;
-  String? _pendingFindName;
 
   @override
   void initState() {
@@ -71,7 +68,6 @@ class _BleHostPageState extends State<BleHostPage> {
     if (!ble.ble.isConnected) {
       _offPage();
       setState(() {
-        _msg = '请先到蓝牙页连接模块';
         _loading = false;
         _searching = false;
       });
@@ -88,9 +84,6 @@ class _BleHostPageState extends State<BleHostPage> {
       return;
     }
     _sessionStarted = true;
-    setState(() {
-      _msg = '模块主机已连接，正在同步搜索和已配对列表';
-    });
     _startPolling();
     _startFind(auto: true);
   }
@@ -98,11 +91,9 @@ class _BleHostPageState extends State<BleHostPage> {
   void _requestUid() {
     _uidTimer?.cancel();
     _uidTimer = Timer(const Duration(seconds: 6), () {
-      if (mounted && _uid == null) setState(() => _msg = '读取 UID 超时');
     });
     ble.ble.send(Op.queryInfo, const []).catchError((e) {
-      if (mounted) setState(() => _msg = '读取 UID 失败：$e');
-    });
+          });
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
@@ -155,7 +146,6 @@ class _BleHostPageState extends State<BleHostPage> {
       d.battery,
       nameBytes: d.nameBytes ?? old?.nameBytes,
     );
-    _pendingFindName = d.name;
     _scheduleFindFlush();
   }
 
@@ -167,16 +157,11 @@ class _BleHostPageState extends State<BleHostPage> {
       final list = _findCache.values.toList()
         ..sort((a, b) => b.rssi.compareTo(a.rssi));
       final pending = _pendingLoading;
-      final foundName = _pendingFindName;
       _findCache = {};
       _pendingLoading = false;
-      _pendingFindName = null;
       setState(() {
         _found = list;
         _loading = pending;
-        _msg = foundName != null
-            ? '发现 $foundName'
-            : (pending ? '正在搜索外部蓝牙按钮' : '搜索已结束');
       });
     });
   }
@@ -185,7 +170,6 @@ class _BleHostPageState extends State<BleHostPage> {
     _findFlushTimer?.cancel();
     _findFlushTimer = null;
     _pendingLoading = false;
-    _pendingFindName = null;
     _findCache = {};
   }
 
@@ -203,7 +187,6 @@ class _BleHostPageState extends State<BleHostPage> {
       _devices = r.devices;
       _found = _found.where((d) => !bonded.contains(d.mac)).toList();
       _loading = r.loading;
-      _msg = r.devices.isEmpty ? '暂无已配对设备' : '已配对 ${r.devices.length} 个设备';
     });
   }
 
@@ -218,9 +201,7 @@ class _BleHostPageState extends State<BleHostPage> {
     if (_connectPending) _endConnect();
     final code = r.code ?? -1;
     setState(() {
-      _status = r.status;
       _loading = r.loading;
-      _msg = '模块返回状态码 $code';
     });
     _toast(r.status ?? '操作完成');
     // 1=连接成功 / 4=删除成功 → 立即刷新配对列表
@@ -235,7 +216,6 @@ class _BleHostPageState extends State<BleHostPage> {
       _searching = true;
       _loading = true;
       _found = [];
-      _msg = auto ? '已自动开启搜索' : '正在搜索外部蓝牙按钮';
     });
     _send(BleHostCodec.actions['find']!);
   }
@@ -246,7 +226,6 @@ class _BleHostPageState extends State<BleHostPage> {
     setState(() {
       _searching = false;
       _loading = false;
-      _msg = '搜索已停止';
     });
   }
 
@@ -274,8 +253,7 @@ class _BleHostPageState extends State<BleHostPage> {
       await ble.ble
           .send(Op.bleHost, payload ?? BleHostCodec.createCommand(uid, action));
     } catch (e) {
-      if (mounted) setState(() => _msg = '指令发送失败：$e');
-    }
+          }
   }
 
   bool _ensureReady() {
@@ -283,7 +261,6 @@ class _BleHostPageState extends State<BleHostPage> {
     _toast('请先连接蓝牙模块');
     if (mounted) {
       setState(() {
-        _msg = '等待蓝牙业务连接';
       });
     }
     return false;
@@ -310,8 +287,6 @@ class _BleHostPageState extends State<BleHostPage> {
     setState(() {
       _loading = false;
       _searching = false;
-      _msg = '正在连接外部蓝牙按钮';
-      _status = '正在连接外部蓝牙按钮';
     });
     if (wasSearching) {
       await _send(BleHostCodec.actions['stop']!);
@@ -328,17 +303,11 @@ class _BleHostPageState extends State<BleHostPage> {
     if (uid == null) return;
     _clearConnectTimers();
     _connectPending = true;
-    setState(() {
-      _msg = '正在连接外部蓝牙按钮';
-      _status = '${d.name} / ${d.mac}';
-    });
     _connectTimer = Timer(const Duration(seconds: 30), () {
       if (!_connectPending) return;
       _endConnect();
       if (mounted) {
         setState(() {
-          _msg = '连接失败：模块 30s 无响应';
-          _status = '连接失败：模块 30s 无响应';
         });
       }
       _toast('连接失败：模块 30s 无响应');
@@ -383,8 +352,6 @@ class _BleHostPageState extends State<BleHostPage> {
     if (ok != true || !mounted) return;
     setState(() {
       _devices = _devices.where((e) => e.mac != d.mac).toList();
-      _msg = '正在删除已配对设备';
-      _status = d.mac;
     });
     await _send(BleHostCodec.actions['delete']!,
         payload: BleHostCodec.buildDeleteCommand(_uid!, d));

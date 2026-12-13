@@ -12,7 +12,7 @@ import 'core/flavor.dart';
 import 'core/license.dart';
 import 'core/proto/activation.dart';
 import 'core/proto/forceboot.dart';
-import 'core/proto/ota.dart';
+import 'core/proto/ota.dart' show otaActive;
 import 'core/theme.dart';
 import 'core/ui.dart';
 import 'pages/home_page.dart';
@@ -31,6 +31,10 @@ final ValueNotifier<int> rootTab = ValueNotifier(0);
 /// 控制页 D933 展开请求（首页/我的页「高级功能」跳转用）
 final ValueNotifier<bool> ctrlD933Expand = ValueNotifier(false);
 
+/// 全局路由观察：首页用它感知「从任意页面返回」，做可见性补拉。
+final RouteObserver<ModalRoute<void>> routeObserver =
+    RouteObserver<ModalRoute<void>>();
+
 class RealApp extends StatelessWidget {
   const RealApp({super.key});
 
@@ -47,6 +51,7 @@ class RealApp extends StatelessWidget {
           builder: (_, scale, __) => MaterialApp(
             title: kAppName,
             debugShowCheckedModeBanner: false,
+            navigatorObservers: [routeObserver],
             theme: R1Theme.light(),
             darkTheme: R1Theme.dark(),
             themeMode: dark ? ThemeMode.dark : ThemeMode.light,
@@ -106,7 +111,8 @@ class _RootPageState extends State<RootPage> {
 
   bool _prompting = false;
   bool _actPrompting = false;
-  DateTime? _lastPwdAutoAt; // 自动用缓存密码验证的节流时间
+  final Map<String, DateTime> _lastPwdAutoAtByDevice =
+      <String, DateTime>{}; // 自动用缓存密码验证的节流时间
   DateTime? _lastActPromptAt; // 未激活弹窗节流（官方 3s）
   Timer? _pwdGrace; // 254/255 后给 0xAF=02 留出的优先窗口
   StreamSubscription<int>? _activationSub;
@@ -236,7 +242,7 @@ class _RootPageState extends State<RootPage> {
     try {
       await ble.ble.bleKey('1234');
     } catch (_) {}
-    await BleService.savePassword('1234');
+    await BleService.savePasswordFor(ble.ble.deviceAddress.value, '1234');
     unawaited(ble.ble.rememberCurrentDevice());
     unawaited(ble.ble.queryInfo());
   }
@@ -358,12 +364,15 @@ class _RootPageState extends State<RootPage> {
       // 有缓存密码也不再直接跳过：先自动验证一次，失败（模块被重置/改密）
       // 继续走下面的弹框，让用户重新输入。
       // verifyPassword 会断开重连，用 40s 节流防止反复握手。
+      // 节流按设备 id 分开记：A 模块刚试过不该挡住 B 模块的自动验证。
       final now = DateTime.now();
-      if (_lastPwdAutoAt != null &&
-          now.difference(_lastPwdAutoAt!) < const Duration(seconds: 40)) {
+      final devId = ble.ble.deviceAddress.value;
+      final lastAt = _lastPwdAutoAtByDevice[devId];
+      if (lastAt != null &&
+          now.difference(lastAt) < const Duration(seconds: 40)) {
         return;
       }
-      _lastPwdAutoAt = now;
+      _lastPwdAutoAtByDevice[devId] = now;
       final r = await ble.ble.verifyPassword(saved);
       if (!mounted) return;
       if (r == 1) return;
@@ -441,7 +450,53 @@ class _RootPageState extends State<RootPage> {
     ];
     return Scaffold(
       backgroundColor: R1Theme.bg,
-      body: IndexedStack(index: rootTab.value, children: pages),
+      body: Column(
+        children: [
+          // BOOT 全局提醒：挂在 Root 层，切到任何 tab 都在；断开自动消失。
+          // BOOT 设备不进缓存（见 BleService.rememberCurrentDevice）。
+          ValueListenableBuilder<bool>(
+            valueListenable: ble.ble.connected,
+            builder: (context, connected, _) {
+              if (!connected || !ble.ble.isBootDevice) {
+                return const SizedBox.shrink();
+              }
+              return Material(
+                color: const Color(0xFFFFF7E6),
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.warning_amber_rounded,
+                            color: Colors.orange, size: 20),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            '设备处于升级模式（BOOT），需重新刷写运行固件',
+                            style: TextStyle(
+                                fontSize: 12,
+                                height: 1.4,
+                                color: Color(0xFF8A5A00)),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                  builder: (_) => const OtaPage())),
+                          child: const Text('去刷写'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          Expanded(child: IndexedStack(index: rootTab.value, children: pages)),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: rootTab.value,
         onDestinationSelected: (i) => rootTab.value = i,

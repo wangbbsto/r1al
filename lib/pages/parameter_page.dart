@@ -4,9 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../core/ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
+import '../core/ble/ble_service.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/settings.dart';
 import '../core/theme.dart';
@@ -29,8 +29,11 @@ class _ParameterPageState extends State<ParameterPage> {
   // ---- 参数帧 ----
   Uint8List? _buf;
   Map<String, int> _values = {};
-  String _rxDiag = '';
   final ScrollController _scroll = ScrollController();
+  // 订阅本身有副作用（收 0xA3 更新 _buf），字段虽不读但不能删
+  // ignore: unused_field
+  // 订阅有副作用（收 0xA3 更新 _buf），字段不读但不能删
+  // ignore: unused_field
   StreamSubscription? _rxSub;
 
   // ---- FSD 本地状态（uiOnly）----
@@ -64,7 +67,6 @@ class _ParameterPageState extends State<ParameterPage> {
         setState(() {
           _buf = null;
           _values = {};
-          _rxDiag = '未连接 · 显示字段默认值（不可写入）';
         });
       }
       return;
@@ -73,7 +75,6 @@ class _ParameterPageState extends State<ParameterPage> {
     try {
       await ble.ble.queryInfo();
     } catch (e) {
-      setState(() => _rxDiag = '读取失败：$e');
     }
   }
 
@@ -86,7 +87,6 @@ class _ParameterPageState extends State<ParameterPage> {
     setState(() {
       _buf = buf;
       _values = vals;
-      _rxDiag = note ?? '参数已读取';
     });
   }
 
@@ -107,7 +107,6 @@ class _ParameterPageState extends State<ParameterPage> {
     final base = _buf ?? ble.ble.configBytes;
     if (base == null || base.length < 35) {
       _buf = null;
-      _rxDiag = '正在等待模块上报参数，暂不能写入';
       setState(() {});
       _toast('正在等待模块自动同步设置');
       try {
@@ -299,15 +298,6 @@ class _ParameterPageState extends State<ParameterPage> {
   /// 是否有可写底帧（未连接 / 还没收到 0xA0 时一律只读）
   bool get _canWrite => ble.ble.isConnected && _buf != null;
 
-  List<SettingsField> get _quickFields => A3Settings.fields
-      .where((f) =>
-          f.group == '快捷功能设置' &&
-          A3Settings.visibleInSettings(f, labOn: true, hwVer: _hwVer) &&
-          !f.labToggle && // 实验室功能单独一行，不混在字段里
-          f.id != 'beep' &&
-          f.id != 'led') // beep/led 归基础参数 tab
-      .toList();
-
   Widget _section(String title) => R1Section(title);
 
   /// 顶部模块工具入口（从「我的」收进来）
@@ -430,7 +420,9 @@ class _ParameterPageState extends State<ParameterPage> {
     if (ok != true) return;
     try {
       await ble.ble.reboot(uid);
-      if (mounted) R1Toast.show(context, '重启指令已发送');
+      // 模块重启后自动重连（与刷写成功同一套 4s×10 重试）
+      ble.ble.scheduleAutoReconnect();
+      if (mounted) R1Toast.show(context, '重启指令已发送，将自动重连');
     } catch (e) {
       if (mounted) R1Toast.show(context, '发送失败：$e', err: true);
     }
@@ -527,7 +519,11 @@ class _ParameterPageState extends State<ParameterPage> {
     ];
     try {
       await ble.ble.send(Op.legacyWl4, payload);
-      if (mounted) R1Toast.show(context, '修改密码指令已发送');
+      // 新密码立即写回本机（按设备 id），下次自动重连用新密码，
+      // 避免旧缓存密码再被自动发出去触发拒绝。
+      await BleService.savePasswordFor(
+          ble.ble.deviceAddress.value, newCtl.text);
+      if (mounted) R1Toast.show(context, '修改密码指令已发送，新密码已保存到本机');
     } catch (e) {
       if (mounted) R1Toast.show(context, '发送失败：$e', err: true);
     }

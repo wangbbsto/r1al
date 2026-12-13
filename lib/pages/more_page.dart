@@ -21,8 +21,6 @@ import '../core/theme.dart';
 import '../core/flavor.dart';
 import 'debug_page.dart';
 import 'battery_page.dart';
-import 'module_switch_page.dart';
-import 'rgb_page.dart';
 
 /// 更多页（参考官方小程序「我的」页）：设备信息 + 维护操作 + 固件刷写/帮助/关于
 class MorePage extends StatefulWidget {
@@ -336,23 +334,6 @@ class _MorePageState extends State<MorePage> {
     return hex.isEmpty ? '--' : hex;
   }
 
-  Future<void> _reboot() async {
-    if (!ble.ble.isConnected) {
-      _toast('未连接');
-      return;
-    }
-    final uid = ble.uid;
-    if (uid == null) {
-      _toast('未取得 UID，先连接查询');
-      return;
-    }
-    try {
-      await ble.ble.reboot(uid);
-      _toast('重启指令已发送');
-    } catch (e) {
-      _toast('发送失败: $e');
-    }
-  }
 
   void _toast(String msg) {
     R1Toast.show(context, msg);
@@ -738,7 +719,6 @@ class _OtaPageState extends State<OtaPage> {
   static const List<int> _dndHw = [3, 5, 6, 7, 8, 19]; // 免打扰硬件组
   static const List<int> _simHw = [4, 10]; // SIM 硬件组
   static const double _btHoldSec = 5; // 官方长按 5 秒解锁
-  static const MethodChannel _native = MethodChannel('real_tsl/peripheral');
 
   // 刷写源（本地升级选的文件名，用于版本记录）
   String _fileName = '';
@@ -878,6 +858,10 @@ class _OtaPageState extends State<OtaPage> {
   ///   判据一：扫描/连接的广播名带 `-BOOT`（连接前即可判定，最可靠）
   ///   判据二：0xA0 帧 byte3 bit0 == 0（已连接时二次确认；0 是无效帧，排除）
   bool get _deviceInBoot {
+    // 判据零：当前连接的就是 BOOT 设备（BOOT 免密后这条最常见）。
+    // Boot 态不允许写引导区，此时刷 BOOT 会让模块对 0x57 写页直接不应答，
+    // 表现为进度 0% 卡死——必须在入口就拦住。
+    if (ble.ble.isBootDevice) return true;
     if (_bootAdvName.isNotEmpty) return true;
     final cfg = ble.ble.configBytes;
     if (!ble.ble.isConnected || cfg == null || cfg.length < 4) return false;
@@ -1401,171 +1385,8 @@ class _OtaPageState extends State<OtaPage> {
     await _otaWith(bin, isBoot: tag.endsWith('-BOOT'));
   }
 
-  /// 官方 OTA 服务器下载 + 升级（对齐 E65E1B95 + ready()）。
-  /// 流程：getinfo（新版本提示）→ 分页下载 → ee() 校验 → 硬件匹配确认 → 刷写。
-  Future<void> _otaServerUpgrade(bool isBoot) async {
-    if (!await _guardUpgrade()) return;
-    if (!mounted) return;
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) return;
-    final id24 = uid
-        .sublist(0, 12)
-        .map((x) => x.toRadixString(16).padLeft(2, '0'))
-        .join();
-    final isApp = isBoot ? 0 : 1;
-    final kind = isBoot ? 'BOOT 引导固件' : '运行固件';
-    // 官方 downloadAll 确认弹窗
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('官方 OTA 下载'),
-        content: Text('将从官方服务器（www.iffrc.com）\r\n下载并升级模块的\r\n<$kind>\r\n\r\n'
-            '需要网络连接，请保持 App 在前台运行'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('下载并升级')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    setState(() {
-      _downloading = true;
-      _status = '正在查询服务器信息…';
-    });
-    try {
-      // getinfo：设备信息 + 新版本（官方 refresh 同步 fwVerNew/btVerNew）
-      final info = await OtaServer.fetchDeviceInfo(id: id24);
-      if (mounted && info.isNotEmpty) {
-        String ver(Object? v) {
-          final n = (v is num) ? v.toInt() : 0;
-          if (n <= 0) return '';
-          final e = (n >> 8) & 0xFF;
-          final t = n & 0xFF;
-          return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
-        }
 
-        final fwNew = ver(info['fw_ver_new'] ?? info['fwVerNew']);
-        final btNew = ver(info['bt_ver_new'] ?? info['btVerNew']);
-        if (mounted) {
-          setState(() {
-            _fwVerNew = fwNew;
-            _btVerNew = btNew;
-          });
-        }
-      }
-      // 分页下载 + ee() 校验（OtaServer.fetchFirmware 内完成）
-      if (!mounted) return;
-      setState(() => _status = '正在从官方服务器下载固件…');
-      final bin = await OtaServer.fetchFirmware(
-        id: id24,
-        isapp: isApp,
-        onProgress: (got, total) {
-          if (mounted) {
-            setState(() => _status = '官方服务器下载 $got/$total 页…');
-          }
-        },
-      );
-      if (!mounted) return;
-      setState(() {
-        _downloading = false;
-        _fileName = '官方OTA-${isBoot ? 'BOOT' : 'MAIN'}';
-      });
-      await _otaWith(bin, isBoot: isBoot);
-    } on OtaServerException catch (e) {
-      if (mounted) {
-        setState(() => _downloading = false);
-        _toast('官方 OTA 失败：${e.message}');
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _downloading = false);
-        _toast('官方 OTA 失败：$e');
-      }
-    }
-  }
 
-  /// 导出内置固件（下载BIN）：.br 解压为 .bin，经系统文件对话框保存。
-  /// 官方 onDownloadTap：运行固件优先选 4.1.6 开头的固件；文件名空则用时间戳兜底。
-  Future<void> _exportFirmware(bool isMain) async {
-    if (_running || _downloading) {
-      _toast('固件升级中，请勿操作');
-      return;
-    }
-    final mod = _builtinModules[isMain ? _mainModuleIdx : _btModuleIdx];
-    var fwIdx = isMain ? _mainFwIdx : _btFwIdx;
-    if (isMain) {
-      // 官方：下载BIN 运行固件默认 4.1.6 优先（不跟随下拉）
-      final m416 = mod.fw.indexWhere((f) => f.startsWith('4.1.6'));
-      if (m416 >= 0) fwIdx = m416;
-    }
-    final file =
-        isMain ? mod.fw[fwIdx] : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
-    if (file == null) {
-      _toast('该模块文件夹内没有可导出的固件');
-      return;
-    }
-    Uint8List bin;
-    try {
-      bin = await _readBuiltin(mod, file);
-    } catch (e) {
-      _toast('固件读取失败：$e');
-      return;
-    }
-    if (!mounted) return;
-    var base = file.replaceAll(RegExp(r'\.[bB][iI][nN]$'), '');
-    if (base.isEmpty) base = _stamp(); // 官方 p(m)||stamp()
-    final path = await FilePicker.platform.saveFile(
-      dialogTitle: '导出固件',
-      fileName: 'TSL-${isMain ? 'MAIN' : 'BOOT'}-$base.bin',
-      type: FileType.custom,
-      allowedExtensions: ['bin'],
-      bytes: bin,
-    );
-    if (path == null || !mounted) return;
-    try {
-      await File(path).writeAsBytes(bin);
-      _toast('已导出：$path');
-    } catch (e) {
-      _toast('导出失败：$e');
-    }
-  }
-
-  /// 发送固件（官方微信 shareFile 替代：Android 系统分享）
-  Future<void> _shareFirmware(bool isMain) async {
-    if (_running || _downloading) {
-      _toast('固件升级中，请勿操作');
-      return;
-    }
-    final mod = _builtinModules[isMain ? _mainModuleIdx : _btModuleIdx];
-    final file = isMain
-        ? mod.fw[_mainFwIdx]
-        : (mod.bt.isEmpty ? null : mod.bt[_btFwIdx]);
-    if (file == null) {
-      _toast('该模块文件夹内没有可发送的固件');
-      return;
-    }
-    Uint8List bin;
-    try {
-      bin = await _readBuiltin(mod, file);
-    } catch (e) {
-      _toast('固件读取失败：$e');
-      return;
-    }
-    if (!mounted) return;
-    try {
-      final ok = await _native.invokeMethod<bool>('share', {
-        'name': 'TSL-${isMain ? 'MAIN' : 'BOOT'}-$file',
-        'bytes': bin,
-      });
-      if (ok != true) _toast('发送失败');
-    } on PlatformException catch (e) {
-      _toast('发送失败：${e.message}');
-    }
-  }
 
   /// 强制升级模式（救砖）：手机模拟 FFKJ-BOOT 外设广播（官方 B0813077）。
   /// 确认 → 断开连接 → 原生外设广播（62B5）→ 5 秒后自动退出并跳蓝牙页。
@@ -1821,6 +1642,11 @@ class _OtaPageState extends State<OtaPage> {
 
   /// 核心刷写：tag/大小校验 → 确认弹窗 → OTA 状态机
   Future<void> _otaWith(Uint8List bin, {required bool isBoot}) async {
+    if (isBoot && _deviceInBoot) {
+      // 官方原文，不改写（刷写 MD 第十节第 3 条）
+      _toast('模块处于升级模式，只能升级<运行固件>，不能升级<BOOT启动固件>');
+      return;
+    }
     final tag = _detectTag(bin);
     if (tag == null) {
       _toast('未识别为 TSL 固件镜像（缺少 TSL 标识）');
@@ -1855,6 +1681,7 @@ class _OtaPageState extends State<OtaPage> {
     final uid = ble.uid;
     if (uid == null || uid.length < 12) {
       _toast('未获取到设备ID，请重新连接设备');
+      BleService.otaBusy = false; // 出口必须复位，否则业务帧一直被丢弃
       ble.ble.resumeGauge();
       return;
     }
@@ -1887,7 +1714,7 @@ class _OtaPageState extends State<OtaPage> {
       onFinished: (ok, msg) async {
         if (ok) {
           // 刷写完成：自动重连缓存设备（模块重启需要几秒，内部按 4s×10 重试）
-          ble.ble.scheduleReconnectAfterFlash();
+          ble.ble.scheduleAutoReconnect();
           unawaited(_watchBootAfterFlash()); // 刷完可能已进升级模式，2–5 秒内提示
           await _clearSession(await SharedPreferences.getInstance());
           // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本
@@ -3058,47 +2885,6 @@ class _OtaPageState extends State<OtaPage> {
     );
   }
 
-  Widget _comboRow({
-    required int moduleIdx,
-    required int fwIdx,
-    required void Function(int) onModule,
-    required void Function(int) onFw,
-    required List<String> fwList,
-  }) {
-    return Row(
-      children: [
-        Expanded(
-          child: DropdownButtonFormField<int>(
-            initialValue: moduleIdx,
-            decoration: const InputDecoration(
-                labelText: '模块', isDense: true, border: OutlineInputBorder()),
-            items: [
-              for (var i = 0; i < _builtinModules.length; i++)
-                DropdownMenuItem(
-                    value: i, child: Text(_builtinModules[i].name)),
-            ],
-            onChanged:
-                (_running || _downloading) ? null : (v) => onModule(v ?? 0),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: DropdownButtonFormField<int>(
-            initialValue: fwIdx,
-            decoration: const InputDecoration(
-                labelText: '固件', isDense: true, border: OutlineInputBorder()),
-            items: [
-              for (var i = 0; i < fwList.length; i++)
-                DropdownMenuItem(value: i, child: Text(fwList[i])),
-            ],
-            onChanged: (_running || _downloading || fwList.isEmpty)
-                ? null
-                : (v) => onFw(v ?? 0),
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 /// 主控/BOOT 版本字：byte2 为高字节，byte58 为低字节。
