@@ -48,9 +48,12 @@ void main() {
       expect(sent, [OpOta.prepare, OpOta.start, OpOta.page]);
 
       // 0xB0 / 0xA0 等无关帧不得影响写页等待（红线 8）
+      // BOOT 超时按官方小程序 3000ms（带响应写，整页分包耗时更长）
       async.elapse(const Duration(milliseconds: 600));
       c.onRx(Op.gaugeSub, Uint8List(4));
-      async.elapse(const Duration(milliseconds: 700)); // 超过 1200ms → 重发页 0
+      async.elapse(const Duration(milliseconds: 2300)); // 累计 2900ms 未超时
+      expect(sent.where((t) => t == OpOta.page).length, 1);
+      async.elapse(const Duration(milliseconds: 200)); // 累计 3100ms → 重发页 0
       expect(sent.where((t) => t == OpOta.page).length, 2);
 
       // 空 0x57 = ACK（红线 5），推进到下一页
@@ -58,6 +61,30 @@ void main() {
       async.elapse(const Duration(milliseconds: 10));
       expect(sent.where((t) => t == OpOta.page).length, 3);
       expect(result, isNull);
+    });
+  });
+
+  test('运行固件超时仍是 1200ms（BOOT 改 3000ms 不影响正常刷写）', () {
+    fakeAsync((async) {
+      final sent = <int>[];
+      final logs = <String>[];
+      final c = _controller(
+        isApp: 1,
+        sent: sent,
+        logs: logs,
+        onFinished: (ok, msg) {},
+      );
+      c.start(Uint8List(20480));
+      async.elapse(const Duration(milliseconds: 10));
+      c.onRx(OpOta.prepare, Uint8List.fromList([0])); // 无需重启，直接 0x53
+      async.elapse(const Duration(milliseconds: 10));
+      c.onRx(OpOta.start, Uint8List.fromList([1]));
+      async.elapse(const Duration(milliseconds: 10));
+      expect(sent.where((t) => t == OpOta.page).length, 1);
+      async.elapse(const Duration(milliseconds: 1000)); // 1100ms 未超时
+      expect(sent.where((t) => t == OpOta.page).length, 1);
+      async.elapse(const Duration(milliseconds: 200)); // 1300ms → 重发页 0
+      expect(sent.where((t) => t == OpOta.page).length, 2);
     });
   });
 

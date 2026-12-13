@@ -1687,6 +1687,8 @@ class _OtaPageState extends State<OtaPage> {
     ble.ble.suspendGauge();
     // 刷写独占链路：屏蔽 0xD0/0xB0 轮询帧（首页 500ms 电量轮询会插进页分包）
     BleService.otaBusy = true;
+    // BOOT 走官方小程序口径：带响应写 + 3000ms 超时；运行固件不受影响
+    BleService.otaBootMode = isBoot;
 
     // 启动前任何出口（UID 缺失、异常）都必须复位 otaBusy/gauge；
     // 启动成功后由 onFinished 统一复位（不能在 finally 里提前复位，否则闸门失效）。
@@ -1739,6 +1741,7 @@ class _OtaPageState extends State<OtaPage> {
           // 恢复 gauge 保活（刷运行固件时已断开→refs 清零，恢复为空操作）
           ble.ble.resumeGauge();
           BleService.otaBusy = false;
+          BleService.otaBootMode = false;
           if (!mounted) return;
           setState(() {
             _running = false;
@@ -1772,6 +1775,7 @@ class _OtaPageState extends State<OtaPage> {
     } finally {
       if (!otaStarted) {
         BleService.otaBusy = false;
+        BleService.otaBootMode = false;
         ble.ble.resumeGauge();
         if (mounted) {
           setState(() {

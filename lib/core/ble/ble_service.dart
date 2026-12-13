@@ -1054,6 +1054,10 @@ class BleService {
   /// 模块按 0x55 帧头解析时会被打断 → 整页丢弃 → 等超时才算失败。
   static bool otaBusy = false;
 
+  /// 刷写对象是 BOOT 引导区：写路径改用带响应写（对齐官方小程序）。
+  /// 运行固件保持 false，写方式与超时都不变。
+  static bool otaBootMode = false;
+
   /// 蓝牙页「搜不到设备？」入口：true 时扫描不再按 FFF0 过滤，显示全部蓝牙设备。
   /// 默认 false；每次手动点「开始扫描」都会复位成默认过滤。
   static bool scanAllDevices = false;
@@ -1086,17 +1090,20 @@ class BleService {
 
   Future<void> _writeParts(
       BluetoothCharacteristic ch, List<List<int>> parts) async {
-    // 1.84 的口径：FFF1 支持 writeWithoutResponse 就用无响应写。
-    // 2.2.14 改成带响应写后运行固件能过，但 Boot 页 0 被拒且整体很慢，
-    // 说明 Boot 分区不吃带响应写；这里回退。
-    // 2.2.16 最终口径：无节流无响应写 + 写链串行 + 1200ms 短超时 + 写飞行不重发，
-    // 8ms 包间隔只是过渡方案，已撤回（防丢页靠独占链路，不靠包间延迟）。
-    final withoutResponse = ch.properties.writeWithoutResponse;
+    // 写类型按官方小程序 tx() 口径分流：
+    //  BOOT（otaBootMode）：writeNoResponse = !(!write || ...)，即特征支持 write 就用
+    //    带响应写（writeType:"write"），逐包 await ATT 确认，模块接收缓冲不会被灌爆。
+    //    这也是小程序刷 BOOT 的实际写法，页 0 无 ACK 的最可能病根。
+    //  运行固件：保持原有无响应写，行为完全不变，避免影响已可用的刷写路径。
+    final withoutResponse = otaBootMode
+        ? !ch.properties.write
+        : ch.properties.writeWithoutResponse;
     if (otaBusy && !_otaWriteLogged) {
       _otaWriteLogged = true;
       _debugLog.add('OTA 写路径：parts=${parts.length} '
           '首包=${parts.isEmpty ? 0 : parts.first.length}B '
-          'withoutResponse=$withoutResponse（无节流无响应写）');
+          'writeType=${withoutResponse ? 'writeNoResponse' : 'write'}'
+          '（${otaBootMode ? 'BOOT 带响应写' : '运行固件无响应写'}）');
     }
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
@@ -1114,7 +1121,10 @@ class BleService {
               s.contains('disconnect')) {
             rethrow;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 2));
+          // 官方 tx()：单包失败重试间隔 30ms；BOOT 走带响应写，沿用官方 30ms，
+          // 运行固件保持原 2ms，行为不变。
+          await Future<void>.delayed(
+              Duration(milliseconds: otaBootMode ? 30 : 2));
         }
       }
       if (lastErr != null) throw lastErr;
