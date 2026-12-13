@@ -82,6 +82,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
         }
         _entries = got;
       });
+      unawaited(_migrateLegacyOffSlots());
     }
   }
 
@@ -156,15 +157,6 @@ class _ShortcutPageState extends State<ShortcutPage> {
       _toast('写入失败：$e');
       return false;
     }
-  }
-
-  Future<void> _save() async {
-    if (!ble.ble.isConnected) {
-      _toast('先连接蓝牙');
-      return;
-    }
-    final active = _entries.where((e) => _slotEnabled(e.slot)).toList();
-    await _commit(active);
   }
 
   /// 执行测试：官方 executeAction 发 **fun 动作码**（0xBB + fun），
@@ -263,8 +255,22 @@ class _ShortcutPageState extends State<ShortcutPage> {
     }
     setState(() {
       _entries.add(ShortcutEntry(_entries.length, btn, fun));
-      _msg = '已添加（未保存）';
+      _msg = '正在写入模块…';
     });
+    // 指令 + 动作配好即写回模块，不再需要手动点保存
+    await _autosave(okMsg: '已添加并写入模块（已回读校验）');
+  }
+
+  /// 自动保存：把「启用中的条目」立刻写回模块并回读校验。
+  /// 增、改、删、启停都走这里，页面上不再有「保存」按钮。
+  Future<void> _autosave({String? okMsg}) async {
+    if (!ble.ble.isConnected) {
+      _toast('先连接蓝牙');
+      return;
+    }
+    await _commit(_entries.where(_isEnabled).toList(), okMsg: okMsg);
+    await _persistOffSlots();
+    await _persistInactive();
   }
 
   Future<void> _edit(int index, {required bool btn}) async {
@@ -276,21 +282,28 @@ class _ShortcutPageState extends State<ShortcutPage> {
         btn ? ModuleCatalog.buttonGroups : ModuleCatalog.actionGroups,
         btn ? '选择按钮/事件' : '选择动作');
     if (code == null || !mounted) return;
+    final e = _entries[index];
+    final nb = btn ? code : e.btn;
+    final nf = btn ? e.fun : code;
+    // 占用检查必须在 setState 之外：放在回调里 return 只跳出回调，仍会继续写模块
+    final owner = _ownerOf(nb, nf, exceptSlot: e.slot);
+    if (owner != null) {
+      _toast('已被「$owner」使用，请先禁用当前指令，再调整绑定指令');
+      return;
+    }
     setState(() {
-      final e = _entries[index];
-      final nb = btn ? code : e.btn;
-      final nf = btn ? e.fun : code;
-      final owner = _ownerOf(nb, nf, exceptSlot: e.slot);
-      if (owner != null) {
-        _toast('已被「$owner」使用，请先禁用当前指令，再调整绑定指令');
-        return;
-      }
       _entries[index] = ShortcutEntry(e.slot, nb, nf);
-      _msg = '已修改（未保存）';
+      _msg = '正在写入模块…';
     });
+    // 指令或动作任一改动，立刻写回模块
+    await _autosave(okMsg: '已修改并写入模块（已回读校验）');
   }
 
   Future<void> _remove(int index) async {
+    if (!ble.ble.isConnected) {
+      _toast('先连接蓝牙');
+      return;
+    }
     setState(() {
       _entries.removeAt(index);
       // 槽号重新映射
@@ -298,8 +311,10 @@ class _ShortcutPageState extends State<ShortcutPage> {
         final e = _entries[i];
         _entries[i] = ShortcutEntry(i, e.btn, e.fun);
       }
-      _msg = '已删除（未保存）';
+      _msg = '正在从模块删除…';
     });
+    // 删除即从模块移除，不需要再点保存
+    await _autosave(okMsg: '已删除并写回模块（已回读校验）');
   }
 
   Future<void> _removeAll() async {
@@ -321,7 +336,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
     );
     if (ok != true || !mounted) return;
     setState(() => _entries.clear());
-    await _save();
+    await _autosave(okMsg: '已清空模块快捷指令（已回读校验）');
   }
 
   void _toast(String msg) {
@@ -349,9 +364,17 @@ class _ShortcutPageState extends State<ShortcutPage> {
   // ==== 快捷指令设置（按官方 btn 页复刻）====
 
   /// 启停先落本地：关闭的条目保存时从模块移除，不再写 0xC4 规则块。
-  final Set<int> _offSlots = {};
+  ///
+  /// 停用标记必须按「指令+动作」存，不能按槽号：写入模块时条目会紧凑重排
+  /// （停用第 1 条后，原第 2 条会变成槽 0）。旧版按槽号存，
+  /// 重排后停用标记就落到下一条身上，表现为「停用一条、后面跟着一起停」。
+  final Set<String> _offKeys = <String>{};
   static const _inactiveKey = 'sc_inactive_entries_v1';
-  static const _offKey = 'shortcut_off_slots';
+  static const _offKey = 'shortcut_off_keys_v2';
+  static const _offKeyLegacy = 'shortcut_off_slots';
+
+  /// 旧版按槽号存的停用标记，等模块配置读回来后再迁移成 btn_fun 键
+  Set<int> _legacyOffSlots = <int>{};
 
   /// 座椅卡按钮的本地显示名（模块协议里没有名称字段，只存本机）。
   /// 键是 btn_fun 而不是槽号：指令重排/停用启用后槽号会变，
@@ -369,7 +392,18 @@ class _ShortcutPageState extends State<ShortcutPage> {
   List<_ShortcutScene> _scenes = [];
   int _view = 0; // 0 全部指令 / 1 按场景
 
-  bool _slotEnabled(int slot) => !_offSlots.contains(slot);
+  String _entryKey(ShortcutEntry e) => '${e.btn}_${e.fun}';
+
+  /// 是否启用：按「指令+动作」判断，槽号重排不影响
+  bool _isEnabled(ShortcutEntry e) => !_offKeys.contains(_entryKey(e));
+
+  /// 兼容旧调用点：槽号 → 当前条目 → 按身份判断
+  bool _slotEnabled(int slot) {
+    for (final e in _entries) {
+      if (e.slot == slot) return _isEnabled(e);
+    }
+    return true;
+  }
 
   Future<void> _loadScenes() async {
     final raw =
@@ -435,10 +469,20 @@ class _ShortcutPageState extends State<ShortcutPage> {
   Future<void> _loadOffSlots() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_offKey);
-    if (raw != null) {
-      _offSlots
+    if (raw != null && raw.isNotEmpty) {
+      _offKeys
         ..clear()
-        ..addAll(raw.split(',').where((e) => e.isNotEmpty).map(int.parse));
+        ..addAll(raw.split('|').where((e) => e.isNotEmpty));
+    }
+    // 旧版按槽号存的停用标记：先记下来，等条目读回来再迁移
+    final legacy = prefs.getString(_offKeyLegacy);
+    if (legacy != null && legacy.isNotEmpty) {
+      _legacyOffSlots = legacy
+          .split(',')
+          .where((e) => e.isNotEmpty)
+          .map(int.tryParse)
+          .whereType<int>()
+          .toSet();
     }
     // 停用条目本体（指令码+动作码）必须落盘：只记槽号的话，重启 App 后
     // 模块里已经没有这条，本地也不知道它原来是什么，就永远恢复不了。
@@ -468,7 +512,24 @@ class _ShortcutPageState extends State<ShortcutPage> {
 
   Future<void> _persistOffSlots() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_offKey, _offSlots.join(','));
+    await prefs.setString(_offKey, _offKeys.join('|'));
+  }
+
+  /// 旧版槽号标记 → btn_fun 键。必须在条目读回来之后调用，
+  /// 且只迁一次：迁完删掉旧键，避免下次又被重放一遍。
+  Future<void> _migrateLegacyOffSlots() async {
+    if (_legacyOffSlots.isEmpty || _entries.isEmpty) return;
+    final migrated = <String>{..._offKeys};
+    for (final e in _entries) {
+      if (_legacyOffSlots.contains(e.slot)) migrated.add(_entryKey(e));
+    }
+    _legacyOffSlots = <int>{};
+    if (mounted) setState(() => _offKeys
+      ..clear()
+      ..addAll(migrated));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_offKey, _offKeys.join('|'));
+    await prefs.remove(_offKeyLegacy);
   }
 
   Future<void> _loadChipNames() async {
@@ -502,10 +563,11 @@ class _ShortcutPageState extends State<ShortcutPage> {
 
 
   /// 官方 shortcutRules 的启停语义：停用就从模块配置体里移除，启用再写回。
-  /// 本地用 _offSlots + _inactive 记住顺序，关掉也能原样恢复。
+  /// 本地用 _offKeys（按指令+动作）+ _inactive 记住顺序，关掉也能原样恢复。
   Future<void> _toggleEnabled(int index) async {
     final e = _entries[index];
-    final enabling = !_slotEnabled(e.slot);
+    final key = _entryKey(e);
+    final enabling = !_isEnabled(e);
     if (!enabling) {
       for (final sc in _scenes) {
         if (!sc.enabled) continue;
@@ -517,10 +579,10 @@ class _ShortcutPageState extends State<ShortcutPage> {
     }
     setState(() {
       if (enabling) {
-        _offSlots.remove(e.slot);
+        _offKeys.remove(key);
         _inactive.removeWhere((x) => x.btn == e.btn && x.fun == e.fun);
       } else {
-        _offSlots.add(e.slot);
+        _offKeys.add(key);
         if (!_inactive.any((x) => x.btn == e.btn && x.fun == e.fun)) {
           _inactive.add(e);
         }
@@ -528,17 +590,17 @@ class _ShortcutPageState extends State<ShortcutPage> {
       _msg = '正在同步模块…';
     });
     final active = <ShortcutEntry>[
-      ..._entries.where((x) => _slotEnabled(x.slot)),
-      ..._inactive.where((x) => !_offSlots.contains(x.slot)),
+      ..._entries.where(_isEnabled),
+      ..._inactive.where((x) => !_offKeys.contains(_entryKey(x))),
     ];
     final ok = await _commit(active,
         okMsg: enabling ? '已启用（已回读校验）' : '已停用，模块已移除该条（已回读校验）');
     if (!ok && mounted) {
       setState(() {
         if (enabling) {
-          _offSlots.add(e.slot);
+          _offKeys.add(key);
         } else {
-          _offSlots.remove(e.slot);
+          _offKeys.remove(key);
         }
         _msg = '模块未能保存，请重试';
       });
@@ -557,10 +619,9 @@ class _ShortcutPageState extends State<ShortcutPage> {
             child: RvHeader(
               title: '快捷指令设置',
               onBack: () => Navigator.maybePop(context),
+              // 增删改与启停都会自动写回模块，这里只保留「刷新」
               actions: [
                 RvIconBtn(Icons.refresh, onTap: _load, tooltip: '重新读取模块'),
-                const SizedBox(width: 8),
-                RvCompactBtn('保存', onTap: _save),
               ],
             ),
           ),
@@ -668,7 +729,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
 
   Widget _rvRuleCard(int i) {
     final e = _entries[i];
-    final on = _slotEnabled(e.slot);
+    final on = _isEnabled(e);
     final body = RvCard(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -778,7 +839,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
     if (ok) {
       setState(() {
         _inactive.removeWhere((x) => x.btn == e.btn && x.fun == e.fun);
-        _offSlots.remove(e.slot);
+        _offKeys.remove(_entryKey(e));
       });
     } else {
       setState(() => _msg = '写回失败，条目仍保留在已停用列表');
