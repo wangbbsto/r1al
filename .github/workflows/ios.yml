@@ -5,6 +5,11 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      control:
+        description: '构建 Tsl控制（R1AL_CONTROL）'
+        type: string
+        default: 'false'
 
 jobs:
   build-ios:
@@ -25,10 +30,23 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Resolve defines
+        id: defs
+        run: |
+          if [ "${{ github.event.inputs.control }}" = "true" ]; then
+            echo "define=--dart-define=R1AL_CONTROL=true" >> $GITHUB_OUTPUT
+            echo "name=Tsl控制-ios-ipa" >> $GITHUB_OUTPUT
+            echo "ipa=Tsl控制-unsigned.ipa" >> $GITHUB_OUTPUT
+          else
+            echo "define=" >> $GITHUB_OUTPUT
+            echo "name=R1al-ios-ipa" >> $GITHUB_OUTPUT
+            echo "ipa=R1al-unsigned.ipa" >> $GITHUB_OUTPUT
+          fi
+
       - name: Build iOS archive (unsigned)
         # --no-codesign 只会产出 Runner.xcarchive，Flutter 会「skipping IPA」，
         # 所以下面自己从 archive 里取 Runner.app 拼 unsigned ipa。
-        run: flutter build ipa --release --no-codesign --dart-define=APP_VER=2.4.0
+        run: flutter build ipa --release --no-codesign ${{ steps.defs.outputs.define }}
 
       - name: Package unsigned IPA
         run: |
@@ -38,18 +56,20 @@ jobs:
           test -n "$APP"
           rm -rf Payload && mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry R1al-unsigned.ipa Payload
-          ls -la R1al-unsigned.ipa
-          unzip -l R1al-unsigned.ipa | head -20
+          IPA="${{ steps.defs.outputs.ipa }}"
+          zip -qry "$IPA" Payload
+          ls -la "$IPA"
+          unzip -l "$IPA" | head -20
 
       - name: Verify artifact
         run: |
-          test -s R1al-unsigned.ipa
-          unzip -l R1al-unsigned.ipa | grep -q 'Payload/Runner.app/Info.plist'
+          IPA="${{ steps.defs.outputs.ipa }}"
+          test -s "$IPA"
+          unzip -l "$IPA" | grep -q 'Payload/Runner.app/Info.plist'
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: R1al-ios-ipa
-          path: R1al-unsigned.ipa
+          name: ${{ steps.defs.outputs.name }}
+          path: ${{ steps.defs.outputs.ipa }}
           if-no-files-found: error
