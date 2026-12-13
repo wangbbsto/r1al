@@ -1090,6 +1090,12 @@ class BleService {
     // 2.2.14 改成带响应写后运行固件能过，但 Boot 页 0 被拒且整体很慢，
     // 说明 Boot 分区不吃带响应写；这里回退，并用 8ms 包间隔做流控。
     final withoutResponse = ch.properties.writeWithoutResponse;
+    if (otaBusy && !_otaWriteLogged) {
+      _otaWriteLogged = true;
+      _debugLog.add('OTA 写路径：parts=${parts.length} '
+          '首包=${parts.isEmpty ? 0 : parts.first.length}B '
+          'withoutResponse=$withoutResponse（页间隔 8ms 流控）');
+    }
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
       Object? lastErr;
@@ -1110,8 +1116,16 @@ class BleService {
         }
       }
       if (lastErr != null) throw lastErr;
+      // 无响应写没有 ATT 流控：包间必须留 8ms（本注释此前声称有、实际漏了）。
+      // 1026B 页无间隔灌入会把模块 BLE 缓冲吃满，整页被静默丢弃 →
+      // 0x57 无 ACK、页 0 卡死（刷写 MD 故障对照表「整页被丢弃、等超时」）。
+      if (withoutResponse && pi + 1 < parts.length) {
+        await Future<void>.delayed(const Duration(milliseconds: 8));
+      }
     }
   }
+
+  static bool _otaWriteLogged = false;
 
   /// 查询设备信息（0xA0）
   Future<void> queryInfo() => send(Op.queryInfo, const []);

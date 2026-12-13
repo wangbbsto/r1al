@@ -17,9 +17,3 @@ const bool kNoPwd = bool.fromEnvironment('R1AL_NOPWD', defaultValue: false);
 /// 品牌名：完整版 R1al / 精简版 Tsl模块 / 控制版 Tsl控制
 const String kAppName = kControl ? 'Tsl控制' : (kLite ? 'Tsl模块' : 'R1al');
 
-/// 版本号（不带 v 前缀）：可用 `--dart-define=APP_VER=2.0.0` 覆盖
-const String kAppVer = String.fromEnvironment('APP_VER',
-    defaultValue: kControl ? '2.3.7' : (kLite ? '2.3.7' : '2.3.7'));
-
-/// 带 v 前缀的展示用版本
-const String kAppVerText = 'v$kAppVer';

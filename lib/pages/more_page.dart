@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
@@ -596,13 +597,15 @@ class _MorePageState extends State<MorePage> {
     _toast('缓存已清除，蓝牙已断开');
   }
 
-  /// 关于：版本信息
-  void _aboutTap() {
-    showDialog<void>(
+  /// 关于：版本信息（直接读安装包版本，不再用 dart-define 硬编码，避免脱节）
+  Future<void> _aboutTap() async {
+    final info = await PackageInfo.fromPlatform();
+    if (!mounted) return;
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('关于 $kAppName'),
-        content: Text('$kAppName $kAppVerText'),
+        content: Text('$kAppName v${info.version}(${info.buildNumber})'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
