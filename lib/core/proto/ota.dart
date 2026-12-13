@@ -28,10 +28,7 @@ import 'opcodes.dart';
 
 /// 官方常量（与小程序 OTA 模块一致）
 const int kOtaTimeoutMs = 1200; // 特控 Write()：setInterval 1200ms 重发
-/// BOOT 刷写专用超时：对齐官方小程序 OTA 的 g=3000。
-/// BOOT 走带响应写（每包 ATT 往返），一页 244B 分包需要更长时间才写完，
-/// 1200ms 会在分包途中就判超时、重发整页，越重发越堵。运行固件仍用 1200ms。
-const int kOtaBootTimeoutMs = 3000;
+// BOOT 与运行固件同为 1200ms：2.2.16（实测 BOOT 可刷完且校验通过）即此值。
 const int kOtaPrepareRetryMax = 3; // 官方 0x55 重试 3 次
 const int kOtaWriteRetryMax = 10; // 官方 0x57 / 0x45 重试 10 次
 const int kOtaVerifyRetryMax = 5; // 官方 0x52 重试 5 次
@@ -178,11 +175,7 @@ class OtaController {
   bool _bootWindow = false; // 0x55 已确认、0x53 还没被接受：这段时间断链属正常
   int _startReject = 0;
   final bool _skipPrepare; // Boot 恢复：直接 0x53
-  Timer? _retryTimer; // 帧等待响应超时重发（运行 1200ms / BOOT 3000ms）
-
-  /// BOOT 刷写按官方小程序口径用 3000ms；运行固件保持 1200ms 不变。
-  int get _timeoutMs =>
-      builder.isApp == 0 ? kOtaBootTimeoutMs : kOtaTimeoutMs;
+  Timer? _retryTimer; // 帧等待响应超时重发（官方 1200ms，BOOT 同值）
   Timer? _bootTimer; // 等 0xA0 / 兜底
   Timer? _rejectTimer; // 0x53 被拒后的延迟重发
   int _pendingType = 0;
@@ -252,7 +245,7 @@ class OtaController {
     if (!_ing || seq != _sendSeq || _pendingType != type) return;
     _retryTimer?.cancel();
     _retryTimer =
-        Timer(Duration(milliseconds: _timeoutMs), _onTimeout);
+        Timer(const Duration(milliseconds: kOtaTimeoutMs), _onTimeout);
   }
 
   /// 上层异步写 BLE 失败时回调（避免 unhandled exception，同时让状态机知情）
@@ -278,7 +271,7 @@ class OtaController {
       _fail('蓝牙已断开');
       return;
     }
-    onLog('写 BLE 失败：$error（等 ${_timeoutMs}ms 超时重发）');
+    onLog('写 BLE 失败：$error（等 ${kOtaTimeoutMs}ms 超时重发）');
   }
 
   void _onTimeout() {

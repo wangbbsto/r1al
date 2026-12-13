@@ -48,12 +48,10 @@ void main() {
       expect(sent, [OpOta.prepare, OpOta.start, OpOta.page]);
 
       // 0xB0 / 0xA0 等无关帧不得影响写页等待（红线 8）
-      // BOOT 超时按官方小程序 3000ms（带响应写，整页分包耗时更长）
+      // 超时 1200ms（2.2.16 实测 BOOT 可刷口径，与运行固件同值）
       async.elapse(const Duration(milliseconds: 600));
       c.onRx(Op.gaugeSub, Uint8List(4));
-      async.elapse(const Duration(milliseconds: 2300)); // 累计 2900ms 未超时
-      expect(sent.where((t) => t == OpOta.page).length, 1);
-      async.elapse(const Duration(milliseconds: 200)); // 累计 3100ms → 重发页 0
+      async.elapse(const Duration(milliseconds: 700)); // 超过 1200ms → 重发页 0
       expect(sent.where((t) => t == OpOta.page).length, 2);
 
       // 空 0x57 = ACK（红线 5），推进到下一页

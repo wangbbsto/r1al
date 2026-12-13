@@ -44,6 +44,8 @@ class BleService {
 
   /// 实际使用的分包字节数 = 协商 MTU - 3（官方 2F5BDAB4: chunkSize = mtu-3）
   int _chunkSize = 20;
+  /// 协商 MTU-3 的原始值：BOOT 刷写照 2.2.16 口径用它（iOS 不强制 20B）
+  int _chunkNegotiated = 20;
   int get chunkSize => _chunkSize;
 
   /// 全局写队列：同一时刻只允许一条业务帧占用 BLE 写特征。
@@ -335,9 +337,11 @@ class BleService {
       final negotiated = device.mtuNow;
       // 特控口径：mtu 默认 20，只有 Android 才 setBLEMTU(247)；
       // iOS 不做 MTU 协商，固定 20B 分包（大包会被模块静默丢弃）。
-      _chunkSize = Platform.isAndroid
-          ? ((negotiated > 0 ? negotiated : 23) - 3).clamp(20, 244).toInt()
-          : 20;
+      final chunkAll =
+          ((negotiated > 0 ? negotiated : 23) - 3).clamp(20, 244).toInt();
+      // 2.2.16 口径（实测 BOOT 可刷）：全平台按协商 MTU 分包
+      _chunkNegotiated = chunkAll;
+      _chunkSize = Platform.isAndroid ? chunkAll : 20;
 
       // Android 上服务发现可能不完整：延迟 + 重试 3 次。
       // 提速：首轮 discoverServices 返回后先立即读 servicesList（多数机型此刻
@@ -514,7 +518,9 @@ class BleService {
           _setAuthenticated('boot-no-password');
         } else if (f.data.length >= 18 &&
             !authenticated.value &&
-            !_authRejected) {
+            (otaBootMode || !_authRejected)) {
+          // BOOT 刷写期间不看 _authRejected：2.2.16 实测口径是「首帧有效 0xA0
+          // 即认证」，未认证时模块会接受 0x53 却静默丢弃所有 0x57（页 0 无 ACK）。
           _setAuthenticated('160x1');
         }
       } else if (f.type == Op.gaugeSub) {
@@ -1064,23 +1070,29 @@ class BleService {
 
   Future<void> send(int type, List<int> data) async {
     if (otaBusy) {
-      // 刷写独占链路（刷写 MD 第六节/红线 9）：除了 OTA 自己的
-      // 0x55/0x53/0x57/0x52/0x45，任何业务帧都不许插进页数据分包之间——
-      // 模块按 55 7F 帧头解析时会把整页丢掉，表现为卡在某页等超时。
-      const otaTypes = {
-        OpOta.prepare,
-        OpOta.start,
-        OpOta.page,
-        OpOta.verify,
-        OpOta.done,
-      };
-      if (!otaTypes.contains(type)) return Future<void>.value();
+      if (otaBootMode) {
+        // BOOT 严格照抄 2.2.16（实测可刷）：只丢高频电量轮询，
+        // 其余帧照发。2.6.0 收紧成「只放行 OTA 五帧」后 BOOT 页 0 必失败。
+        if (type == Op.gaugeDisp || type == Op.gaugeSub) {
+          return Future<void>.value();
+        }
+      } else {
+        // 运行固件：保持 2.6.0 的独占口径（只放行 OTA 五帧），行为不变
+        const otaTypes = {
+          OpOta.prepare,
+          OpOta.start,
+          OpOta.page,
+          OpOta.verify,
+          OpOta.done,
+        };
+        if (!otaTypes.contains(type)) return Future<void>.value();
+      }
     }
     final ch = _txChar;
     if (ch == null) throw Exception('未连接');
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
-    final parts = TslFrame.split(frame, _chunkSize);
+    final parts = TslFrame.split(frame, otaBootMode ? _chunkNegotiated : _chunkSize);
     final previous = _writeChain;
     final task = previous.then((_) => _writeParts(ch, parts));
     _writeChain =
@@ -1090,20 +1102,15 @@ class BleService {
 
   Future<void> _writeParts(
       BluetoothCharacteristic ch, List<List<int>> parts) async {
-    // 写类型按官方小程序 tx() 口径分流：
-    //  BOOT（otaBootMode）：writeNoResponse = !(!write || ...)，即特征支持 write 就用
-    //    带响应写（writeType:"write"），逐包 await ATT 确认，模块接收缓冲不会被灌爆。
-    //    这也是小程序刷 BOOT 的实际写法，页 0 无 ACK 的最可能病根。
-    //  运行固件：保持原有无响应写，行为完全不变，避免影响已可用的刷写路径。
-    final withoutResponse = otaBootMode
-        ? !ch.properties.write
-        : ch.properties.writeWithoutResponse;
+    // 写方式严格照抄 2.2.16（实测 BOOT 可刷完且校验通过）：无响应写。
+    // 2.2.14 试过带响应写，BOOT 页 0 被回 0 拒绝，已回退；不要再改回去。
+    final withoutResponse = ch.properties.writeWithoutResponse;
     if (otaBusy && !_otaWriteLogged) {
       _otaWriteLogged = true;
       _debugLog.add('OTA 写路径：parts=${parts.length} '
           '首包=${parts.isEmpty ? 0 : parts.first.length}B '
           'writeType=${withoutResponse ? 'writeNoResponse' : 'write'}'
-          '（${otaBootMode ? 'BOOT 带响应写' : '运行固件无响应写'}）');
+          '（${otaBootMode ? 'BOOT 2.2.16 口径' : '运行固件'}）');
     }
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
@@ -1121,10 +1128,8 @@ class BleService {
               s.contains('disconnect')) {
             rethrow;
           }
-          // 官方 tx()：单包失败重试间隔 30ms；BOOT 走带响应写，沿用官方 30ms，
-          // 运行固件保持原 2ms，行为不变。
-          await Future<void>.delayed(
-              Duration(milliseconds: otaBootMode ? 30 : 2));
+          // 2.2.16 实测口径：单包重试间隔 2ms
+          await Future<void>.delayed(const Duration(milliseconds: 2));
         }
       }
       if (lastErr != null) throw lastErr;
