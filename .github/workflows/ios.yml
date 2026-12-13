@@ -48,6 +48,19 @@ jobs:
         # 所以下面自己从 archive 里取 Runner.app 拼 unsigned ipa。
         run: flutter build ipa --release --no-codesign ${{ steps.defs.outputs.define }}
 
+      - name: Patch bundle id (control)
+        # iOS 没有 Android flavor 概念：控制版必须换 Bundle ID，
+        # 否则和 R1al 同包名会互相覆盖安装。
+        if: ${{ github.event.inputs.control == 'true' }}
+        run: |
+          set -euo pipefail
+          APP=$(find build/ios/archive/Runner.xcarchive/Products/Applications -maxdepth 1 -name 'Runner.app' -type d | head -1)
+          PL="$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.tslcontrol" "$PL"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Tsl控制" "$PL" || /usr/libexec/PlistBuddy -c "Add :CFBundleName string Tsl控制" "$PL"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Tsl控制" "$PL" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Tsl控制" "$PL"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PL"
+
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
