@@ -505,16 +505,16 @@ class BleService {
           uid = Uint8List.fromList(f.data.sublist(4, 18));
           if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
         }
-        // 1.84/多机型实测：部分 TSL9 对正确密码静默接受，只回 1 帧 0xA0；
-        // 因此不能强制 2 帧。但必须先确认本次连接真的发过 0xA8，且没有被
-        // 模块以 0xA8=0 拒绝——否则未授权的配置帧会被误判成“已连接”。
+        // 1.84 口径（《Boot刷写_修复逻辑》2.2.13）：TSL9 对正确密码静默接受，
+        // 不回 0xA8 结果帧、往往只回 1 帧 0xA0；若要求"先发过 0xA8 才认证"，
+        // App 会一直停在未认证态——模块接受 0x53 却静默丢弃所有 0x57（页 0 无 ACK）。
+        // 因此首帧有效 0xA0（≥18B）即认证通过；0xA8=0 明确拒绝优先，拒绝后不再自动认证。
         if (f.data.length >= 18 && !authenticated.value && isBootDevice) {
           // BOOT：官方对「运行固件未就绪」的设备直接放行，不要求密码
           _setAuthenticated('boot-no-password');
         } else if (f.data.length >= 18 &&
             !authenticated.value &&
-            !_authRejected &&
-            _authKeySentThisConnection) {
+            !_authRejected) {
           _setAuthenticated('160x1');
         }
       } else if (f.type == Op.gaugeSub) {
@@ -1088,13 +1088,15 @@ class BleService {
       BluetoothCharacteristic ch, List<List<int>> parts) async {
     // 1.84 的口径：FFF1 支持 writeWithoutResponse 就用无响应写。
     // 2.2.14 改成带响应写后运行固件能过，但 Boot 页 0 被拒且整体很慢，
-    // 说明 Boot 分区不吃带响应写；这里回退，并用 8ms 包间隔做流控。
+    // 说明 Boot 分区不吃带响应写；这里回退。
+    // 2.2.16 最终口径：无节流无响应写 + 写链串行 + 1200ms 短超时 + 写飞行不重发，
+    // 8ms 包间隔只是过渡方案，已撤回（防丢页靠独占链路，不靠包间延迟）。
     final withoutResponse = ch.properties.writeWithoutResponse;
     if (otaBusy && !_otaWriteLogged) {
       _otaWriteLogged = true;
       _debugLog.add('OTA 写路径：parts=${parts.length} '
           '首包=${parts.isEmpty ? 0 : parts.first.length}B '
-          'withoutResponse=$withoutResponse（页间隔 8ms 流控）');
+          'withoutResponse=$withoutResponse（无节流无响应写）');
     }
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
@@ -1116,12 +1118,6 @@ class BleService {
         }
       }
       if (lastErr != null) throw lastErr;
-      // 无响应写没有 ATT 流控：包间必须留 8ms（本注释此前声称有、实际漏了）。
-      // 1026B 页无间隔灌入会把模块 BLE 缓冲吃满，整页被静默丢弃 →
-      // 0x57 无 ACK、页 0 卡死（刷写 MD 故障对照表「整页被丢弃、等超时」）。
-      if (withoutResponse && pi + 1 < parts.length) {
-        await Future<void>.delayed(const Duration(milliseconds: 8));
-      }
     }
   }
 

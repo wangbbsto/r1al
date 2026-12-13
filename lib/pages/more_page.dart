@@ -1582,27 +1582,34 @@ class _OtaPageState extends State<OtaPage> {
       if (go != true) return false;
       if (!mounted) return false;
     }
-    // BOOT 区写坏即变砖（只能 CH340+WCHISPStudio 重烧），不允许跨型号「确认继续」
+    // BOOT 区写坏即变砖（只能 CH340+WCHISPStudio 重烧）：型号不匹配给强警告，
+    // 但按用户要求不硬锁，由用户确认后仍可继续。
     if (isBoot && hw != null && !hw.match) {
-      await showDialog<void>(
+      final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('已阻止刷写'),
+          title: const Text('型号不匹配，慎重刷写'),
           content: Text('BOOT 引导固件与硬件不匹配\r\n\r\n'
               '固件：TSL_${hw.r}\r\n'
               '硬件：TSL_${hw.i}\r\n\r\n'
               'BOOT 区写坏后 App 无法恢复，\r\n'
               '只能拆机用 CH340 + WCHISPStudio 重烧。\r\n\r\n'
-              '运行固件可跨型号试刷，BOOT 不可以。'),
+              '确认型号无误后再继续。'),
           actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
             FilledButton(
-                onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('我已知晓风险，继续')),
           ],
         ),
       );
-      return false;
+      if (go != true) return false;
+      if (!mounted) return false;
     }
-    if (hw != null && !hw.match) {
+    // BOOT 不匹配已在上面弹过强警告，这里只处理运行固件，避免重复弹窗
+    if (!isBoot && hw != null && !hw.match) {
       // 官方：识别到固件与硬件不匹配 → 警告弹窗（仍允许确认）
       return showDialog<bool>(
         context: context,
@@ -1681,84 +1688,99 @@ class _OtaPageState extends State<OtaPage> {
     // 刷写独占链路：屏蔽 0xD0/0xB0 轮询帧（首页 500ms 电量轮询会插进页分包）
     BleService.otaBusy = true;
 
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) {
-      _toast('未获取到设备ID，请重新连接设备');
-      BleService.otaBusy = false; // 出口必须复位，否则业务帧一直被丢弃
-      ble.ble.resumeGauge();
-      return;
-    }
-    final isApp = isBoot ? 0 : 1;
-    final cfg = ble.ble.configBytes;
-    final hwVer = (cfg != null && cfg.isNotEmpty) ? cfg[0] : null;
-    final builder = OtaBuilder(pageSize: _kPageSize, uid: uid, isApp: isApp);
-    setState(() {
-      _running = true;
-      _progress = 0;
-      _status = '开始刷写…';
-      _forceBootActive = false;
-    });
-    _ctrl = OtaController(
-      builder: builder,
-      onSend: (type, data) => ble.ble.send(type, data),
-      onLog: (m) => _log(m),
-      onProgress: (p) {
-        if (mounted) setState(() => _progress = p);
-      },
-      onAwaitReconnect: () {
-        setState(() => _forceBootActive = true);
-        _waitReconnect();
-      },
-      // 官方 K()：刷 BOOT 同样先发 0x55(isApp=0) 探测——响应 [1] 直接写页；
-      // 响应 [0] → 状态机报"模块处于升级模式，只能升级运行固件"。不跳过 prepare。
-      // 官方 z()：每 5 页存断点进度（tsl_ota_session）
-      onCheckpoint: (cp) => _saveCheckpoint(cp),
-      hwVer: hwVer,
-      onFinished: (ok, msg) async {
-        if (ok) {
-          // 刷写完成：自动重连缓存设备（模块重启需要几秒，内部按 4s×10 重试）
-          ble.ble.scheduleAutoReconnect();
-          unawaited(_watchBootAfterFlash()); // 刷完可能已进升级模式，2–5 秒内提示
-          await _clearSession(await SharedPreferences.getInstance());
-          // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本
-          await _recordFlashVersion();
-          // 官方 updateok：升级完成上报服务器（尽力而为）
-          if (!_fileName.startsWith('官方OTA')) {
-            unawaited(_notifyUpdateOk(isApp));
+    // 启动前任何出口（UID 缺失、异常）都必须复位 otaBusy/gauge；
+    // 启动成功后由 onFinished 统一复位（不能在 finally 里提前复位，否则闸门失效）。
+    var otaStarted = false;
+    try {
+      final uid = ble.uid;
+      if (uid == null || uid.length < 12) {
+        _toast('未获取到设备ID，请重新连接设备');
+        return;
+      }
+      final isApp = isBoot ? 0 : 1;
+      final cfg = ble.ble.configBytes;
+      final hwVer = (cfg != null && cfg.isNotEmpty) ? cfg[0] : null;
+      final builder = OtaBuilder(pageSize: _kPageSize, uid: uid, isApp: isApp);
+      setState(() {
+        _running = true;
+        _progress = 0;
+        _status = '开始刷写…';
+        _forceBootActive = false;
+      });
+      _ctrl = OtaController(
+        builder: builder,
+        onSend: (type, data) => ble.ble.send(type, data),
+        onLog: (m) => _log(m),
+        onProgress: (p) {
+          if (mounted) setState(() => _progress = p);
+        },
+        onAwaitReconnect: () {
+          setState(() => _forceBootActive = true);
+          _waitReconnect();
+        },
+        // 官方 K()：刷 BOOT 同样先发 0x55(isApp=0) 探测——响应 [1] 直接写页；
+        // 响应 [0] → 状态机报"模块处于升级模式，只能升级运行固件"。不跳过 prepare。
+        // 官方 z()：每 5 页存断点进度（tsl_ota_session）
+        onCheckpoint: (cp) => _saveCheckpoint(cp),
+        hwVer: hwVer,
+        onFinished: (ok, msg) async {
+          if (ok) {
+            // 刷写完成：自动重连缓存设备（模块重启需要几秒，内部按 4s×10 重试）
+            ble.ble.scheduleAutoReconnect();
+            unawaited(_watchBootAfterFlash()); // 刷完可能已进升级模式，2–5 秒内提示
+            await _clearSession(await SharedPreferences.getInstance());
+            // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本
+            await _recordFlashVersion();
+            // 官方 updateok：升级完成上报服务器（尽力而为）
+            if (!_fileName.startsWith('官方OTA')) {
+              unawaited(_notifyUpdateOk(isApp));
+            }
           }
-        }
-        // 恢复 gauge 保活（刷运行固件时已断开→refs 清零，恢复为空操作）
-        ble.ble.resumeGauge();
-        BleService.otaBusy = false;
-        if (!mounted) return;
-        setState(() {
-          _running = false;
-          _forceBootActive = false;
-          _status = ok ? '刷写成功' : '刷写失败';
-        });
-        // 官方 onOtaState：done 且 forceBootMode → exit + 提示 + 跳蓝牙页
-        if (ok && ForceBoot.isModeActive()) {
-          await ForceBoot.exit();
+          // 恢复 gauge 保活（刷运行固件时已断开→refs 清零，恢复为空操作）
+          ble.ble.resumeGauge();
+          BleService.otaBusy = false;
           if (!mounted) return;
-          _toast('升级完成，已退出强制升级模式');
-          rootTab.value = 1;
-          Navigator.of(context).popUntil((r) => r.isFirst);
-          return;
+          setState(() {
+            _running = false;
+            _forceBootActive = false;
+            _status = ok ? '刷写成功' : '刷写失败';
+          });
+          // 官方 onOtaState：done 且 forceBootMode → exit + 提示 + 跳蓝牙页
+          if (ok && ForceBoot.isModeActive()) {
+            await ForceBoot.exit();
+            if (!mounted) return;
+            _toast('升级完成，已退出强制升级模式');
+            rootTab.value = 1;
+            Navigator.of(context).popUntil((r) => r.isFirst);
+            return;
+          }
+          showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text(ok ? '成功' : '失败'),
+              content: Text(msg),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx), child: const Text('好')),
+              ],
+            ),
+          );
+        },
+      );
+      _ctrl!.start(bin);
+      otaStarted = true;
+    } finally {
+      if (!otaStarted) {
+        BleService.otaBusy = false;
+        ble.ble.resumeGauge();
+        if (mounted) {
+          setState(() {
+            _running = false;
+            _forceBootActive = false;
+          });
         }
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: Text(ok ? '成功' : '失败'),
-            content: Text(msg),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx), child: const Text('好')),
-            ],
-          ),
-        );
-      },
-    );
-    _ctrl!.start(bin);
+      }
+    }
   }
 
   /// 官方 notifyUpdateOk：升级完成上报服务器（fun=updateok）
@@ -2045,8 +2067,26 @@ class _OtaPageState extends State<OtaPage> {
           '警告：物理 0x8000 首字节=0x${e[0].toRadixString(16)}（非 0x6F；读取结果请自行甄别）');
       return false;
     }
-    _dumpLog('通道自检通过：物理 0x8000 首字节=0x6F（原厂固件，可读区间 0x1000 起）');
+    _dumpLog('通道自检通过：物理 0x8000 首字节=0x6F（原厂固件，可读区间 0x0000 起）');
     return true;
+  }
+
+  /// 地址 → 0x52 页序号：≥0x1000 沿用官方映射（物理 0x1000=seq0）；
+  /// 前 4K 引导区（0x0000~0x1000）为试读扩展，页号从 0 起算，不影响既有区间。
+  int _dumpSeqForAddr(int addr) => addr < _dumpBase
+      ? addr ~/ _dumpPageBytes
+      : (addr - _dumpBase) ~/ _dumpPageBytes;
+
+  /// 读页诊断日志：首 16B hex + 全 00/全 FF 统计（判断读回是否为空页）
+  void _dumpPageLog(int seq, int addr, Uint8List page) {
+    final head = page
+        .sublist(0, 16)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join(' ');
+    final all00 = page.every((b) => b == 0);
+    final allFF = page.every((b) => b == 0xFF);
+    _dumpLog('seq=$seq 物理0x${addr.toRadixString(16)} 首16B: $head'
+        '${all00 ? '（整页全 00）' : allFF ? '（整页全 FF）' : ''}');
   }
 
   static const int _dumpPageBytes = 1024; // 官方 _=1024
@@ -2100,8 +2140,8 @@ class _OtaPageState extends State<OtaPage> {
       _toast('地址区间无效（16 进制）');
       return;
     }
-    if (a < _dumpBase || r > _dumpMax) {
-      _toast('原厂固件可读区间 0x1000~0x78000（前 4KB 引导页读不到）');
+    if (a < 0 || r > _dumpMax) {
+      _toast('可读区间 0x0000~0x78000（起始地址允许填 0）');
       return;
     }
     if ((a - _dumpBase) % _dumpPageBytes != 0 ||
@@ -2120,7 +2160,7 @@ class _OtaPageState extends State<OtaPage> {
       _dumpTotal = r - a;
       _dumpPos = 0;
       _dumpBuf = Uint8List(_dumpTotal);
-      _dumpSeq = (a - _dumpBase) ~/ _dumpPageBytes;
+      _dumpSeq = _dumpSeqForAddr(a);
       _dumpSeqEnd = _dumpSeq + _dumpTotal ~/ _dumpPageBytes;
       _dumpLog(
           '区间 0x${a.toRadixString(16)}~0x${r.toRadixString(16)}，共 ${_dumpTotal ~/ _dumpPageBytes} 页 / $_dumpTotal 字节');
@@ -2169,6 +2209,9 @@ class _OtaPageState extends State<OtaPage> {
     _dumpReadPage(e).then((page) {
       if (!mounted || !_dumpRunning) return;
       _dumpBuf!.setRange(_dumpPos, _dumpPos + page.length, page);
+      if (e < 4 || e % 16 == 0) {
+        _dumpPageLog(e, _dumpStartInt + _dumpPos, page);
+      }
       _dumpPos += _dumpPageBytes;
       _dumpSeq++;
       setState(() {
@@ -2741,7 +2784,7 @@ class _OtaPageState extends State<OtaPage> {
             const SizedBox(height: 4),
             Text(
                 '可读回模块原厂固件生成 BIN 备份\r\n'
-                '区间 0x1000~0x78000，前 4KB 引导页读不到',
+                '区间 0x0000~0x78000，起始可填 0（含前 4K 引导区试读）',
                 style: TextStyle(fontSize: 12, color: R1Theme.sub)),
             const SizedBox(height: 10),
             Wrap(
