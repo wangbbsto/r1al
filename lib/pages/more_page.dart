@@ -646,6 +646,11 @@ class _OtaPageState extends State<OtaPage> {
 
   // 刷写源（本地升级选的文件名，用于版本记录）
   String _fileName = '';
+
+  /// 本次刷写的目标设备 UID（24hex），在启动前抓取。
+  /// 刷运行固件会断链重启、ble.uid 被清空，成功回调里再取就永远是 null，
+  /// 这正是「刷完版本号不更新」的直接原因。
+  String _flashUidHex = '';
   bool _running = false;
   bool _downloading = false; // 官方 downloading：服务器下载中
   bool _forceBootActive = false;
@@ -1533,6 +1538,14 @@ class _OtaPageState extends State<OtaPage> {
     final confirmed = await _confirmFlash(tag, isBoot, bin: bin);
     if (confirmed != true || !mounted) return;
 
+    // 先抓住目标设备 UID：刷运行固件会断链重启，之后 ble.uid 就是 null 了
+    final uidNow = ble.uid;
+    _flashUidHex = (uidNow != null && uidNow.length >= 12)
+        ? uidNow
+            .sublist(0, 12)
+            .map((x) => x.toRadixString(16).padLeft(2, '0'))
+            .join()
+        : '';
     // 暂停 gauge 保活，避免 0xB0 帧在写页期间插入（尤其刷 BOOT 时 BLE 不断）
     ble.ble.suspendGauge();
     // 刷写独占链路：屏蔽 0xD0/0xB0 轮询帧（首页 500ms 电量轮询会插进页分包）
@@ -1582,7 +1595,17 @@ class _OtaPageState extends State<OtaPage> {
             unawaited(_watchBootAfterFlash()); // 刷完可能已进升级模式，2–5 秒内提示
             await _clearSession(await SharedPreferences.getInstance());
             // 官方 saveModuleVer：刷写成功后按固件文件名记录真实版本
-            await _recordFlashVersion();
+            await _recordFlashVersion(isBoot: isBoot);
+            // 立刻把刚记录的文件名版本读回界面（此刻 configBytes 常为 null，
+            // 不能走 _loadVersions，否则会先闪成 --）
+            final shown = await loadModuleVersionText(
+              frameByte: 0x1000,
+              uidHex: _flashUidHex,
+              isFw: !isBoot,
+            );
+            if (mounted) {
+              setState(() => isBoot ? _btVer = shown : _fwVer = shown);
+            }
             // 官方 updateok：升级完成上报服务器（尽力而为）
             if (!_fileName.startsWith('官方OTA')) {
               unawaited(_notifyUpdateOk(isApp));
@@ -1592,6 +1615,8 @@ class _OtaPageState extends State<OtaPage> {
           ble.ble.resumeGauge();
           BleService.otaBusy = false;
           BleService.otaBootMode = false;
+          // 刷写期间 connect 的握手帧被闸门丢掉了，这里补一次，让订阅立刻恢复
+          ble.ble.kickAuthIfNeeded();
           if (!mounted) return;
           setState(() {
             _running = false;
@@ -1766,9 +1791,10 @@ class _OtaPageState extends State<OtaPage> {
   /// 官方 saveModuleVer 对齐：刷写成功后按固件文件名记录真实版本
   ///   存 SharedPreferences 'tsl_fwvers' = {uid: {fw: ver, bt: ver}}
   ///   （key 与官方 w='tsl_fwvers' 一致；主程序→fw、BOOT→bt）
-  Future<void> _recordFlashVersion() async {
-    final uid = ble.uid;
-    if (uid == null || uid.length < 12) return;
+  Future<void> _recordFlashVersion({required bool isBoot}) async {
+    // 用刷写开始前抓的 UID：刷运行固件成功后 ble.uid 已被断链清空
+    final uidHex = _flashUidHex;
+    if (uidHex.isEmpty) return;
     final name = _fileName;
     final m = RegExp(r'(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?').firstMatch(name);
     if (m == null) return;
@@ -1782,13 +1808,10 @@ class _OtaPageState extends State<OtaPage> {
     final c = m.group(3) == null ? 0 : n(m.group(3)!);
     final ver = (((a << 4) | (b & 15)) << 8) | (c & 255);
     if (ver <= 0) return;
-    // 官方 deviceInfo.id = byte4..15（12B → 24hex）。ble.uid 是帧 byte4..17（14B），
-    // 取前 12B，与 _loadVersionCached 里生成的 key 一致，
-    // 保证刷写后版本记录能命中。
-    final uidHex = uid
-        .sublist(0, 12)
-        .map((x) => x.toRadixString(16).padLeft(2, '0'))
-        .join();
+    // 用户口径：刷什么显示什么 —— 文件名是唯一权威，立刻同时写两份缓存：
+    //   tsl_fwvers（刷写记录，兼容旧版）
+    //   tsl_ver_known_v1（显示实际读的那份，不写它就永远停在旧值）
+    await verWriteKnown(uidHex, !isBoot, ver);
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString('tsl_fwvers');
@@ -1803,7 +1826,10 @@ class _OtaPageState extends State<OtaPage> {
             'fw': 0,
             'bt': 0,
           };
-      if (_status.contains('BOOT') || _fileName.endsWith('-BOOT')) {
+      // 归档只认调用方传入的 isBoot：以前用 _status.contains('BOOT') 判断，
+      // 而状态机每次 0x55 应答 [1] 都会打「0x55 允许（BOOT 直接写页）」，
+      // 会把手刷的主控版本错记进 bt。
+      if (isBoot) {
         e['bt'] = ver; // BOOT 引导固件
       } else {
         e['fw'] = ver; // 主程序固件

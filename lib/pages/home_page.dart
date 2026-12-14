@@ -7,6 +7,7 @@ import '../core/ui.dart';
 
 import '../app.dart';
 import '../core/flavor.dart';
+import '../core/ble/ble_service.dart';
 import '../core/proto/battery.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
@@ -53,11 +54,24 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 上次重发 0xD0[1] 维护快照订阅的时间（防止每 tick 都重发）
   DateTime? _bmsRebuildAt;
 
+  /// 最近一次收到任意业务回包的时间：链路看门狗据此判定"真的没数据"
+  DateTime? _lastAnyRxAt;
+
+  /// 上次看门狗重连时间（60s 节流）
+  DateTime? _lastReconnectAt;
+
   /// 多久没有 0xD0 回包就判定订阅失效并重建
   static const Duration _bmsStale = Duration(seconds: 3);
 
-  /// 多久没有 0xA0 就主动查一次（CAN 状态刷新周期）
-  static const Duration _infoStale = Duration(seconds: 4);
+  /// 多久没有 0xA0 就主动查一次（CAN 状态刷新周期）。
+  /// 2s：这帧不受认证闸门影响，既是 CAN 状态来源，也是认证掉线后的自愈探针。
+  static const Duration _infoStale = Duration(seconds: 2);
+
+  /// 链路看门狗：这么久一个回包都没有（不是"没认证"，是真没数据）就重连一次
+  static const Duration _rxDead = Duration(seconds: 12);
+
+  /// 看门狗重连最小间隔，避免抖动时反复断连
+  static const Duration _reconnectGap = Duration(seconds: 60);
 
   /// 官方 index 页快捷项：id → 标签、toggle 功能码
   static const _quick = <(String, String, int)>[
@@ -155,7 +169,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 「电池信息卡住不动」和「CAN 状态偶尔才对」的来源。
   /// 现在定时器常驻，tick 内部自己判断能不能发，并带掉线自愈。
   void _startBms() {
-    if (_bmsTimer != null) return;
+    // 定时器被 cancel 过但字段非 null 时也要能重建，否则永久停摆
+    if (_bmsTimer != null && _bmsTimer!.isActive) return;
+    _bmsTimer?.cancel();
     if (ble.ble.isConnected && ble.ble.authenticated.value) _kickBms();
     _bmsTimer =
         Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
@@ -173,29 +189,72 @@ class _HomePageState extends State<HomePage> with RouteAware {
     unawaited(ble.ble.queryInfo().catchError((Object _) {}));
   }
 
-  /// 首页心跳（500ms）：取 BMS 总览 + 两项掉线自愈
+  /// 首页心跳（500ms）。
+  ///
+  /// 设计口径（用户要求）：**只要在首页就持续订阅**，不再用「认证成功」当总开关。
+  /// 之前 tick 第一步就 `!authenticated → return`，一旦认证没补上，0xB0/0xD0/0xA0
+  /// 全部停发，界面永久冻结，只能靠手动下拉唤醒。
+  ///
+  /// 但也不能无脑全发：未认证时向模块发业务帧会诱发 0xA8=254，而 254 会把本轮
+  /// 自动认证锁死（ble_service 0xA8 分支），反而更糟。所以按帧分级：
+  ///   0xA0 设备信息查询 —— 不受认证影响，常发，既是 CAN 状态来源，也是认证自愈探针；
+  ///   0xD0/0xB0 电量电池帧 —— 认证通过后由心跳立刻补发（_onAuthChanged → _kickBms）。
+  /// 结果：CAN 一直在刷；电池最坏 2s 回来；都不用用户动手。
   void _tick() {
-    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    if (!ble.ble.isConnected) return;
     final now = DateTime.now();
-    // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）
-    _pollBms();
-    // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
-    final bmsLost =
-        _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
-    if (bmsLost &&
-        (_bmsRebuildAt == null ||
-            now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
-      _bmsRebuildAt = now;
-      unawaited(
-        ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
-      );
+    final authed = ble.ble.authenticated.value;
+    if (authed) {
+      // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）
+      _pollBms();
+      // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
+      final bmsLost =
+          _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
+      if (bmsLost &&
+          (_bmsRebuildAt == null ||
+              now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
+        _bmsRebuildAt = now;
+        unawaited(
+          ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
+        );
+      }
     }
-    // ③ CAN 状态：4s 没有 0xA0 就主动查询。CAN1/2/3 位只在 0xA0 帧里，
-    //    不轮询就会一直停在连接那一刻的状态。
+    // ③ CAN 状态：2s 没有 0xA0 就主动查询（不看认证）。
+    //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还会自动完成认证，把 ① ② 一起救活。
     if (_lastA0At == null || now.difference(_lastA0At!) > _infoStale) {
       _lastA0At = now; // 先记时间：回包丢了也不会每 500ms 轰炸模块
       unawaited(ble.ble.queryInfo().catchError((Object _) {}));
     }
+    // ④ 链路看门狗：12s 一个回包都没有 → 重置写队列并重连一次（60s 节流）。
+    //    覆盖 BLE 假连接、写队列挂死、模块侧静默停机这些「发帧也发不出去」的情况。
+    _linkWatchdog(now);
+  }
+
+  void _linkWatchdog(DateTime now) {
+    if (BleService.otaBusy) return; // 刷写期间业务帧本来就被闸门丢，不能误判
+    final base = _lastAnyRxAt ?? _bmsRebuildAt;
+    if (base == null) return;
+    if (now.difference(base) < _rxDead) return;
+    if (_lastReconnectAt != null &&
+        now.difference(_lastReconnectAt!) < _reconnectGap) {
+      return;
+    }
+    final addr = ble.ble.deviceAddress.value;
+    if (addr.isEmpty) return;
+    _lastReconnectAt = now;
+    _lastAnyRxAt = now; // 重置基准，避免重连期间反复触发
+    unawaited(_reconnectLink(addr));
+  }
+
+  Future<void> _reconnectLink(String addr) async {
+    try {
+      ble.ble.resetWriteChain(); // 写队列挂死时先解锁，否则重连后仍发不出去
+      await ble.ble.disconnect();
+      await ble.ble.autoReconnect(
+        addr,
+        timeout: const Duration(seconds: 20),
+      );
+    } catch (_) {}
   }
 
   /// 下拉刷新：重新拉一次设备状态（0xA0）+ 电量/续航（0xB0）+ BMS 总览（0xD0）。
@@ -207,7 +266,10 @@ class _HomePageState extends State<HomePage> with RouteAware {
       return;
     }
     if (!ble.ble.authenticated.value) {
-      _toast('正在验证，请稍候');
+      // 不看认证：照样发一次设备信息查询（回包会自动完成认证），
+      // 只是 0xB0/0xD0 要等认证通了才有数据
+      unawaited(ble.ble.queryInfo().catchError((Object _) {}));
+      _toast('正在验证，已重新拉取设备状态');
       return;
     }
     await ble.ble.refreshGauge();
@@ -216,6 +278,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     } catch (_) {}
     _startBms();
     _kickBms();
+    _lastAnyRxAt = DateTime.now();
     if (!mounted) return;
     _toast('状态已刷新');
     await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -236,6 +299,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
   void _onFrame(({int type, Uint8List data}) f) {
     // 0xA0 设备信息帧带快捷项真实状态；0xB0 更新电量公里数模块
     // 收包时间戳：tick 据此判断订阅是否掉了
+    _lastAnyRxAt = DateTime.now(); // 链路看门狗：任何回包都算活着
     if (f.type == Op.queryInfo) _lastA0At = DateTime.now();
     if (f.type == Op.gaugeDisp && f.data.length >= 4) {
       _lastBmsAt = DateTime.now();

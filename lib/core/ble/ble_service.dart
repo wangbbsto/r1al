@@ -1380,6 +1380,19 @@ class BleService {
     _gaugeKeepAlive = null;
   }
 
+  /// 写队列解锁：无响应写偶尔不回回调，会让整条 _writeChain 永久挂起，
+  /// 表现为「发什么都发不出去」。看门狗重连前先重置一次。
+  void resetWriteChain() {
+    _writeChain = Future<void>.value();
+  }
+
+  /// 刷写结束后补一次握手（未认证才发）：刷写期间 connect 的握手帧被
+  /// otaBusy 闸门丢掉，不补的话业务订阅要等下次手动重连才恢复。
+  void kickAuthIfNeeded() {
+    if (!connected.value || authenticated.value) return;
+    unawaited(_sendHandshake());
+  }
+
   /// OTA 刷机结束（成功/失败）：恢复 gauge 保活（仍有引用且已连接时）。
   void resumeGauge() {
     _gaugeSuspended = false;
