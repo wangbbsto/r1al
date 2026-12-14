@@ -162,6 +162,16 @@ class BleService {
   /// 最近一次收到的 0xA0 配置帧 payload（TSL9 76B 参数表），供首页开关/参数页读取
   Uint8List? configBytes;
 
+  /// CAN1/2/3 连接位（0xA0 byte23）。
+  ///
+  /// 单独缓存而不是每次读 configBytes[23]：主动查询回包常常是 18~23B 的短帧，
+  /// 根本没有 byte23；断链时 configBytes 还会被清空。两者都会让首页三个点
+  /// 一会儿亮一会儿灭。这里只接受 >23B 的有效帧，断开也不清零。
+  int canBits = 0;
+
+  /// [canBits] 是否已由有效帧写入过（区分「从未收到」和「收到但三位都是 0」）
+  bool canBitsValid = false;
+
   /// 最近一次 0xB0 车辆状态帧解析结果（首页电量模块/仪表盘共用缓存）
   GaugeState? lastGauge;
 
@@ -472,8 +482,7 @@ class BleService {
           _authWindowTimer?.cancel();
           _authProbeTimer?.cancel();
     _silentAcceptTimer?.cancel();
-          _gaugeKeepAlive?.cancel();
-          _gaugeKeepAlive = null;
+          // 密码被拒只影响写操作：不能掐掉电量订阅，否则界面从此停更
           if (_lastSubmittedKey != kDefaultBleKey) {
             unawaited(
                 clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
@@ -492,8 +501,7 @@ class BleService {
           _authWindowTimer?.cancel();
           _authProbeTimer?.cancel();
     _silentAcceptTimer?.cancel();
-          _gaugeKeepAlive?.cancel();
-          _gaugeKeepAlive = null;
+          // 同上：254 也不能停订阅（用户口径：不管认证，首页一直订阅）
           unawaited(clearPasswordFor(_lastInfo?.address ?? deviceAddress.value));
         }
         if (status == 255 && !authenticated.value) {
@@ -539,6 +547,11 @@ class BleService {
                   f.data[17] == uid![13]);
           if (!(tailAllZero && hasRealTail) && sameUid) {
             configBytes = Uint8List.fromList(f.data);
+            // 只认带 byte23 的完整帧，短帧不得把 CAN 位清零
+            if (f.data.length >= 24) {
+              canBits = f.data[23];
+              canBitsValid = true;
+            }
           }
         }
         // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
@@ -1402,8 +1415,8 @@ class BleService {
   Future<void> acquireGauge() async {
     final first = _gaugeRefs == 0;
     _gaugeRefs++;
-    // 未认证不发 0xB0：未认证时发业务订阅会诱发模块回 0xA8=254。
-    if (first && authenticated.value) {
+    // 不看认证：0xB0 是只读订阅，未认证也照发（用户口径：在首页就持续订阅）。
+    if (first) {
       try {
         await _gaugeTx(1);
       } catch (_) {}
@@ -1413,10 +1426,10 @@ class BleService {
   }
 
   void _maybeStartGauge() {
+    // 不再要求 authenticated：认证失败/未走完不能让电量永久停更
     if (!_gaugeSuspended &&
         _gaugeRefs > 0 &&
         connected.value &&
-        authenticated.value &&
         _gaugeKeepAlive == null) {
       _startGaugeKeepAlive();
     }
@@ -1428,12 +1441,7 @@ class BleService {
   void _startGaugeKeepAlive() {
     _gaugeKeepAlive?.cancel();
     _gaugeKeepAlive = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      if (_gaugeSuspended ||
-          _gaugeRefs <= 0 ||
-          !connected.value ||
-          !authenticated.value) {
-        return;
-      }
+      if (_gaugeSuspended || _gaugeRefs <= 0 || !connected.value) return;
       _gaugeTx(1).catchError((_) {});
     });
     _gaugeTx(1).catchError((_) {}); // 立即补发订阅
@@ -1441,7 +1449,7 @@ class BleService {
 
   /// 手动刷新：已订阅状态下立即补发 0xB0[1] 并重启保活计时（不改引用计数）
   Future<void> refreshGauge() async {
-    if (!connected.value || !authenticated.value || _gaugeRefs <= 0) return;
+    if (!connected.value || _gaugeRefs <= 0) return;
     try {
       await _gaugeTx(1);
     } catch (_) {}

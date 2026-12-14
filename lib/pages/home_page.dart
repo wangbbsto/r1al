@@ -126,9 +126,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     }
     // 0xB0 订阅补启动由 ble_service 在认证成功时统一处理，
     // 这里只负责界面刷新（避免重复 acquire 破坏引用计数）
-    if (ble.ble.connected.value && ble.ble.authenticated.value) {
-      _kickBms();
-    }
+    if (ble.ble.connected.value) _kickBms(); // 不看认证
     _startBms(); // 幂等：已在跑就不重建，未连接时 tick 内部自行跳过
     if (mounted) setState(() {});
   }
@@ -172,7 +170,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     // 定时器被 cancel 过但字段非 null 时也要能重建，否则永久停摆
     if (_bmsTimer != null && _bmsTimer!.isActive) return;
     _bmsTimer?.cancel();
-    if (ble.ble.isConnected && ble.ble.authenticated.value) _kickBms();
+    if (ble.ble.isConnected) _kickBms(); // 不看认证
     _bmsTimer =
         Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
   }
@@ -180,7 +178,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 强制重建一轮订阅：0xD0[1] 启动模块侧快照 + 立即取一帧 + 查一次设备信息。
   /// 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：孤立 [2] 会被忽略。
   void _kickBms() {
-    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    // 不看认证：0xB0/0xD0 都是只读帧，未认证也要发
+    if (!ble.ble.isConnected) return;
     _bmsRebuildAt = DateTime.now();
     unawaited(
       ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
@@ -203,32 +202,31 @@ class _HomePageState extends State<HomePage> with RouteAware {
   void _tick() {
     if (!ble.ble.isConnected) return;
     final now = DateTime.now();
-    final authed = ble.ble.authenticated.value;
-    if (authed) {
-      // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）
-      _pollBms();
-      // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
-      final bmsLost =
-          _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
-      if (bmsLost &&
-          (_bmsRebuildAt == null ||
-              now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
-        _bmsRebuildAt = now;
-        unawaited(
-          ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
-        );
-      }
+    // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）。
+    //    **不看认证**——用户口径是「只要在首页就持续订阅」，认证没走完
+    //    不能让电压/电流/温度停在最后一帧。
+    _pollBms();
+    // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
+    final bmsLost =
+        _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
+    if (bmsLost &&
+        (_bmsRebuildAt == null ||
+            now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
+      _bmsRebuildAt = now;
+      unawaited(
+        ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
+      );
     }
-    // ③ CAN 状态：2s 没有 0xA0 就主动查询（不看认证）。
-    //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还会自动完成认证，把 ① ② 一起救活。
+    // ③ CAN 状态：2s 没有 0xA0 就主动查询（同样不看认证）。
+    //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还能顺带把认证补上。
     if (_lastA0At == null || now.difference(_lastA0At!) > _infoStale) {
       _lastA0At = now; // 先记时间：回包丢了也不会每 500ms 轰炸模块
       unawaited(ble.ble.queryInfo().catchError((Object _) {}));
     }
     // ④ 链路看门狗：12s 一个回包都没有 → 重置写队列并重连一次（60s 节流）。
-    //    覆盖 BLE 假连接、写队列挂死、模块侧静默停机这些「发帧也发不出去」的情况。
     _linkWatchdog(now);
   }
+
 
   void _linkWatchdog(DateTime now) {
     if (BleService.otaBusy) return; // 刷写期间业务帧本来就被闸门丢，不能误判
@@ -265,13 +263,6 @@ class _HomePageState extends State<HomePage> with RouteAware {
       _toast('未连接模块，请先在「设备」页连接');
       return;
     }
-    if (!ble.ble.authenticated.value) {
-      // 不看认证：照样发一次设备信息查询（回包会自动完成认证），
-      // 只是 0xB0/0xD0 要等认证通了才有数据
-      unawaited(ble.ble.queryInfo().catchError((Object _) {}));
-      _toast('正在验证，已重新拉取设备状态');
-      return;
-    }
     await ble.ble.refreshGauge();
     try {
       await ble.ble.queryInfo();
@@ -285,7 +276,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
   }
 
   void _pollBms() {
-    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    if (!ble.ble.isConnected) return; // 不看认证
     unawaited(
       ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
     );
@@ -685,6 +676,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   /// CAN 总线状态位（官方 byte23：bit0 CAN1、bit1 CAN2、bit2 CAN3、bit3 新车型）
   int get _canBits {
+    // 读独立缓存：短帧/断链清 configBytes 都不会把三个点清零，
+    // 这样 CAN 灯只会随真实状态变，不会来回跳。
+    if (ble.ble.canBitsValid) return ble.ble.canBits;
     final cfg = ble.ble.configBytes;
     if (cfg == null || cfg.length < 24) return 0;
     return cfg[23];
