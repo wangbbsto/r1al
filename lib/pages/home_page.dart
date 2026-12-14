@@ -79,7 +79,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
   static const Duration _reconnectGap = Duration(seconds: 120);
 
   /// 电池/电量字段多久没更新就显示 --（不留冻结的假数据）
-  static const Duration _bmsCold = Duration(seconds: 8);
+  static const Duration _bmsCold = Duration(seconds: 5);
 
   /// UI 心跳：每秒重绘一次，让「数据过期 → --」这种状态变化能被看见
   DateTime? _lastUiTickAt;
@@ -295,9 +295,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   void _pollBms() {
     if (!ble.ble.isConnected) return; // 不看认证
-    unawaited(
-      ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
-    );
+    // 走轮询单槽：不排队、不等回执，写通道卡住也拖不住它
+    unawaited(ble.ble.sendPoll(Op.gaugeDisp, const [2]));
   }
 
   /// 设备信息帧刷新（0xA0 到达 / 启动时从缓存回填）

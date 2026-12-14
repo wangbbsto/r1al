@@ -66,6 +66,12 @@ class BleService {
   int _txFailStreak = 0;
   DateTime? _lastGattRecoverAt;
 
+  /// 轮询帧单槽（深度 1）。0xA0/0xB0/0xD0 的语义都是「我要最新值」，
+  /// 天然幂等：新请求直接覆盖还没发出去的旧请求，队列深度恒为 ≤1，
+  /// 结构上不可能积压，也就不存在「一条卡住全堵」。
+  ({int type, List<int> data})? _pollSlot;
+  Timer? _pollPump;
+
   /// UUID 归一化比较：兼容 16/32/128-bit 短格式与完整格式。
   /// 例如 'fff0' 与 '0000FFF0-0000-1000-8000-00805F9B34FB' 视为相等。
   static bool uuidEq(String a, String b) {
@@ -715,7 +721,9 @@ class BleService {
   Future<void> _sendHandshake() async {
     handshakeOk = false;
     try {
-      await queryInfo();
+      // 握手要保序（0xA0 写出去之后 200ms 才发密码），所以走命令链，
+      // 不走 sendPoll 的"立即返回"通道
+      await send(Op.queryInfo, const []);
       if (isBootDevice) {
         // TSL6/8/9-BOOT：引导固件没有密码校验，查一次设备信息即可
         handshakeOk = true;
@@ -1250,6 +1258,50 @@ class BleService {
     return task;
   }
 
+  /// 轮询帧发送：**单槽覆盖 + 不等回执**，永不排队、永不挂死。
+  ///
+  /// 为什么不等回执：无响应写的 `await` 等的是"平台层把数据交给蓝牙栈"，
+  /// 而这个回调恰恰是会丢的那个东西。丢了 `await` 就永远挂着，
+  /// 整条写链跟着死。轮询帧不等它，就永远不会被它挂住。
+  /// 丢帧无所谓：下一拍会带新的请求，值永远是最新的。
+  ///
+  /// 命令帧（快捷指令、配置写、OTA）仍走 [send] 的串行链 + 超时，保序不变。
+  Future<void> sendPoll(int type, List<int> data) async {
+    if (otaBusy) return; // 刷写期间与 send 闸门同口径：一律不发
+    _pollSlot = (type: type, data: List<int>.from(data));
+    _ensurePollPump();
+  }
+
+  void _ensurePollPump() {
+    if (_pollPump != null) return;
+    // 空闲时不留常驻 timer：只在有请求时起一拍
+    _pollPump = Timer(const Duration(milliseconds: 30), () {
+      _pollPump = null;
+      _pumpPoll();
+      if (_pollSlot != null) _ensurePollPump();
+    });
+  }
+
+  void _pumpPoll() {
+    final slot = _pollSlot;
+    _pollSlot = null; // 先摘下来：发不出去也不重试，下一拍自然有新的
+    if (slot == null || otaBusy || !connected.value) return;
+    final ch = _txChar;
+    if (ch == null) return;
+    final frame = TslFrame.encode(slot.type, slot.data);
+    _logTx(frame);
+    final parts =
+        TslFrame.split(frame, otaBootMode ? _chunkNegotiated : _chunkSize);
+    for (final part in parts) {
+      // 故意不 await：见 sendPoll 注释
+      unawaited(
+        ch
+            .write(part, withoutResponse: ch.properties.writeWithoutResponse)
+            .catchError((Object _) {}),
+      );
+    }
+  }
+
   /// 写通道连续失败：重建 GATT 连接（20s 节流）。
   /// 和「多久没收到回包」无关——只由真正的写失败触发，不会因为模块
   /// 只是安静就把连接掐掉（掐连接会清 configBytes/lastGauge，界面瞬灭）。
@@ -1263,13 +1315,42 @@ class BleService {
     final addr = deviceAddress.value;
     if (addr.isEmpty) return;
     _lastGattRecoverAt = now;
-    _debugLog.add('连续写失败，重建 GATT 连接');
-    unawaited(() async {
+    unawaited(_softRebuild());
+  }
+
+  /// 写通道重建：优先「重发现服务 + 重订阅」（几百毫秒、连接不断、
+  /// 不清 configBytes/lastGauge，界面一个像素都不闪）；
+  /// 失败才回退到断链重连。
+  Future<void> _softRebuild() async {
+    final d = _device;
+    if (d == null || !connected.value) return;
+    try {
+      await d.discoverServices();
+      final service = d.servicesList
+          .where((s) => uuidEq(s.uuid.str128, serviceUuid))
+          .firstOrNull;
+      final ch = service?.characteristics
+          .where((c) => uuidEq(c.uuid.str128, charUuid))
+          .firstOrNull;
+      if (ch == null) throw Exception('特征未就绪');
+      _txChar = ch;
+      await ch.setNotifyValue(true);
+      await _notifySub?.cancel();
+      _notifySub = ch.onValueReceived.listen(_onNotify);
+      _txFailStreak = 0;
+      _txSeq = 0;
+      _txDone = 0;
+      _writeChain = Future<void>.value();
+      _debugLog.add('写通道重建成功（重发现服务，未断链）');
+    } catch (e) {
+      _debugLog.add('重发现失败，回退断链重连：$e');
+      final addr = deviceAddress.value;
+      if (addr.isEmpty) return;
       try {
         await disconnect();
         await autoReconnect(addr, timeout: const Duration(seconds: 20));
       } catch (_) {}
-    }());
+    }
   }
 
   Future<void> _writeParts(
@@ -1287,8 +1368,10 @@ class BleService {
     // ⚠️ 刷写路径（otaBusy）保持 2.2.16 原口径：10 次重试、不加超时，一行不改。
     //    业务帧才加超时：无响应写可能永不回调，不设上限就会把整条写链挂死。
     final isOta = otaBusy;
-    final maxAttempts = isOta ? 10 : 3;
-    const txTimeout = Duration(milliseconds: 1200);
+    // 业务帧：正常写一包 20B 是 7~20ms，连接间隔大的也就 100~200ms，
+    // 400ms 足以区分"慢"和"死"，没必要等 1.2 秒。
+    final maxAttempts = isOta ? 10 : 2;
+    const txTimeout = Duration(milliseconds: 400);
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
       Object? lastErr;
@@ -1321,7 +1404,7 @@ class BleService {
   static bool _otaWriteLogged = false;
 
   /// 查询设备信息（0xA0）
-  Future<void> queryInfo() => send(Op.queryInfo, const []);
+  Future<void> queryInfo() => sendPoll(Op.queryInfo, const []);
 
   /// 发一帧 0xAF 并等回包（null = 超时/未连接）
   Future<int?> sendActivation(List<int> payload,
@@ -1452,7 +1535,7 @@ class BleService {
   int _gaugeRefs = 0;
   Timer? _gaugeKeepAlive;
   bool _gaugeSuspended = false; // OTA 刷机期间暂停保活，避免 0xB0 帧干扰写页
-  Future<void> _gaugeTx(int v) => send(Op.gaugeSub, [v]);
+  Future<void> _gaugeTx(int v) => sendPoll(Op.gaugeSub, [v]);
 
   /// OTA 刷机开始：暂停 gauge 保活（保留引用计数，不发退订）。
   void suspendGauge() {
