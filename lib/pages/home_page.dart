@@ -60,18 +60,34 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 上次看门狗重连时间（60s 节流）
   DateTime? _lastReconnectAt;
 
-  /// 多久没有 0xD0 回包就判定订阅失效并重建
-  static const Duration _bmsStale = Duration(seconds: 3);
+  /// 多久没有 0xD0 回包就判定订阅失效并重建（10s，够两轮 3s 轮询）
+  static const Duration _bmsStale = Duration(seconds: 10);
 
   /// 多久没有 0xA0 就主动查一次（CAN 状态刷新周期）。
   /// 2s：这帧不受认证闸门影响，既是 CAN 状态来源，也是认证掉线后的自愈探针。
   static const Duration _infoStale = Duration(seconds: 2);
 
-  /// 链路看门狗：这么久一个回包都没有（不是"没认证"，是真没数据）就重连一次
-  static const Duration _rxDead = Duration(seconds: 12);
+  /// 软恢复阈值：这么久没有任何回包，只重置写队列 + 补握手，**不断链**。
+  ///
+  /// 2.6.7 曾经在这里做「12s 断链重连」，那是错的：disconnect 会清
+  /// configBytes 和 lastGauge，CAN 三点与 SOC 瞬灭、重连后又亮，
+  /// 表现就是「CAN 状态变来变去」。断链只在真的写不出去时才做
+  /// （ble_service._requestGattRecover）。
+  static const Duration _rxDead = Duration(seconds: 60);
 
-  /// 看门狗重连最小间隔，避免抖动时反复断连
-  static const Duration _reconnectGap = Duration(seconds: 60);
+  /// 软恢复最小间隔，避免反复重置写队列
+  static const Duration _reconnectGap = Duration(seconds: 120);
+
+  /// 电池/电量字段多久没更新就显示 --（不留冻结的假数据）
+  static const Duration _bmsCold = Duration(seconds: 8);
+
+  /// UI 心跳：每秒重绘一次，让「数据过期 → --」这种状态变化能被看见
+  DateTime? _lastUiTickAt;
+
+  /// 上次发 0xD0[2] 的时间：官方是 **3 秒**轮询（`acquire("index", 2, 3e3)`），
+  /// 不是 500ms。按 500ms 发等于把模块 GATT 写队列打爆，无响应写排满后
+  /// 不回回调，写链挂死，之后所有订阅帧都发不出去。
+  DateTime? _bmsPollAt;
 
   /// 官方 index 页快捷项：id → 标签、toggle 功能码
   static const _quick = <(String, String, int)>[
@@ -181,9 +197,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
     // 不看认证：0xB0/0xD0 都是只读帧，未认证也要发
     if (!ble.ble.isConnected) return;
     _bmsRebuildAt = DateTime.now();
-    unawaited(
-      ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
-    );
+    _bmsPollAt = DateTime.now();
+    // 官方 0xD0 只有 [2]（3s 轮询）。以前这里发 [1] 是错的用法，
+    // 模块可能当非法参数忽略，甚至回一帧错误导致解析失败。
     _pollBms();
     unawaited(ble.ble.queryInfo().catchError((Object _) {}));
   }
@@ -202,20 +218,32 @@ class _HomePageState extends State<HomePage> with RouteAware {
   void _tick() {
     if (!ble.ble.isConnected) return;
     final now = DateTime.now();
+    // UI 心跳：每秒 setState 一次，让「数据过期 → 显示 --」能自动生效，
+    // 也让用户看得出界面在跑（而不是停在最后一帧的假值上）
+    if (_lastUiTickAt == null ||
+        now.difference(_lastUiTickAt!) > const Duration(seconds: 1)) {
+      _lastUiTickAt = now;
+      if (mounted) setState(() {});
+    }
     // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）。
     //    **不看认证**——用户口径是「只要在首页就持续订阅」，认证没走完
     //    不能让电压/电流/温度停在最后一帧。
-    _pollBms();
+    //    节奏对齐官方 3 秒：高频轮询会把模块写队列压死（见 _bmsPollAt 注释）
+    if (_bmsPollAt == null ||
+        now.difference(_bmsPollAt!) > const Duration(seconds: 3)) {
+      _bmsPollAt = now;
+      _pollBms();
+    }
     // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
     final bmsLost =
         _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
     if (bmsLost &&
         (_bmsRebuildAt == null ||
-            now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
+            now.difference(_bmsRebuildAt!) > const Duration(seconds: 10))) {
+      // 重建也只发 [2]：官方没有 0xD0[1] 这个请求值
       _bmsRebuildAt = now;
-      unawaited(
-        ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
-      );
+      _bmsPollAt = now;
+      _pollBms();
     }
     // ③ CAN 状态：2s 没有 0xA0 就主动查询（同样不看认证）。
     //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还能顺带把认证补上。
@@ -237,22 +265,12 @@ class _HomePageState extends State<HomePage> with RouteAware {
         now.difference(_lastReconnectAt!) < _reconnectGap) {
       return;
     }
-    final addr = ble.ble.deviceAddress.value;
-    if (addr.isEmpty) return;
     _lastReconnectAt = now;
-    _lastAnyRxAt = now; // 重置基准，避免重连期间反复触发
-    unawaited(_reconnectLink(addr));
-  }
-
-  Future<void> _reconnectLink(String addr) async {
-    try {
-      ble.ble.resetWriteChain(); // 写队列挂死时先解锁，否则重连后仍发不出去
-      await ble.ble.disconnect();
-      await ble.ble.autoReconnect(
-        addr,
-        timeout: const Duration(seconds: 20),
-      );
-    } catch (_) {}
+    _lastAnyRxAt = now; // 重置基准，避免反复触发
+    // 只做软恢复：解锁写队列 + 补一次握手。绝不 disconnect——
+    // 断链会清掉 configBytes / lastGauge，CAN 灯和 SOC 会瞬灭再亮。
+    ble.ble.resetWriteChain();
+    ble.ble.kickAuthIfNeeded();
   }
 
   /// 下拉刷新：重新拉一次设备状态（0xA0）+ 电量/续航（0xB0）+ BMS 总览（0xD0）。
@@ -743,8 +761,21 @@ class _HomePageState extends State<HomePage> with RouteAware {
     );
   }
 
+  /// 0xD0 数据是否还新鲜（超过 [_bmsCold] 就当没有，不显示冻结的旧值）
+  bool get _bmsLive {
+    final t = _lastBmsAt;
+    return t != null && DateTime.now().difference(t) < _bmsCold;
+  }
+
+  /// 0xB0 电量数据是否还新鲜
+  bool get _gaugeLive {
+    final t = ble.ble.lastGaugeAt;
+    return t != null && DateTime.now().difference(t) < _bmsCold;
+  }
+
   Widget _socCard() {
-    final g = ble.ble.lastGauge;
+    // 断流就显示 --，而不是把最后一帧冻在界面上假装还在更新
+    final g = _gaugeLive ? ble.ble.lastGauge : null;
     final pctStr = g?.batteryPercent ?? '--';
     final pct = int.tryParse(pctStr.replaceAll('%', ''));
     final v = (pct == null || pct < 0) ? 0.0 : (pct.clamp(0, 100) / 100.0);
@@ -814,11 +845,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _bmsCell('电压', _bms?.voltage ?? '--'),
+                      _bmsCell('电压', _bmsLive ? (_bms?.voltage ?? '--') : '--'),
                       const SizedBox(height: 7),
-                      _bmsCell('电流', _bms?.current ?? '--'),
+                      _bmsCell('电流', _bmsLive ? (_bms?.current ?? '--') : '--'),
                       const SizedBox(height: 7),
-                      _bmsCell('电池温度', _bms?.temp ?? '--'),
+                      _bmsCell('电池温度', _bmsLive ? (_bms?.temp ?? '--') : '--'),
                     ],
                   ),
                 ),

@@ -56,6 +56,16 @@ class BleService {
   /// 小王源码 `writeChain` 同口径，避免 0xA0/0xA8/0x57 写链互相插入。
   Future<void> _writeChain = Future<void>.value();
 
+  /// 写队列健康度：入队序号 / 已完成序号 / 连续失败次数。
+  /// 无响应写在部分机型上会「不回回调」，`await ch.write()` 永远不返回，
+  /// 整条 `_writeChain` 就此挂死——之后所有 0xD0/0xB0/0xA0 只是排队，
+  /// 一帧都发不出去。收包路径是独立的，所以表现成「模块还在推 CAN、
+  /// 但电池电压电流彻底冻住」，一冻就是几十分钟。
+  int _txSeq = 0;
+  int _txDone = 0;
+  int _txFailStreak = 0;
+  DateTime? _lastGattRecoverAt;
+
   /// UUID 归一化比较：兼容 16/32/128-bit 短格式与完整格式。
   /// 例如 'fff0' 与 '0000FFF0-0000-1000-8000-00805F9B34FB' 视为相等。
   static bool uuidEq(String a, String b) {
@@ -174,6 +184,9 @@ class BleService {
 
   /// 最近一次 0xB0 车辆状态帧解析结果（首页电量模块/仪表盘共用缓存）
   GaugeState? lastGauge;
+
+  /// 最近一次收到 0xB0 的时间（首页据此判断电量/续航是否已经断流）
+  DateTime? lastGaugeAt;
 
   /// 模块 UID（0xA0 设备信息帧的 byte4..17，共 14B）。
   /// 官方 `51A3F9B0.getUid()` 同源；0xA4/0xA5/0xAD/0xAF/0xF0 都需要它。
@@ -585,6 +598,7 @@ class BleService {
         // 0xB0 车辆状态：全局缓存一份，首页电量模块直接读（仪表盘页独立解析）
         if (f.data.length >= 4) {
           lastGauge = GaugeCodec.parse(f.data);
+          lastGaugeAt = DateTime.now();
         }
       }
       _rxFrames.add((type: f.type, data: f.data));
@@ -1207,11 +1221,55 @@ class BleService {
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
     final parts = TslFrame.split(frame, otaBootMode ? _chunkNegotiated : _chunkSize);
+    // 业务帧防堵：队列里压着 8 帧以上还没写完，说明写通道已经堵死。
+    // 不重置的话，订阅帧会永远排在那条挂死的链后面，而且越积越多，
+    // 就算后面恢复了也要几十秒才轮到最新帧——这就是「电池卡住」的真凶。
+    // 这里直接弃链、从当前帧重开；刷写期间（otaBusy）绝不做这个判断。
+    if (!otaBusy && _txSeq - _txDone > 8) {
+      _writeChain = Future<void>.value();
+      _txDone = _txSeq;
+    }
+    final my = ++_txSeq;
     final previous = _writeChain;
-    final task = previous.then((_) => _writeParts(ch, parts));
+    final task = previous.then((_) => _writeParts(ch, parts)).then<void>((_) {
+      if (my > _txDone) _txDone = my;
+      _txFailStreak = 0;
+    }, onError: (Object e, StackTrace st) {
+      if (my > _txDone) _txDone = my;
+      if (!otaBusy) {
+        // 连续写不出去 = GATT 通道失效，必须重建连接（不是「没收到回包」）
+        if (++_txFailStreak >= 3) {
+          _txFailStreak = 0;
+          _requestGattRecover();
+        }
+      }
+      Error.throwWithStackTrace(e, st);
+    });
     _writeChain =
         task.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     return task;
+  }
+
+  /// 写通道连续失败：重建 GATT 连接（20s 节流）。
+  /// 和「多久没收到回包」无关——只由真正的写失败触发，不会因为模块
+  /// 只是安静就把连接掐掉（掐连接会清 configBytes/lastGauge，界面瞬灭）。
+  void _requestGattRecover() {
+    if (otaBusy || !connected.value) return;
+    final now = DateTime.now();
+    if (_lastGattRecoverAt != null &&
+        now.difference(_lastGattRecoverAt!) < const Duration(seconds: 20)) {
+      return;
+    }
+    final addr = deviceAddress.value;
+    if (addr.isEmpty) return;
+    _lastGattRecoverAt = now;
+    _debugLog.add('连续写失败，重建 GATT 连接');
+    unawaited(() async {
+      try {
+        await disconnect();
+        await autoReconnect(addr, timeout: const Duration(seconds: 20));
+      } catch (_) {}
+    }());
   }
 
   Future<void> _writeParts(
@@ -1226,12 +1284,22 @@ class BleService {
           'writeType=${withoutResponse ? 'writeNoResponse' : 'write'}'
           '（${otaBootMode ? 'BOOT 2.2.16 口径' : '运行固件'}）');
     }
+    // ⚠️ 刷写路径（otaBusy）保持 2.2.16 原口径：10 次重试、不加超时，一行不改。
+    //    业务帧才加超时：无响应写可能永不回调，不设上限就会把整条写链挂死。
+    final isOta = otaBusy;
+    final maxAttempts = isOta ? 10 : 3;
+    const txTimeout = Duration(milliseconds: 1200);
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
       Object? lastErr;
-      for (var attempt = 0; attempt < 10; attempt++) {
+      for (var attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-          await ch.write(part, withoutResponse: withoutResponse);
+          final w = ch.write(part, withoutResponse: withoutResponse);
+          if (isOta) {
+            await w;
+          } else {
+            await w.timeout(txTimeout);
+          }
           lastErr = null;
           break;
         } catch (e) {
