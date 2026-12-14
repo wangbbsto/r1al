@@ -44,6 +44,21 @@ class _HomePageState extends State<HomePage> with RouteAware {
   BatteryOverview? _bms;
   Timer? _bmsTimer;
 
+  /// 0xD0 最近一次收到总览帧的时间：超过 [_bmsStale] 说明模块侧快照订阅掉了
+  DateTime? _lastBmsAt;
+
+  /// 0xA0 最近一次收到设备信息帧的时间：CAN1/2/3 位只在 0xA0 里更新
+  DateTime? _lastA0At;
+
+  /// 上次重发 0xD0[1] 维护快照订阅的时间（防止每 tick 都重发）
+  DateTime? _bmsRebuildAt;
+
+  /// 多久没有 0xD0 回包就判定订阅失效并重建
+  static const Duration _bmsStale = Duration(seconds: 3);
+
+  /// 多久没有 0xA0 就主动查一次（CAN 状态刷新周期）
+  static const Duration _infoStale = Duration(seconds: 4);
+
   /// 官方 index 页快捷项：id → 标签、toggle 功能码
   static const _quick = <(String, String, int)>[
     ('frontStrobe', '前爆闪', FunCmd.highBeamStrobeToggle),
@@ -98,22 +113,22 @@ class _HomePageState extends State<HomePage> with RouteAware {
     // 0xB0 订阅补启动由 ble_service 在认证成功时统一处理，
     // 这里只负责界面刷新（避免重复 acquire 破坏引用计数）
     if (ble.ble.connected.value && ble.ble.authenticated.value) {
-      _startBms();
-    } else {
-      _bmsTimer?.cancel();
+      _kickBms();
     }
+    _startBms(); // 幂等：已在跑就不重建，未连接时 tick 内部自行跳过
     if (mounted) setState(() {});
   }
 
   void _onAuthChanged() {
     if (!mounted) return;
     if (ble.ble.isConnected && ble.ble.authenticated.value) {
-      _startBms();
-      // 认证刚恢复：之前因未认证被 guard 挡掉的刷新在这里补一次
+      // 认证刚恢复：立刻重建 0xD0 订阅并补一次设备信息查询，
+      // 不等 tick 的自愈窗口（否则最多要等 3s 才恢复）
+      _kickBms();
+      // 之前因未认证被 guard 挡掉的刷新在这里补一次
       unawaited(_silentRefresh());
-    } else {
-      _bmsTimer?.cancel();
     }
+    _startBms();
     setState(() {});
   }
 
@@ -133,19 +148,54 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (rootTab.value == 0 && mounted) unawaited(_silentRefresh());
   }
 
+  /// 首页常驻订阅（幂等）：进页面起一次，离开首页才停。
+  ///
+  /// 以前是「先 cancel 再按连接/认证状态重建」，一旦认证抖动、模块重启，
+  /// 定时器被 cancel 后就再没人重启，界面从此停在最后一帧——这就是
+  /// 「电池信息卡住不动」和「CAN 状态偶尔才对」的来源。
+  /// 现在定时器常驻，tick 内部自己判断能不能发，并带掉线自愈。
   void _startBms() {
-    _bmsTimer?.cancel();
+    if (_bmsTimer != null) return;
+    if (ble.ble.isConnected && ble.ble.authenticated.value) _kickBms();
+    _bmsTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
+  }
+
+  /// 强制重建一轮订阅：0xD0[1] 启动模块侧快照 + 立即取一帧 + 查一次设备信息。
+  /// 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：孤立 [2] 会被忽略。
+  void _kickBms() {
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
-    // 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：
-    //   ① 先发 0xD0 [1] 启动模块侧快照，否则孤立 [2] 常被忽略；
-    //   ② 之后每 500ms 发 0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）；
-    //   ③ 离开首页发 0xD0 [0] 停止。
+    _bmsRebuildAt = DateTime.now();
     unawaited(
       ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
     );
     _pollBms();
-    _bmsTimer =
-        Timer.periodic(const Duration(milliseconds: 500), (_) => _pollBms());
+    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
+  }
+
+  /// 首页心跳（500ms）：取 BMS 总览 + 两项掉线自愈
+  void _tick() {
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    final now = DateTime.now();
+    // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）
+    _pollBms();
+    // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
+    final bmsLost =
+        _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
+    if (bmsLost &&
+        (_bmsRebuildAt == null ||
+            now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
+      _bmsRebuildAt = now;
+      unawaited(
+        ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
+      );
+    }
+    // ③ CAN 状态：4s 没有 0xA0 就主动查询。CAN1/2/3 位只在 0xA0 帧里，
+    //    不轮询就会一直停在连接那一刻的状态。
+    if (_lastA0At == null || now.difference(_lastA0At!) > _infoStale) {
+      _lastA0At = now; // 先记时间：回包丢了也不会每 500ms 轰炸模块
+      unawaited(ble.ble.queryInfo().catchError((Object _) {}));
+    }
   }
 
   /// 下拉刷新：重新拉一次设备状态（0xA0）+ 电量/续航（0xB0）+ BMS 总览（0xD0）。
@@ -165,6 +215,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
       await ble.ble.queryInfo();
     } catch (_) {}
     _startBms();
+    _kickBms();
     if (!mounted) return;
     _toast('状态已刷新');
     await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -184,6 +235,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   void _onFrame(({int type, Uint8List data}) f) {
     // 0xA0 设备信息帧带快捷项真实状态；0xB0 更新电量公里数模块
+    // 收包时间戳：tick 据此判断订阅是否掉了
+    if (f.type == Op.queryInfo) _lastA0At = DateTime.now();
+    if (f.type == Op.gaugeDisp && f.data.length >= 4) {
+      _lastBmsAt = DateTime.now();
+    }
     if (f.type == Op.queryInfo && f.data.length >= 19) {
       // 设备帧到位：用设备位校准前 4 项乐观状态（设备为权威，
       // 避免模块已真实执行但乐观值不同，或模块未执行时假亮）

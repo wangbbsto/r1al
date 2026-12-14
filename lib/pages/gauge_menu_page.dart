@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -9,18 +8,14 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
-import '../core/proto/opcodes.dart';
-import '../core/proto/shortcut.dart';
 import '../core/theme.dart';
 import '../core/ui.dart';
 
 /// 仪表设置（对齐官方 pages/gaugeMenu）：
 /// - 本地存储 key "gauge"（官方 d="gauge"）保存外观/布局/字体/限速/手扶/快显/问候语/背景
-/// - 模块写入项（0xAB 快捷指令配置 256B）：
-///   低速自动摄像头（gaugeAutoCameraTrigger，官方 21E95690）
-///   转向灯全屏摄像头（gaugeTurnCameraEnabled，官方 D918C0B0）
-///   转向交替闪（gaugeTurnAlternationEnabled + 循环/单拍/左右节拍，官方 D918C0B0 新协议）
-///   安全带未系条件（gaugeAutoDriverDoorSeatbeltRequired，官方 551C9D94）
+/// - 本页只做本地配置，不读写模块 0xAB 快捷指令配置：
+///   摄像头联动与安全带条件已移除，0xAB 只由「快捷指令设置」页写入，
+///   避免两个页面争同一块 127 槽互相覆盖。
 class GaugeMenuPage extends StatefulWidget {
   const GaugeMenuPage({super.key});
 
@@ -30,14 +25,8 @@ class GaugeMenuPage extends StatefulWidget {
 
 class _GaugeMenuPageState extends State<GaugeMenuPage> {
   static const String _storeKey = 'gauge';
-  static const List<int> _speedChain = [139, 140, 141, 142, 143, 144]; // 车速事件链
-  static const List<int> _speedSelectable = [139, 140, 141, 142, 143]; // 可选触发档
-  static const List<int> _turnEvents = [106, 107, 109]; // 左/右转向开 + 转向灯关
-  static const List<int> _seatbeltBtns = [118, 119]; // 主驾安全带系好/解开
-
   // 配置项（官方 b 数组顺序）
   Map<String, dynamic> _gauge = {};
-  bool _busy = false; // 模块写入中
 
   static const List<(String, String)> _hudStyleOpts = [
     ('1', '跟随车机'),
@@ -77,28 +66,9 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
     ('3', '动力电池温度'),
     ('4', '自动循环显示'),
   ];
-  static const List<(String, String)> _cameraTriggerOpts = [
-    ('0', '关闭'),
-    ('139', '车速 5-10'),
-    ('140', '车速 15-20'),
-    ('141', '车速 25-30'),
-    ('142', '车速 35-40'),
-    ('143', '车速 45-50'),
-  ];
   static const List<String> _delayOpts = ['0', '1', '2', '3', '5', '8', '10'];
   static const List<String> _intervalOpts = ['1', '2', '3', '5'];
   static const List<String> _repeatOpts = ['1', '2', '3', '4', '5'];
-  static const List<String> _loopOpts = ['1', '2', '3', '4', '5'];
-  static const List<String> _intervalMsOpts = [
-    '300',
-    '500',
-    '800',
-    '1000',
-    '1200',
-    '1500',
-    '2000'
-  ];
-  static const List<String> _beatOpts = ['1', '2', '3', '4', '5'];
 
   @override
   void initState() {
@@ -138,120 +108,6 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         if (m is Map<String, dynamic>) setState(() => _gauge = m);
       } catch (_) {}
     }
-  }
-
-  // ---- 0xAB 快捷指令配置读写 ----
-  Future<Uint8List?> _readCfg() async {
-    if (!ble.ble.isConnected) {
-      _toast('请先连接蓝牙');
-      return null;
-    }
-    final c = Completer<Uint8List>();
-    final sub = ble.ble.rxFrames.listen((f) {
-      if (f.type == Op.shortcutCfg &&
-          f.data.length == ShortcutCodec.configLen) {
-        if (!c.isCompleted) c.complete(f.data);
-      }
-    });
-    try {
-      await ble.ble.send(Op.shortcutCfg, const [0x02]);
-      return await c.future.timeout(const Duration(seconds: 6));
-    } on TimeoutException {
-      _toast('模块配置读取超时，请重试');
-      return null;
-    } catch (e) {
-      _toast('读取模块配置失败：$e');
-      return null;
-    } finally {
-      await sub.cancel();
-    }
-  }
-
-  /// 官方流程：读 256B → transform(base) → 写回 → 提示
-  Future<void> _writeModule(
-    Uint8List Function(Uint8List base) transform,
-    String successMsg, {
-    String? busyMsg,
-  }) async {
-    if (_busy) {
-      _toast(busyMsg ?? '正在同步模块配置，请稍候');
-      return;
-    }
-    final base = await _readCfg();
-    if (base == null) return;
-    setState(() => _busy = true);
-    try {
-      final bytes = transform(base);
-      await ble.ble.send(Op.shortcutCfg, bytes);
-      _toast(successMsg);
-    } catch (e) {
-      _toast('配置写入失败：$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  // 低速摄像头（官方 21E95690：CAMERA_OPEN=119 / CLOSE=118 / POSITIVE=149 / 链 139-144）
-  Uint8List _cameraEnabled(Uint8List base, int trigger) {
-    if (!_speedSelectable.contains(trigger)) {
-      throw ArgumentError('相机快捷键：触发档位参数无效，未写入模块');
-    }
-    final entries = ShortcutCodec.parseEntries(base)
-        .where((e) => e.btn != 149 && !_speedChain.contains(e.btn))
-        .toList();
-    final idx = _speedChain.indexOf(trigger);
-    return ShortcutCodec.buildBytes([
-      ...entries,
-      const ShortcutEntry(0, 149, 119), // 车速>0 → 摄像头开
-      for (var i = 0; i < _speedChain.length; i++)
-        ShortcutEntry(0, _speedChain[i], i <= idx ? 119 : 118),
-    ], base);
-  }
-
-  Uint8List _cameraDisabled(Uint8List base) {
-    final entries = ShortcutCodec.parseEntries(base)
-        .where((e) => e.btn != 149 && !_speedChain.contains(e.btn))
-        .toList();
-    return ShortcutCodec.buildBytes(entries, base);
-  }
-
-  // 转向灯全屏摄像头（官方 D918C0B0：106/107→119 开、109→118 关）
-  Uint8List _turnEnabled(Uint8List base) {
-    final entries = ShortcutCodec.parseEntries(base)
-        .where((e) => !_turnEvents.contains(e.btn))
-        .toList();
-    return ShortcutCodec.buildBytes([
-      ...entries,
-      const ShortcutEntry(0, 106, 119),
-      const ShortcutEntry(0, 107, 119),
-      const ShortcutEntry(0, 109, 118),
-    ], base);
-  }
-
-  Uint8List _turnDisabled(Uint8List base) {
-    final entries = ShortcutCodec.parseEntries(base)
-        .where((e) => !_turnEvents.contains(e.btn))
-        .toList();
-    return ShortcutCodec.buildBytes(entries, base);
-  }
-
-  // 安全带未系条件（官方 551C9D94：118→181 系好通知 / 119→182 解开通知）
-  Uint8List _seatbeltEnabled(Uint8List base) {
-    final entries = ShortcutCodec.parseEntries(base)
-        .where((e) => !_seatbeltBtns.contains(e.btn))
-        .toList();
-    return ShortcutCodec.buildBytes([
-      ...entries,
-      const ShortcutEntry(0, 118, 181),
-      const ShortcutEntry(0, 119, 182),
-    ], base);
-  }
-
-  Uint8List _seatbeltDisabled(Uint8List base) {
-    final entries = ShortcutCodec.parseEntries(base)
-        .where((e) => !_seatbeltBtns.contains(e.btn))
-        .toList();
-    return ShortcutCodec.buildBytes(entries, base);
   }
 
   // ---- 配置变更 ----
@@ -294,85 +150,6 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
       ),
     );
     if (v != null) onPick(v);
-  }
-
-  void _toggleCamera() {
-    final cur = int.tryParse('${_gauge['gaugeAutoCameraTrigger'] ?? 0}') ?? 0;
-    if (cur == 0) {
-      _pick('低速自动摄像头触发档位', _cameraTriggerOpts, (v) {
-        final t = int.parse(v);
-        setState(() => _gauge['gaugeAutoCameraTrigger'] = t);
-        unawaited(_save());
-        unawaited(_writeModule((b) => _cameraEnabled(b, t),
-            t == 0 ? '低速摄像头快捷指令已移除' : '低速摄像头快捷指令已写入模块'));
-      }, selected: '$cur');
-    } else {
-      setState(() => _gauge['gaugeAutoCameraTrigger'] = 0);
-      unawaited(_save());
-      unawaited(_writeModule(_cameraDisabled, '低速摄像头快捷指令已移除'));
-    }
-  }
-
-  void _toggleTurnCamera() {
-    final on =
-        (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0;
-    if (on) {
-      // 开启时若交替闪开 → 关交替闪（官方互斥）
-      final altOn =
-          (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ??
-                  0) !=
-              0;
-      setState(() {
-        _gauge['gaugeTurnCameraEnabled'] = 0;
-        if (altOn) _gauge['gaugeTurnAlternationEnabled'] = 0;
-      });
-      unawaited(_save());
-      unawaited(_writeModule(
-          altOn ? (b) => _turnDisabled(_turnDisabled(b)) : _turnDisabled,
-          '转向灯全屏摄像头规则已移除'));
-    } else {
-      setState(() => _gauge['gaugeTurnCameraEnabled'] = 1);
-      unawaited(_save());
-      unawaited(_writeModule(_turnEnabled, '转向灯全屏摄像头已写入模块'));
-    }
-  }
-
-  void _toggleAlternation() {
-    final on =
-        (int.tryParse('${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ?? 0) !=
-            0;
-    if (on) {
-      final camOn =
-          (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0;
-      setState(() {
-        _gauge['gaugeTurnAlternationEnabled'] = 0;
-        if (camOn) _gauge['gaugeTurnCameraEnabled'] = 0;
-      });
-      unawaited(_save());
-      unawaited(_writeModule(
-          camOn ? (b) => _turnDisabled(_turnDisabled(b)) : _turnDisabled,
-          '转向交替闪已关闭'));
-    } else {
-      setState(() => _gauge['gaugeTurnAlternationEnabled'] = 1);
-      unawaited(_save());
-      unawaited(_writeModule(_turnEnabled, '转向交替闪已开启'));
-    }
-  }
-
-  void _toggleSeatbelt() {
-    final on = (int.tryParse(
-                '${_gauge['gaugeAutoDriverDoorSeatbeltRequired'] ?? 0}') ??
-            0) !=
-        0;
-    if (on) {
-      setState(() => _gauge['gaugeAutoDriverDoorSeatbeltRequired'] = 0);
-      unawaited(_save());
-      unawaited(_writeModule(_seatbeltDisabled, '安全带未系条件已关闭'));
-    } else {
-      setState(() => _gauge['gaugeAutoDriverDoorSeatbeltRequired'] = 1);
-      unawaited(_save());
-      unawaited(_writeModule(_seatbeltEnabled, '安全带未系条件已开启'));
-    }
   }
 
   void _toggleAutoDoor() {
@@ -498,25 +275,9 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
       ),
     );
     if (ok != true || !mounted) return;
-    final camOn =
-        (int.tryParse('${_gauge['gaugeAutoCameraTrigger'] ?? 0}') ?? 0) != 0;
-    final turnOn =
-        (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ?? 0) != 0;
-    if (camOn || turnOn) {
-      // 官方：恢复默认同时清掉模块摄像头配置
-      setState(() {
-        _gauge = {};
-        _gauge['gaugeAutoCameraTrigger'] = 0;
-        _gauge['gaugeTurnCameraEnabled'] = 0;
-      });
-      unawaited(_save());
-      unawaited(
-          _writeModule((b) => _turnDisabled(_cameraDisabled(b)), '仪表设置已恢复默认'));
-    } else {
-      setState(() => _gauge = {});
-      unawaited(_save());
-      _toast('仪表设置已恢复默认');
-    }
+    setState(() => _gauge = {});
+    unawaited(_save());
+    _toast('仪表设置已恢复默认');
   }
 
   // ---- UI ----
@@ -530,7 +291,7 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
         title: const Text('仪表设置'),
         actions: [
           TextButton(
-            onPressed: _busy ? null : _reset,
+            onPressed: _reset,
             child:
                 const Text('恢复默认', style: TextStyle(color: Colors.redAccent)),
           ),
@@ -561,61 +322,12 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
                 'gaugeRightBottom', '0', 'gaugeRightBottom'),
           ]),
           const SizedBox(height: 12),
-          // 摄像头联动（写模块）
-          _section('摄像头联动（写入模块）', [
-            _switchTile(
-              '低速自动摄像头',
-              _cameraTriggerLabel(),
-              (_busy ? null : _toggleCamera),
-            ),
-            _switchTile(
-                '转向灯全屏摄像头', '开启时转向交替闪将关闭', _busy ? null : _toggleTurnCamera,
-                on: (int.tryParse('${_gauge['gaugeTurnCameraEnabled'] ?? 0}') ??
-                        0) !=
-                    0),
-            _switchTile(
-                '转向交替闪', '开启时转向灯全屏摄像头将关闭', _busy ? null : _toggleAlternation,
-                on: (int.tryParse(
-                            '${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ??
-                        0) !=
-                    0),
-            if ((int.tryParse(
-                        '${_gauge['gaugeTurnAlternationEnabled'] ?? 0}') ??
-                    0) !=
-                0) ...[
-              _numTile(
-                  '循环次数',
-                  '${_gauge['gaugeTurnAlternationLoopCount'] ?? 1}',
-                  _loopOpts,
-                  'gaugeTurnAlternationLoopCount',
-                  '次'),
-              _numTile(
-                  '单拍时间',
-                  '${_gauge['gaugeTurnAlternationIntervalMs'] ?? 800}',
-                  _intervalMsOpts,
-                  'gaugeTurnAlternationIntervalMs',
-                  'ms'),
-              _numTile(
-                  '左侧节拍',
-                  '${_gauge['gaugeTurnAlternationLeftBeatCount'] ?? 1}',
-                  _beatOpts,
-                  'gaugeTurnAlternationLeftBeatCount',
-                  '拍'),
-              _numTile(
-                  '右侧节拍',
-                  '${_gauge['gaugeTurnAlternationRightBeatCount'] ?? 1}',
-                  _beatOpts,
-                  'gaugeTurnAlternationRightBeatCount',
-                  '拍'),
-            ],
-          ]),
-          const SizedBox(height: 12),
           // 自动开门
           _section('自动开门', [
             _switchTile(
               '自动开门',
               '挂 P 挡开门延时触发',
-              _busy ? null : _toggleAutoDoor,
+              _toggleAutoDoor,
               on: (int.tryParse('${_gauge['gaugeAutoDriverDoorDelay'] ?? 0}') ??
                       0) !=
                   0,
@@ -626,12 +338,6 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
                 _intervalOpts, 'gaugeAutoDriverDoorInterval', '秒'),
             _numTile('触发次数', '${_gauge['gaugeAutoDriverDoorRepeat'] ?? 1}',
                 _repeatOpts, 'gaugeAutoDriverDoorRepeat', '次'),
-            _switchTile(
-                '安全带未系条件', '安全带未系时跳过自动开门（写模块）', _busy ? null : _toggleSeatbelt,
-                on: (int.tryParse(
-                            '${_gauge['gaugeAutoDriverDoorSeatbeltRequired'] ?? 0}') ??
-                        0) !=
-                    0),
           ]),
           const SizedBox(height: 12),
           // 个性化
@@ -666,23 +372,9 @@ class _GaugeMenuPageState extends State<GaugeMenuPage> {
               onTap: _pickSpeedBackground,
             ),
           ]),
-          const SizedBox(height: 16),
-          if (_busy)
-            Center(
-                child: Text('正在同步模块配置…',
-                    style: TextStyle(color: R1Theme.sub, fontSize: 12))),
         ],
       ),
     );
-  }
-
-  String _cameraTriggerLabel() {
-    final t = int.tryParse('${_gauge['gaugeAutoCameraTrigger'] ?? 0}') ?? 0;
-    if (t == 0) return '关闭';
-    final o = _cameraTriggerOpts.firstWhere((e) => int.parse(e.$1) == t,
-        orElse: () => ('0', '关闭'));
-    return '车速 ${o.$2.replaceAll('车速 ', '')} 触发';
-    // (lint: 保持可读)
   }
 
   Widget _section(String title, List<Widget> children) {
