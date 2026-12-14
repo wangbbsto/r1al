@@ -543,12 +543,12 @@ class BleService {
         }
         // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
         if (f.data.length >= 18) {
-          final changed =
-              uid == null || f.data[4] != uid![0] || f.data[17] != uid![13];
           deviceInfoFrame = Uint8List.fromList(f.data);
           uid = Uint8List.fromList(f.data.sublist(4, 18));
           deviceInfoTick.value++;
-          if (changed) unawaited(cacheDeviceFrame(deviceInfoFrame!));
+          // 每次收到 0xA0 都落盘（小王每次配置更新都 persistConfigCache）：
+          // 只在 UID 变化时落盘会让「同设备刷完新固件」读到的永远是旧帧
+          unawaited(cacheDeviceFrame(deviceInfoFrame!));
         }
         // 1.84 口径（《Boot刷写_修复逻辑》2.2.13）：TSL9 对正确密码静默接受，
         // 不回 0xA8 结果帧、往往只回 1 帧 0xA0；若要求"先发过 0xA8 才认证"，
@@ -724,7 +724,10 @@ class BleService {
   }
 
   /// 连接后开启 20s 认证窗口（小程序 authTimeout=20s）。
+  /// 刷写期间（otaBusy）不起窗口也不计时：闸门会挡掉握手 0xA0，
+  /// 计时只会弹「验证超时」误报（刷写照常成功的假警报）。
   void _startAuthWindow() {
+    if (otaBusy) return;
     _authWindowTimer?.cancel();
     _authProbeTimer?.cancel();
     _silentAcceptTimer?.cancel();
@@ -732,7 +735,7 @@ class BleService {
     _a0ConfigCount = 0;
     authTimedOut.value = false;
     _authWindowTimer = Timer(const Duration(seconds: 20), () {
-      if (!connected.value || authenticated.value) return;
+      if (!connected.value || authenticated.value || otaBusy) return;
       authTimedOut.value = true;
     });
   }

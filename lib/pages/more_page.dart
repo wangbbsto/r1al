@@ -44,7 +44,6 @@ class _MorePageState extends State<MorePage> {
   String _verUid = '';
 
   /// 版本异步读取序号：旧请求晚到不能覆盖新值
-  int _verSeq = 0;
 
   bool get _inBootMode =>
       ble.ble.deviceName.value.toUpperCase().endsWith('-BOOT');
@@ -106,20 +105,19 @@ class _MorePageState extends State<MorePage> {
         _fwVer = '--';
         _btVer = '--';
         _verUid = '';
-        _verSeq++;
       }
       _mac = _mac.isEmpty ? '--' : _mac;
     });
     if (ble.ble.isConnected && cfg != null && cfg.length >= 18) {
       uid = _fmtUid(cfg.sublist(4, 16));
-      final seq = ++_verSeq;
       final verUid = uid;
       // 设备停在 -BOOT 时，0xA0 的主控字段会被 Boot 占用：
       // 主控只读缓存/云端，Boot 用当前帧的主控字（或 boot 字）显示。
       final inBoot = _inBootMode;
+      // 采纳条件放宽为「同一设备」即可（对齐小王 T[uid] 粘滞缓存）：
+      // 旧逻辑要求 seq 恰好是最后一帧，4s 轮询期间任意一次异步刷新都会丢弃结果
       _loadVersionCached(inBoot ? 0x1000 : _fwWord(cfg), uid, true).then((v) {
         if (mounted &&
-            seq == _verSeq &&
             verUid == _verUid &&
             ble.ble.isConnected &&
             _fwVer != v) {
@@ -130,7 +128,6 @@ class _MorePageState extends State<MorePage> {
               inBoot ? _bootWordForFrame(cfg) : _btWord(cfg), uid, false)
           .then((v) {
         if (mounted &&
-            seq == _verSeq &&
             verUid == _verUid &&
             ble.ble.isConnected &&
             _btVer != v) {
@@ -145,13 +142,6 @@ class _MorePageState extends State<MorePage> {
     }
   }
 
-  /// 官方 versionText：V{(n>>8)>>4}.{(n>>8)&15}.{10*((n&255)>>4)+(n&255)&15}
-  static String _versionText(int n) {
-    if (n <= 0) return '--';
-    final e = (n >> 8) & 0xFF;
-    final t = n & 0xFF;
-    return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
-  }
 
   /// 版本读取（对齐官方 A 函数）：
   ///   帧字节 != 0x10 → 直接 versionText(byte<<8)（官方 i!==4096 分支）
@@ -159,79 +149,10 @@ class _MorePageState extends State<MorePage> {
   ///   （OTA 刷机时按文件名记录）→ 无记录 → 内置已知版本兜底
   ///   （用户模块实测：主控 4.1.6 / BOOT 1.0.0；注意 BOOT 1.0.0 的编码
   ///    0x1000 与官方"未知标志"同值，官方同样无法区分）
+  /// 版本读取统一走顶层 loadModuleVersionText（对齐小王：已知写缓存、未知沿用）
   static Future<String> _loadVersionCached(
-      int frameByte, String uid, bool isFw) async {
-    // 官方 i!==4096 分支：原始值 != 0x10xx 的未知标志就直接显示
-    // 官方「4096 = 版本未知」判定；其余一律按模块上报值显示
-    if (frameByte != 0x1000) {
-      return _versionText(frameByte);
-    }
-    if (uid.isEmpty || uid == '--') return '--';
-    final cached = await _readCachedVer(uid, isFw);
-    if (cached > 0) return _versionText(cached);
-    // 官方 fetchDeviceInfo 兜底：云端 getinfo 的 fw_ver / bt_ver（离线静默）
-    final cloud = await _cloudVer(uid, isFw);
-    if (cloud > 0) {
-      await _writeCachedVer(uid, isFw, cloud);
-      return _versionText(cloud);
-    }
-    // BOOT 1.0.0 的编码 0x1000 与官方“未知”标志同值，只能固定显示 V1.0.0；
-    // 主控未知不编造，保持「未上报」。
-    if (!isFw) return 'V1.0.0';
-    return '未上报';
-  }
-
-  /// 读本地刷写版本缓存（tsl_fwvers）
-  static Future<int> _readCachedVer(String uid, bool isFw) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('tsl_fwvers');
-      if (raw == null || raw.isEmpty) return 0;
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      final e = map[uid];
-      if (e is Map<String, dynamic>) {
-        final v = e[isFw ? 'fw' : 'bt'];
-        if (v is num && v > 0) return v.toInt();
-      }
-    } catch (_) {}
-    return 0;
-  }
-
-  static Future<void> _writeCachedVer(String uid, bool isFw, int ver) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      Map<String, dynamic> map;
-      try {
-        map = jsonDecode(prefs.getString('tsl_fwvers') ?? '{}')
-            as Map<String, dynamic>;
-      } catch (_) {
-        map = <String, dynamic>{};
-      }
-      final e = (map[uid] as Map<String, dynamic>?) ?? <String, dynamic>{};
-      e[isFw ? 'fw' : 'bt'] = ver;
-      map[uid] = e;
-      await prefs.setString('tsl_fwvers', jsonEncode(map));
-    } catch (_) {}
-  }
-
-  /// 云端版本（官方 getinfo：fw_ver / bt_ver，兼容 *_new）
-  static Future<int> _cloudVer(String uid, bool isFw) async {
-    try {
-      final info = await OtaServer.fetchDeviceInfo(id: uid);
-      final keys = isFw
-          ? ['fw_ver', 'fwVer', 'fw_ver_new', 'fwVerNew']
-          : ['bt_ver', 'btVer', 'bt_ver_new', 'btVerNew'];
-      for (final k in keys) {
-        final v = info[k];
-        if (v is num && v.toInt() > 0 && v.toInt() != 0x1000) return v.toInt();
-        if (v is String) {
-          final n = int.tryParse(v);
-          if (n != null && n > 0 && n != 0x1000) return n;
-        }
-      }
-    } catch (_) {}
-    return 0;
-  }
+          int frameByte, String uid, bool isFw) =>
+      loadModuleVersionText(frameByte: frameByte, uidHex: uid, isFw: isFw);
 
   /// 官方 0xA0 配置帧 VIN 解析（对齐 app.js dispatchPacket）：
   /// len>=58 才有 VIN；178B 帧取 byte46..62（byte46==255 空）；
@@ -947,89 +868,18 @@ class _OtaPageState extends State<OtaPage> {
     });
   }
 
-  /// 官方 versionText：V{(n>>8)>>4}.{(n>>8)&15}.{10*((n&255)>>4)+(n&255)&15}
-  static String _versionText(int n) {
-    if (n <= 0) return '--';
-    final e = (n >> 8) & 0xFF;
-    final t = n & 0xFF;
-    return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
-  }
 
   /// 版本读取（对齐官方 A 函数）：帧字节 !=0x10 → 直接 versionText；
   /// ==0x10（版本未知）→ tsl_fwvers 缓存（OTA 刷写时按文件名记录）→ 内置已知版本
   /// 兜底（该模块实测：主控 4.1.6 / BOOT 1.0.0；BOOT 1.0.0 编码 0x1000 与官方
   /// “未知标志”同值，官方同样无法区分）。
+  /// 版本读取统一走顶层 loadModuleVersionText（对齐小王：已知写缓存、未知沿用）
   static Future<String> _loadVersionCached(
-      int frameByte, Uint8List? uid, bool isFw) async {
-    // 官方「4096 = 版本未知」判定；其余一律按模块上报值显示
-    if (frameByte != 0x1000) {
-      return _versionText(frameByte);
-    }
-    if (uid == null || uid.length < 12) return '--';
-    final uidHex = uid
-        .sublist(0, 12)
-        .map((x) => x.toRadixString(16).padLeft(2, '0'))
-        .join();
-    final cached = await _readCachedVer(uidHex, isFw);
-    if (cached > 0) return _versionText(cached);
-    final cloud = await _cloudVer(uidHex, isFw);
-    if (cloud > 0) {
-      await _writeCachedVer(uidHex, isFw, cloud);
-      return _versionText(cloud);
-    }
-    // BOOT 1.0.0 编码 0x1000 与官方“未知”同值 → 固定 V1.0.0；主控保持「未上报」
-    if (!isFw) return 'V1.0.0';
-    return '未上报';
-  }
-
-  static Future<int> _readCachedVer(String uid, bool isFw) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('tsl_fwvers');
-      if (raw == null || raw.isEmpty) return 0;
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      final e = map[uid];
-      if (e is Map<String, dynamic>) {
-        final v = e[isFw ? 'fw' : 'bt'];
-        if (v is num && v > 0) return v.toInt();
-      }
-    } catch (_) {}
-    return 0;
-  }
-
-  static Future<void> _writeCachedVer(String uid, bool isFw, int ver) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      Map<String, dynamic> map;
-      try {
-        map = jsonDecode(prefs.getString('tsl_fwvers') ?? '{}')
-            as Map<String, dynamic>;
-      } catch (_) {
-        map = <String, dynamic>{};
-      }
-      final e = (map[uid] as Map<String, dynamic>?) ?? <String, dynamic>{};
-      e[isFw ? 'fw' : 'bt'] = ver;
-      map[uid] = e;
-      await prefs.setString('tsl_fwvers', jsonEncode(map));
-    } catch (_) {}
-  }
-
-  static Future<int> _cloudVer(String uid, bool isFw) async {
-    try {
-      final info = await OtaServer.fetchDeviceInfo(id: uid);
-      final keys = isFw
-          ? ['fw_ver', 'fwVer', 'fw_ver_new', 'fwVerNew']
-          : ['bt_ver', 'btVer', 'bt_ver_new', 'btVerNew'];
-      for (final k in keys) {
-        final v = info[k];
-        if (v is num && v.toInt() > 0 && v.toInt() != 0x1000) return v.toInt();
-        if (v is String) {
-          final n = int.tryParse(v);
-          if (n != null && n > 0 && n != 0x1000) return n;
-        }
-      }
-    } catch (_) {}
-    return 0;
+      int frameByte, Uint8List? uid, bool isFw) {
+    final uidHex = (uid != null && uid.length >= 12)
+        ? uid.sublist(0, 12).map((x) => x.toRadixString(16).padLeft(2, '0')).join()
+        : '';
+    return loadModuleVersionText(frameByte: frameByte, uidHex: uidHex, isFw: isFw);
   }
 
   /// 官方 getinfo 新版本提示（fw_ver_new / bt_ver_new）。离线失败静默。
@@ -2948,9 +2798,128 @@ int _fwWord(Uint8List cfg) {
 }
 
 int _btWord(Uint8List cfg) {
-  final hi = cfg[1] << 8;
-  if (cfg.length == 178) return hi;
-  return hi | (cfg.length > 58 ? cfg[58] : 0);
+  // 小王 C()：bt 只取 byte1<<8，绝不碰 byte58（那是主控低字节/VIN 占位）
+  return cfg[1] << 8;
+}
+
+/// ---------------- 版本读取（对齐小王 deviceInfo 逻辑） ----------------
+/// 小王口径：
+///   ① 帧里读到已知版本 → 立刻覆盖「最后已知」缓存并显示；
+///   ② 帧里是未知（0 / 0x1000）→ 沿用最后一次已知值；
+///   ③ 都没有 → tsl_fwvers（刷写按文件名记录）→ 云端 getinfo（只填空缺，不覆盖）；
+///   ④ BOOT 无值兜底 V1.0.0，主控不编造（「未上报」）。
+/// 旧实现方向相反：已知值不写缓存、未知值才读缓存，而缓存只由刷写文件名
+/// 写入（且 BOOT/主控归档判断依赖日志文本，经常写错）——这就是
+/// 「刷完新固件版本号永远停在旧值」的根因。
+const String _kVerKnownKey = 'tsl_ver_known_v1';
+
+Future<Map<String, dynamic>> _verKnownMap() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kVerKnownKey);
+    if (raw == null || raw.isEmpty) return <String, dynamic>{};
+    final m = jsonDecode(raw);
+    return m is Map<String, dynamic> ? m : <String, dynamic>{};
+  } catch (_) {
+    return <String, dynamic>{};
+  }
+}
+
+/// 读「最后一次已知版本」（按设备 UID 粘滞）
+Future<int> verReadKnown(String uidHex, bool isFw) async {
+  if (uidHex.isEmpty || uidHex == '--') return 0;
+  try {
+    final map = await _verKnownMap();
+    final e = map[uidHex];
+    if (e is Map<String, dynamic>) {
+      final v = e[isFw ? 'fw' : 'bt'];
+      if (v is num && v > 0 && v.toInt() != 0x1000) return v.toInt();
+    }
+  } catch (_) {}
+  return 0;
+}
+
+/// 帧里出现已知版本时调用：覆盖缓存（未知值绝不写入）
+Future<void> verWriteKnown(String uidHex, bool isFw, int ver) async {
+  if (uidHex.isEmpty ||
+      uidHex == '--' ||
+      ver <= 0 ||
+      ver == 0x1000) {
+    return;
+  }
+  try {
+    final map = await _verKnownMap();
+    final e = (map[uidHex] as Map<String, dynamic>?) ?? <String, dynamic>{};
+    if (e[isFw ? 'fw' : 'bt'] == ver) return;
+    e[isFw ? 'fw' : 'bt'] = ver;
+    map[uidHex] = e;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kVerKnownKey, jsonEncode(map));
+  } catch (_) {}
+}
+
+/// 读 tsl_fwvers（刷写成功按文件名记录的版本，作为最后已知之后的兜底）
+Future<int> verReadFlash(String uidHex, bool isFw) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('tsl_fwvers');
+    if (raw == null || raw.isEmpty) return 0;
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final e = map[uidHex];
+    if (e is Map<String, dynamic>) {
+      final v = e[isFw ? 'fw' : 'bt'];
+      if (v is num && v > 0 && v.toInt() != 0x1000) return v.toInt();
+    }
+  } catch (_) {}
+  return 0;
+}
+
+/// 云端 getinfo 版本：只填空缺，不覆盖已知（对齐小王 fetchServerDeviceInfo）
+Future<int> verReadCloud(String uidHex, bool isFw) async {
+  try {
+    final info = await OtaServer.fetchDeviceInfo(id: uidHex);
+    final keys = isFw
+        ? ['fw_ver', 'fwVer', 'fw_ver_new', 'fwVerNew']
+        : ['bt_ver', 'btVer', 'bt_ver_new', 'btVerNew'];
+    for (final k in keys) {
+      final v = info[k];
+      if (v is num && v.toInt() > 0 && v.toInt() != 0x1000) return v.toInt();
+      if (v is String) {
+        final n = int.tryParse(v);
+        if (n != null && n > 0 && n != 0x1000) return n;
+      }
+    }
+  } catch (_) {}
+  return 0;
+}
+
+/// 统一版本显示（两个页面共用）。帧值已知时同步刷新「最后已知」缓存。
+Future<String> loadModuleVersionText({
+  required int frameByte,
+  required String uidHex,
+  required bool isFw,
+}) async {
+  if (frameByte > 0 && frameByte != 0x1000) {
+    await verWriteKnown(uidHex, isFw, frameByte);
+    return _versionTextTop(frameByte);
+  }
+  final known = await verReadKnown(uidHex, isFw);
+  if (known > 0) return _versionTextTop(known);
+  final flash = await verReadFlash(uidHex, isFw);
+  if (flash > 0) return _versionTextTop(flash);
+  final cloud = await verReadCloud(uidHex, isFw);
+  if (cloud > 0) return _versionTextTop(cloud);
+  // BOOT 1.0.0 编码 0x1000 与官方「未知」同值，只能固定显示；
+  // 主控未知不编造。
+  if (!isFw) return 'V1.0.0';
+  return '未上报';
+}
+
+String _versionTextTop(int n) {
+  if (n <= 0) return '--';
+  final e = (n >> 8) & 0xFF;
+  final t = n & 0xFF;
+  return 'V${e >> 4 & 15}.${e & 15}.${10 * ((t >> 4) & 15) + (t & 15)}';
 }
 
 /// 设备停在 -BOOT 时，当前 0xA0 的主控字可能被 Boot 占用。

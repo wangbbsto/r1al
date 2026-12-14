@@ -191,6 +191,11 @@ class _BlePageState extends State<BlePage> {
 
   void _onAuthTimeout() {
     if (!mounted) return;
+    // 刷写期间握手 0xA0 被 otaBusy 闸门挡掉，超时是误报，不提示
+    if (BleService.otaBusy) return;
+    // 只在蓝牙页可见时弹；别的页面（如刷写页）不跨页打扰。
+    // 蓝牙页内的状态文案（验证超时，可手动输入密码）保留。
+    if (rootTab.value != 1) return;
     setState(() {});
     if (ble.ble.authTimedOut.value && ble.ble.connected.value) {
       _toast('设备信息验证超时，可手动输入密码重试');
