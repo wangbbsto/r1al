@@ -22,6 +22,7 @@ import '../core/theme.dart';
 import '../core/flavor.dart';
 import 'debug_page.dart';
 import 'battery_page.dart';
+import 'telemetry_diag_page.dart';
 
 /// 更多页（参考官方小程序「我的」页）：设备信息 + 维护操作 + 固件刷写/帮助/关于
 class MorePage extends StatefulWidget {
@@ -528,6 +529,17 @@ class _MorePageState extends State<MorePage> {
         title: Text('关于 $kAppName'),
         content: Text('$kAppName v${info.version}(${info.buildNumber})'),
         actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const TelemetryDiagPage(),
+                ),
+              );
+            },
+            child: const Text('遥测诊断'),
+          ),
           TextButton(
               onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
         ],

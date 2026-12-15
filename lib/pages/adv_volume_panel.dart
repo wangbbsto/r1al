@@ -102,17 +102,12 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _rxSub?.cancel();
     _rawSub?.cancel();
     if (ble.ble.isConnected) {
-      // 退出必须把模块从「接收全部 CAN」态拉回来：无响应写可能丢，
-      // 丢一次模块就永久停在接收态，之后所有 0xD0 请求石沉大海。
-      // 补发三次 0xC0[0]（间隔 200ms），三次全丢的概率可以忽略。
-      unawaited(() async {
-        for (var i = 0; i < 3; i++) {
-          try {
-            await ble.ble.closeDebugChannel();
-          } catch (_) {}
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-        }
-      }());
+      // 3.0.1：统一走重建序列（0xC0[0]×2 → 0xD0[1] → [2]），
+      // 既把模块拉出「接收全部 CAN」态，又立刻重建电池快照订阅，
+      // 不再只发 release 后干等首页节拍。
+      unawaited(ble.ble
+          .rebuildGaugeSession('volume-close')
+          .catchError((Object _) {}));
     }
     super.dispose();
   }

@@ -135,6 +135,94 @@ class BleService {
     if (_debugLog.length > 16) _debugLog.removeAt(0);
   }
 
+  // ===================== 遥测诊断（3.0.1） =====================
+  //
+  // 16 条原始 hex 不够定位「冷启到底有没有发 0xD0 / 模块有没有回」。
+  // 这里单独维护一条带时间戳的环形事件日志（不逐帧记 hex，避免 500ms
+  // 一帧把关键事件冲掉），并对各类帧做计数。诊断页可一键复制。
+
+  final List<String> _diagLines = [];
+  static const int _diagMax = 1200;
+
+  /// 按「方向:帧类型[:子命令]」计数，如 TX:D0:2 / RX:D0 / TX:A8
+  final Map<String, int> frameCounters = {};
+
+  DateTime? _diagStartedAt;
+
+  void diag(String event, [String? detail]) {
+    final now = DateTime.now();
+    _diagStartedAt ??= now;
+    final ts =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${now.millisecond.toString().padLeft(3, '0')}';
+    final line = '$ts $event${detail == null || detail.isEmpty ? '' : ' $detail'}';
+    _diagLines.add(line);
+    if (_diagLines.length > _diagMax) {
+      _diagLines.removeRange(0, _diagLines.length - _diagMax);
+    }
+  }
+
+  void _countFrame(String dir, int type, List<int> data) {
+    String name;
+    String? sub;
+    switch (type) {
+      case Op.gaugeDisp:
+        name = 'D0';
+        if (data.isNotEmpty) sub = data[0].toRadixString(16).toUpperCase();
+        break;
+      case Op.gaugeCell:
+        name = 'D1';
+        break;
+      case Op.gaugeDcdc:
+        name = 'D2';
+        break;
+      case Op.gaugeSub:
+        name = 'B0';
+        if (data.isNotEmpty) sub = data[0].toString();
+        break;
+      case Op.queryInfo:
+        name = 'A0';
+        break;
+      case Op.bleKey:
+        name = 'A8';
+        break;
+      case Op.custom:
+        name = 'C0';
+        if (data.length == 1) sub = data[0].toString();
+        break;
+      default:
+        name = type.toRadixString(16).toUpperCase();
+    }
+    final key = '$dir:$name${sub == null ? '' : ':$sub'}';
+    frameCounters[key] = (frameCounters[key] ?? 0) + 1;
+  }
+
+  /// 诊断页复制用的完整文本（环境 + 计数 + 事件日志）
+  String diagReport({String? appVersion, String? buildNumber}) {
+    final bmsAge = bmsAt == null
+        ? '无'
+        : '${DateTime.now().difference(bmsAt!).inMilliseconds}ms前';
+    final rxAge = lastAnyRxAt == null
+        ? '无'
+        : '${DateTime.now().difference(lastAnyRxAt!).inMilliseconds}ms前';
+    final buf = StringBuffer()
+      ..writeln('==== R1al 遥测诊断 ${appVersion ?? ""}(${buildNumber ?? ""}) ====')
+      ..writeln('生成: ${DateTime.now()}')
+      ..writeln('连接=$connected 认证=$authenticated '
+          'armed=$_telemetryArmed rebuilding=$_rebuilding '
+          'exclusive=$_exclusive pageBusy=$pageBusy ota=$otaBusy '
+          'boot=$isBootDevice')
+      ..writeln('调试通道=$_debugChannelOpen gaugeRefs=$_gaugeRefs '
+          '写失败连=$_txFailStreak bmsAt=$bmsAge 任意RX=$rxAge')
+      ..writeln('---- 帧计数 ----');
+    final keys = frameCounters.keys.toList()..sort();
+    for (final k in keys) {
+      buf.writeln('$k=${frameCounters[k]}');
+    }
+    buf.writeln('---- 事件日志 ----');
+    buf.write(_diagLines.join('\n'));
+    return buf.toString();
+  }
+
   String _hex(List<int> bytes) => bytes
       .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
       .join(' ');
@@ -505,6 +593,7 @@ class BleService {
     _rawFrames.add(bytes);
     final frames = _acc.push(bytes);
     for (final f in frames) {
+      _countFrame('RX', f.type, f.data);
       if (f.type == Op.activate && f.data.isNotEmpty) {
         // 0xAF 激活回包：01 成功 / 00 校验失败 / 02 未激活
         final st = f.data[0];
@@ -641,6 +730,12 @@ class BleService {
           bms = ov;
           bmsAt = DateTime.now();
           bmsTick.value++;
+        } else {
+          final n = (frameCounters['PARSE_NULL_D0'] =
+              (frameCounters['PARSE_NULL_D0'] ?? 0) + 1);
+          if (n == 1 || n % 20 == 0) {
+            diag('D0_PARSE_NULL', 'len=${f.data.length} #$n');
+          }
         }
       } else if (f.type == Op.gaugeCell) {
         // 0xD1 电芯：不定长，必须跨帧累积，state 放在本层
@@ -776,6 +871,7 @@ class BleService {
       if (isBootDevice) {
         // TSL6/8/9-BOOT：引导固件没有密码校验，查一次设备信息即可
         handshakeOk = true;
+        _armTelemetry('BOOT免密');
         return;
       }
       // 先等第一帧 0xA0 回来，拿到当前设备地址后再判断缓存密码归属；
@@ -842,6 +938,7 @@ class BleService {
     _silentAcceptTimer?.cancel();
     unawaited(rememberCurrentDevice());
     _maybeStartGauge();
+    _armTelemetry('认证通过');
   }
 
   /// 认证成功后才允许写「已缓存设备」，避免未认证/连错的设备污染缓存。
@@ -1313,6 +1410,26 @@ class BleService {
   /// 连续多少拍 0xD0 没回来（自愈判据，唯一的一条）
   DateTime? _bmsRescueAt;
 
+  /// 握手让路闸门（3.0.1）。
+  ///
+  /// 3.0.0 在 connect 成功的同一拍就以 500ms 高频发 0xD0[1/2/3/4]+0xB0，
+  /// 而此时密码握手（0xA0→0xA8）往往还没完成。模块在未认证态不回 0xD0，
+  /// 早期版本还出现过认证前业务帧诱发 0xA8=254、把自动认证锁死的问题，
+  /// 结果是后面一直发、模块一直丢，表现为冷启电池彻底不动。
+  ///
+  /// 因此调度器启动后先静默，直到：认证通过 / BOOT 免密放行 / 3s 兜底。
+  /// 3s 兜底保证「不管认证」的口径——认证失败或没有密码，最多让 3 秒，
+  /// 之后照样持续订阅，不会被认证永久卡住。
+  bool _telemetryArmed = false;
+  Timer? _armFallback;
+
+  /// 重建订阅序列进行中（0xC0[0]→等→[1]→等→[2]），期间 pump 不抢发。
+  bool _rebuilding = false;
+  int _rebuildToken = 0;
+
+  /// pump 被闸门挡住的原因（只在变化时记日志，避免 250ms 刷一条）
+  String? _lastPumpBlock;
+
   /// 闸门：独占期间调度器完全静默（刷写、256B 读写、认证握手）
   bool _exclusive = false;
 
@@ -1352,36 +1469,144 @@ class BleService {
 
   void _startTelemetry() {
     _telemetry?.cancel();
+    _armFallback?.cancel();
     _nextBmsAt = null;
     _nextCellAt = null;
     _nextDcdcAt = null;
     _nextInfoAt = null;
+    _nextGaugeAt = null;
     _lastTeleTxAt = null;
-    _bmsRescueAt = DateTime.now();
+    _bmsRescueAt = null;
+    _telemetryArmed = false;
+    _rebuilding = false;
+    _lastPumpBlock = null;
+    _rebuildToken++;
+    diag('TELE_START');
     _telemetry = Timer.periodic(
         const Duration(milliseconds: 250), (_) => _telemetryPump());
-    // 连接成功立刻发一次「开快照订阅」，再取一帧
-    unawaited(() async {
-      try {
-        await send(Op.gaugeDisp, const [1]);
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      try {
-        await send(Op.gaugeDisp, const [2]);
-      } catch (_) {}
-      _nextBmsAt = DateTime.now().add(const Duration(milliseconds: 500));
-    }());
+    // 认证/BOOT 放行通常 1s 内完成；3s 兜底保证认证失败也不会饿死订阅。
+    _armFallback = Timer(const Duration(seconds: 3), () {
+      _armTelemetry('握手3s兜底');
+    });
     _telemetryPump();
+  }
+
+  /// 握手让路结束：认证通过 / BOOT 免密 / 3s 超时兜底，三选一（只生效一次）。
+  void _armTelemetry(String reason) {
+    if (_telemetryArmed) return;
+    if (!connected.value) return;
+    _telemetryArmed = true;
+    _armFallback?.cancel();
+    _armFallback = null;
+    diag('TELE_ARM', reason);
+    unawaited(rebuildGaugeSession(reason).catchError((Object _) {}));
   }
 
   void _stopTelemetry() {
     _telemetry?.cancel();
     _telemetry = null;
+    _armFallback?.cancel();
+    _armFallback = null;
+    _telemetryArmed = false;
+    _rebuilding = false;
+    _rebuildToken++;
+    diag('TELE_STOP');
+  }
+
+  /// 完整重建 0xD0 电池快照会话（3.0.1 收敛为唯一重建入口）：
+  ///
+  /// `0xC0[0]`×2 退出可能残留的调试接收态（音量面板/调试页会进该态，
+  /// 无响应 release 帧丢失时模块会一直停在里面，忽略 0xD0）→ 250ms
+  /// → `0xD0[1]` 开快照订阅 → 120ms → `0xD0[2]` 立即取一帧。
+  ///
+  /// 触发时机：握手放行（冷启/重连）、音量面板退出、连续 4s 收不到 0xD0
+  /// 的自愈。用 [_rebuildToken] 让旧序列在断开/新连接后自动作废，
+  /// [_rebuilding] 让周期 pump 在序列期间不抢写链。
+  Future<void> rebuildGaugeSession(String reason) async {
+    if (!connected.value || otaBusy) {
+      diag('REBUILD_SKIP', '$reason（未连接/OTA）');
+      return;
+    }
+    if (_exclusive || pageBusy) {
+      // 大帧事务（快捷指令/备份）占用写链，不抢；4s 自愈会在结束后重试。
+      diag('REBUILD_DEFER', '$reason（页面独占）');
+      return;
+    }
+    final token = ++_rebuildToken;
+    _rebuilding = true;
+    diag('REBUILD_BEGIN', reason);
+    var ok = false;
+    try {
+      for (var i = 0; i < 2; i++) {
+        try {
+          await send(Op.custom, const [0]);
+        } catch (e) {
+          diag('REBUILD_ERR', 'C0#$i $e');
+        }
+        if (token != _rebuildToken || !connected.value) return;
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (token != _rebuildToken || !connected.value) return;
+
+      try {
+        await send(Op.gaugeDisp, const [1]);
+      } catch (e) {
+        diag('REBUILD_ERR', 'D0[1] $e');
+      }
+      if (token != _rebuildToken || !connected.value) return;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (token != _rebuildToken || !connected.value) return;
+
+      try {
+        await send(Op.gaugeDisp, const [2]);
+        ok = true;
+      } catch (e) {
+        diag('REBUILD_ERR', 'D0[2] $e');
+      }
+      if (token != _rebuildToken || !connected.value) return;
+
+      final now = DateTime.now();
+      _lastTeleTxAt = now;
+      _nextBmsAt = now.add(const Duration(milliseconds: 500));
+      _nextCellAt = now.add(const Duration(milliseconds: 1200));
+      _nextDcdcAt = now.add(const Duration(milliseconds: 2000));
+      _nextInfoAt = now.add(const Duration(milliseconds: 2000));
+      _nextGaugeAt = now.add(const Duration(milliseconds: 1500));
+      _bmsRescueAt = now;
+      diag('REBUILD_DONE', '$reason ok=$ok');
+    } finally {
+      if (token == _rebuildToken) _rebuilding = false;
+    }
   }
 
   /// 一拍：最多发一帧。四个时钟各走各的，谁到点发谁，永不并发。
   void _telemetryPump() {
-    if (!connected.value || otaBusy || _exclusive || pageBusy) return;
+    if (!connected.value) return;
+    // 闸门状态机：只在「挡住原因」变化时记一条日志，诊断页能看出卡在哪。
+    String? block;
+    if (otaBusy) {
+      block = 'ota';
+    } else if (_exclusive) {
+      block = 'exclusive';
+    } else if (pageBusy) {
+      block = 'pageBusy';
+    } else if (!_telemetryArmed) {
+      block = 'wait-arm';
+    } else if (_rebuilding) {
+      block = 'rebuild';
+    }
+    if (block != null) {
+      if (_lastPumpBlock != block) {
+        _lastPumpBlock = block;
+        diag('PUMP_BLOCK', block);
+      }
+      return;
+    }
+    if (_lastPumpBlock != null) {
+      diag('PUMP_RESUME', _lastPumpBlock!);
+      _lastPumpBlock = null;
+    }
     final now = DateTime.now();
     // 帧间静默：一帧 20B 拆包 + 模块消化，220ms 足够，也留出回包窗口
     if (_lastTeleTxAt != null &&
@@ -1389,14 +1614,14 @@ class BleService {
             const Duration(milliseconds: 220)) {
       return;
     }
-    // 自愈：唯一一条。连续 4 秒没收到 0xD0 → 补发一次开订阅
+    // 自愈：连续 4 秒没收到 0xD0 → 走完整重建（含 0xC0 退出残留接收态），
+    // 而不是只补发 [1]——模块停在调试态时单发 [1] 会被直接忽略。
     if ((bmsAt == null ||
             now.difference(bmsAt!) > const Duration(seconds: 4)) &&
         (_bmsRescueAt == null ||
             now.difference(_bmsRescueAt!) > const Duration(seconds: 4))) {
       _bmsRescueAt = now;
-      _lastTeleTxAt = now;
-      unawaited(send(Op.gaugeDisp, const [1]).catchError((Object _) {}));
+      unawaited(rebuildGaugeSession('rescue').catchError((Object _) {}));
       return;
     }
     List<int>? sub;
@@ -1492,6 +1717,7 @@ class BleService {
     // 记下状态，首页断流时可以补一次 release 兜底。
     final isChanCtl = type == Op.custom && data.length == 1;
     if (isChanCtl && data[0] == 1) _debugChannelOpen = true;
+    _countFrame('TX', type, data);
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
     final parts = TslFrame.split(frame, otaBootMode ? _chunkNegotiated : _chunkSize);
@@ -1516,7 +1742,10 @@ class BleService {
       if (my > _txDone) _txDone = my;
       if (!otaBusy) {
         // 连续写不出去 = GATT 通道失效，必须重建连接（不是「没收到回包」）
-        if (++_txFailStreak >= 3) {
+        ++_txFailStreak;
+        diag('TX_FAIL',
+            '0x${type.toRadixString(16)} streak=$_txFailStreak $e');
+        if (_txFailStreak >= 3) {
           _txFailStreak = 0;
           _requestGattRecover();
         }
@@ -1542,6 +1771,7 @@ class BleService {
     if (addr.isEmpty) return;
     _lastGattRecoverAt = now;
     _debugLog.add('连续写失败，重建 GATT 连接');
+    diag('GATT_RECOVER', '连续写失败，断开重连');
     unawaited(() async {
       try {
         await disconnect();
@@ -1801,15 +2031,9 @@ class BleService {
   }
 
   Future<void> acquireGauge() async {
-    final first = _gaugeRefs == 0;
     _gaugeRefs++;
-    // 不看认证：0xB0 是只读订阅，未认证也照发（用户口径：在首页就持续订阅）。
-    if (first) {
-      try {
-        await _gaugeTx(1);
-      } catch (_) {}
-    }
-    // 未连接/未认证时只计数；认证成功（_setAuthenticated）统一补启动。
+    // 3.0.1：不在此处直发 0xB0——连接刚建立、握手未完成时它同样属于抢跑帧。
+    // 只计数；arm 放行后由统一调度器按 1.5s 节拍发，已 arm 时这里立即催一拍。
     _maybeStartGauge();
   }
 
