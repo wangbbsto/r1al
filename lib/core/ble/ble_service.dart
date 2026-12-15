@@ -1558,26 +1558,42 @@ class BleService {
   /// 为什么要间隔：三帧挤在同一批 GATT 写里，模块可能只处理最后一帧。
   ///
   /// 并发保护：多次触发（回首页 + 断流自愈）只让最后一次跑完，用序号丢弃旧的。
-  int _bmsRebuildSeq = 0;
+  /// 正在重建中（布尔锁，不是序号）。
+  ///
+  /// ⚠️ 这里原来是「序号保护」：新调用把序号的旧调用作废。写法有致命缺陷——
+  /// 冷启时 `_kickBms`（连接事件）+ `_startBms`（进页面）+ `_onAuthChanged`
+  /// （认证成功）+ 心跳抢跑，四个入口会在几百毫秒内连着调；
+  /// 每来一个新调用，前一个执行到 `await 300ms` 之后就被判 `seq != seq` 直接
+  /// return，**结果没有一次能真正跑到发 `[1]` 那一步**，订阅永远开不起来。
+  /// 表现就是「冷启电池不动、下拉也救不回」。
+  /// 现在改成锁：正在重建时就跳过新请求，让手上这次一定完整跑完。
+  bool _bmsRebuilding = false;
 
   Future<void> rebuildBatterySub() async {
-    if (!connected.value || otaBusy) return;
-    final seq = ++_bmsRebuildSeq;
+    if (_bmsRebuilding || !connected.value || otaBusy) return;
+    _bmsRebuilding = true;
     try {
-      await send(Op.custom, const [0]);
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    if (seq != _bmsRebuildSeq || !connected.value || otaBusy) return;
-    _debugChannelOpen = false;
-    try {
-      await send(Op.gaugeDisp, const [1]);
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    if (seq != _bmsRebuildSeq || !connected.value || otaBusy) return;
-    try {
-      await send(Op.gaugeDisp, const [2]);
-    } catch (_) {}
+      try {
+        await send(Op.custom, const [0]);
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (!connected.value || otaBusy) return;
+      _debugChannelOpen = false;
+      try {
+        await send(Op.gaugeDisp, const [1]);
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (!connected.value || otaBusy) return;
+      try {
+        await send(Op.gaugeDisp, const [2]);
+      } catch (_) {}
+    } finally {
+      _bmsRebuilding = false;
+    }
   }
+
+  /// 是否正在重建订阅（首页判断是否要等下一轮再触发）
+  bool get bmsRebuilding => _bmsRebuilding;
 
   /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
   /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。

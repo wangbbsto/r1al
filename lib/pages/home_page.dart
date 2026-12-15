@@ -60,7 +60,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 冷启抢跑窗口：还没收到任何 0xD0 帧时，在这个时间点之前每秒重建一次订阅。
   /// 冷启瞬间连接刚建立、模块还在初始化 BLE 服务，第一发 0xD0[1] 很容易被丢。
   /// 靠 5s 断流自愈要等太久，用户看到的就是「刚打开 App 电池不刷新」。
-  DateTime _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 12));
+  /// 60 秒：冷启可能要先握手、认证、等模块初始化完，12 秒不够。
+  DateTime _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 60));
   DateTime? _bmsColdKickAt;
 
   /// 0xA0 最近一次收到设备信息帧的时间：CAN1/2/3 位只在 0xA0 里更新
@@ -225,7 +226,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     _bmsRebuildAt = DateTime.now();
     _bmsPollAt = DateTime.now();
     _bmsColdKickAt = DateTime.now();
-    _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 12));
+    _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 60));
     // 一律走完整重建序列（0xC0[0] → 300ms → [1] → 120ms → [2]）。
     // 冷启时连接刚建立，模块可能停在接收态或还没准备好，
     // 直接发 [1] 有概率被吞；带前导 release 和间隔的成功率高得多。
@@ -274,7 +275,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (_lastBmsAt == null &&
         now.isBefore(_bmsColdKickUntil) &&
         (_bmsColdKickAt == null ||
-            now.difference(_bmsColdKickAt!) > const Duration(seconds: 1))) {
+            now.difference(_bmsColdKickAt!) > const Duration(seconds: 2))) {
       _bmsColdKickAt = now;
       unawaited(ble.ble.rebuildBatterySub());
     }
@@ -333,12 +334,14 @@ class _HomePageState extends State<HomePage> with RouteAware {
       _toast('未连接模块，请先在「设备」页连接');
       return;
     }
-    await ble.ble.refreshGauge();
-    try {
-      await ble.ble.queryInfo();
-    } catch (_) {}
+    // 先立刻重建订阅：refreshGauge/queryInfo 是串行 await，写链一卡就要等
+    // 好几秒，用户会以为「下拉也没反应」。重建走独立锁，先发出去。
+    _bmsColdKickAt = DateTime.now();
+    _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 60));
     _startBms();
     _kickBms();
+    unawaited(ble.ble.refreshGauge().catchError((Object _) {}));
+    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
     _lastAnyRxAt = DateTime.now();
     if (!mounted) return;
     _toast('状态已刷新');
