@@ -1,0 +1,64 @@
+name: Build iOS DIAG IPA
+
+# 仅手动触发：遥测诊断专用包。
+# 与正式版不同 Bundle ID / 显示名，可共存安装；不签名，由本机侧载工具重签。
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios-diag:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build iOS archive (unsigned)
+        run: flutter build ipa --release --no-codesign
+
+      - name: Patch diag identity
+        run: |
+          set -euo pipefail
+          APP=$(find build/ios/archive/Runner.xcarchive/Products/Applications -maxdepth 1 -name 'Runner.app' -type d | head -1)
+          PL="$APP/Info.plist"
+          echo "app=$APP"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.real.tsl.diag" "$PL"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName R1alDiag" "$PL" || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleName string R1alDiag" "$PL"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName R1al诊断" "$PL" || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string R1al诊断" "$PL"
+          echo "BundleID:"; /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PL"
+          echo "DisplayName:"; /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PL"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/ios/archive/Runner.xcarchive/Products/Applications -maxdepth 1 -name 'Runner.app' -type d | head -1)
+          test -n "$APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry R1al-diag-unsigned.ipa Payload
+          ls -la R1al-diag-unsigned.ipa
+
+      - name: Verify artifact
+        run: |
+          test -s R1al-diag-unsigned.ipa
+          unzip -l R1al-diag-unsigned.ipa | grep -q 'Payload/Runner.app/Info.plist'
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: R1al-diag-ios-ipa
+          path: R1al-diag-unsigned.ipa
+          if-no-files-found: error
