@@ -213,6 +213,62 @@ class BleService {
       .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
       .join(' ');
 
+  /// 诊断用：提取主动断开（disconnect）的业务调用链。
+  /// 冷启动「首次连接被拆」时，靠它区分是 verifyPassword 重连还是某个页面。
+  String _callerTag() {
+    try {
+      final frames = <String>[];
+      for (final l in StackTrace.current.toString().split('\n')) {
+        final m =
+            RegExp(r'([A-Za-z0-9_]+\.dart):(\d+)(?::\d+)?').firstMatch(l);
+        if (m == null) continue;
+        final fn =
+            RegExp(r'\s([A-Za-z_$<>][A-Za-z0-9_$<>]*)\s*\(').firstMatch(l)?.group(1);
+        frames.add(
+            '${m.group(1)}:${m.group(2)}${fn == null ? "" : " $fn"}');
+        if (frames.length >= 7) break;
+      }
+      return frames.isEmpty ? 'unknown' : frames.join(' <- ');
+    } catch (_) {
+      return 'stack-parse-fail';
+    }
+  }
+
+  /// B0/D0 数值限频日志的上一条签名与时间（值不变时每 3s 也留一条心跳）。
+  String? _lastB0ValSig;
+  DateTime? _lastB0ValAt;
+  String? _lastD0ValSig;
+  DateTime? _lastD0ValAt;
+
+  void _logB0Val(int sub, GaugeState g) {
+    final now = DateTime.now();
+    final sig = 'sub=$sub full=${g.hasFullFrame} soc=${g.batteryPercent} '
+        'v=${g.cellVoltage} range=${g.remainRange} t=${g.batteryTemp} '
+        'spd=${g.speed} gear=${g.gearLabel}';
+    final changed = sig != _lastB0ValSig;
+    if (changed ||
+        _lastB0ValAt == null ||
+        now.difference(_lastB0ValAt!) > const Duration(seconds: 3)) {
+      diag('B0_VAL', '${changed ? "CHG" : "keep"} $sig');
+      _lastB0ValSig = sig;
+      _lastB0ValAt = now;
+    }
+  }
+
+  void _logD0Val(int sub, BatteryOverview o) {
+    final now = DateTime.now();
+    final sig = 'sub=$sub soc=${o.soc} v=${o.voltage} a=${o.current} '
+        't=${o.temp} range=${o.rangeKm}';
+    final changed = sig != _lastD0ValSig;
+    if (changed ||
+        _lastD0ValAt == null ||
+        now.difference(_lastD0ValAt!) > const Duration(seconds: 3)) {
+      diag('D0_VAL', '${changed ? "CHG" : "keep"} $sig');
+      _lastD0ValSig = sig;
+      _lastD0ValAt = now;
+    }
+  }
+
   BluetoothDevice? _device;
   BluetoothCharacteristic? _txChar;
   StreamSubscription? _scanSub;
@@ -480,6 +536,7 @@ class BleService {
         // iOS：系统可能缓存「已连接」但链路实际已失效（App 重开/自动重连场景），
         // 直接 connect 会秒连秒断。先强制断开，让链路从干净状态重建。
         if (already.isConnected) {
+          diag('CONN_PRE_CLEANUP', '系统缓存仍显示已连接，先底层断开');
           try {
             await already.disconnect();
           } catch (_) {}
@@ -715,8 +772,10 @@ class BleService {
       } else if (f.type == Op.gaugeSub) {
         // 0xB0 车辆状态：全局缓存一份，首页电量模块直接读（仪表盘页独立解析）
         if (f.data.length >= 4) {
-          lastGauge = GaugeCodec.parse(f.data);
+          final g = GaugeCodec.parse(f.data);
+          lastGauge = g;
           lastGaugeAt = DateTime.now();
+          _logB0Val(f.data.isNotEmpty ? f.data[0] : -1, g);
         }
       } else if (f.type == Op.gaugeDisp) {
         // 0xD0 电池总览：全局唯一解析点（首页/电池页都只读 bms）
@@ -725,6 +784,7 @@ class BleService {
           bms = ov;
           bmsAt = DateTime.now();
           bmsTick.value++;
+          _logD0Val(f.data.isNotEmpty ? f.data[0] : -1, ov);
         } else {
           final n = (frameCounters['PARSE_NULL_D0'] =
               (frameCounters['PARSE_NULL_D0'] ?? 0) + 1);
@@ -2056,6 +2116,7 @@ class BleService {
 
   Future<void> acquireGauge() async {
     _gaugeRefs++;
+    diag('GAUGE_ACQ', 'refs=$_gaugeRefs');
     // 3.0.1：不在此处直发 0xB0——连接刚建立、握手未完成时它同样属于抢跑帧。
     // 只计数；arm 放行后由统一调度器按 1.5s 节拍发，已 arm 时这里立即催一拍。
     _maybeStartGauge();
@@ -2089,15 +2150,26 @@ class BleService {
 
   Future<void> releaseGauge() async {
     _gaugeRefs = _gaugeRefs > 0 ? _gaugeRefs - 1 : 0;
+    diag('GAUGE_REL', 'refs=$_gaugeRefs');
     if (_gaugeRefs > 0) return;
     _gaugeKeepAlive?.cancel();
     _gaugeKeepAlive = null;
-    if (!connected.value) return; // 未连接无需补发 [0]
+    if (!connected.value) {
+      diag('GAUGE_OFF_SKIP', 'delay前已断开');
+      return; // 未连接无需补发 [0]
+    }
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    if (_gaugeRefs > 0) return; // 期间又被 acquire 了
-    if (!connected.value) return;
+    if (_gaugeRefs > 0) {
+      diag('GAUGE_REL_CANCEL', '400ms内重新acquire refs=$_gaugeRefs');
+      return; // 期间又被 acquire 了
+    }
+    if (!connected.value) {
+      diag('GAUGE_OFF_SKIP', 'delay后已断开');
+      return;
+    }
     try {
       await _gaugeTx(0);
+      diag('GAUGE_OFF', 'refs=0 已发退订[0]');
     } catch (_) {}
   }
 
@@ -2162,7 +2234,7 @@ class BleService {
   }
 
   Future<void> disconnect() async {
-    diag('CONN_LOCAL');
+    diag('CONN_LOCAL', _callerTag());
     try {
       await _device?.disconnect();
     } catch (_) {}

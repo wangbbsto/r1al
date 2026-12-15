@@ -66,6 +66,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// UI 心跳：每秒重绘一次，让「数据过期 → --」这种状态变化能被看见
   DateTime? _lastUiTickAt;
 
+  /// 诊断：上一次首页电池区实际渲染文本签名，变化时记 HOME_UI。
+  String? _lastHomeSig;
+
   // ---------- 车型 / CAN 锁定（3.0.0） ----------
   //
   // 用户口径：冷启拿到一次之后就**锁住**，进任何页面再退出都不许改。
@@ -103,6 +106,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
   @override
   void initState() {
     super.initState();
+    DiagLog.instance.log('HOME_INIT');
     ble.ble.connected.addListener(_onConn);
     ble.ble.authenticated.addListener(_onAuthChanged);
     ble.ble.deviceInfoTick.addListener(_onInfoTick);
@@ -117,6 +121,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   @override
   void dispose() {
+    DiagLog.instance.log('HOME_DISPOSE');
     ble.ble.connected.removeListener(_onConn);
     ble.ble.authenticated.removeListener(_onAuthChanged);
     ble.ble.deviceInfoTick.removeListener(_onInfoTick);
@@ -161,7 +166,10 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   /// 从任何页面返回首页（含系统返回手势）都会触发，不再只依赖首页按钮的 push
   @override
-  void didPopNext() => unawaited(_silentRefresh());
+  void didPopNext() {
+    DiagLog.instance.log('HOME_POP_NEXT');
+    unawaited(_silentRefresh());
+  }
 
   /// 底部 tab 切回首页同样补拉一次
   void _onTabChanged() {
@@ -188,6 +196,18 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (_lastUiTickAt == null ||
         now.difference(_lastUiTickAt!) > const Duration(seconds: 1)) {
       _lastUiTickAt = now;
+      // 诊断：首页电池区「实际渲染文本」变化轨迹。BLE 有 B0_VAL/D0_VAL
+      // 而这里不变 = UI 层问题；两边都不变 = 模块推值本身没变。
+      final g = _gaugeLive ? ble.ble.lastGauge : null;
+      final sig = 'b0=${_gaugeLive ? 1 : 0} d0=${_bmsLive ? 1 : 0} '
+          'soc=${g?.batteryPercent ?? "--"} '
+          'v=${_bmsLive ? (_bms?.voltage ?? "--") : "--"} '
+          'a=${_bmsLive ? (_bms?.current ?? "--") : "--"} '
+          't=$_tempText r=$_rangeText';
+      if (sig != _lastHomeSig) {
+        DiagLog.instance.log('HOME_UI', sig);
+        _lastHomeSig = sig;
+      }
       setState(() {});
     }
     _tryLockModel(now);
