@@ -78,10 +78,30 @@ class TslFrame {
 class FrameAccumulator {
   Uint8List _buf = Uint8List(0);
 
+  /// 最近一次收到字节的时间：用于「残帧超时清理」。
+  ///
+  /// 大帧（0xAB/0xA3/0xBA 的 256B 配置）要 14 个连续 notify 才收得全。
+  /// 中途如果被别的应答插进来，长度字段会把那段字节当成 payload 吞掉，
+  /// 校验失败后残帧留在缓冲里，**继续吞掉后面进来的 0xD0 电池帧**。
+  /// 之前只有重连才 `reset()`，所以一次读配置就可能让首页电池永久卡住。
+  DateTime _lastPushAt = DateTime.now();
+
+  /// 缓冲非空且超过 [idleMs] 没有新字节 → 判定残帧，直接丢弃。
+  /// 首页心跳周期调用，不需要额外的定时器。
+  void pruneIfIdle({int idleMs = 1500}) {
+    if (_buf.isEmpty) return;
+    if (DateTime.now().difference(_lastPushAt).inMilliseconds < idleMs) return;
+    _buf = Uint8List(0);
+  }
+
+  /// 缓冲里是否压着半截帧（调试用）
+  bool get hasPartial => _buf.isNotEmpty;
+
   /// 缓冲上限：正常帧最长 5+4096+1，超出说明是垃圾流，直接截断
   static const int _maxBuf = 4200;
 
   List<({int type, Uint8List data})> push(Uint8List chunk) {
+    _lastPushAt = DateTime.now();
     final merged = Uint8List(_buf.length + chunk.length)
       ..setAll(0, _buf)
       ..setAll(_buf.length, chunk);

@@ -254,6 +254,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
       _lastUiTickAt = now;
       if (mounted) setState(() {});
     }
+    // ⓪ 子页面独占链路（读 256B 快捷指令 / 备份）时，首页不发任何帧。
+    //    大帧要 14 个连续 notify 才收得全，掺进一个 0xD0[2] 就会把它切断，
+    //    结果是「从快捷指令页回来电池卡住」。顺手清掉组包器残帧。
+    ble.ble.pruneStaleFrames();
+    if (ble.ble.pageBusy) return;
     // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）。
     //    **不看认证**——用户口径是「只要在首页就持续订阅」，认证没走完
     //    不能让电压/电流/温度停在最后一帧。

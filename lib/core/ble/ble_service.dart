@@ -1237,6 +1237,35 @@ class BleService {
   /// 默认 false；每次手动点「开始扫描」都会复位成默认过滤。
   static bool scanAllDevices = false;
 
+  /// 页面独占链路：子页面正在读写大帧（256B 快捷指令 / 备份）时，
+/// 首页心跳必须停下来，否则首页每秒一次的 0xD0[2] 会把大帧的
+/// 14 个连续 notify 切断——结果是大帧读不全、0xD0 也被吞。
+  int _pageHold = 0;
+  DateTime? _pageHoldAt;
+
+  /// 是否处于页面独占（超过 60s 视为异常未释放，自动失效，避免首页永久停摆）
+  bool get pageBusy {
+    if (_pageHold <= 0) return false;
+    final at = _pageHoldAt;
+    if (at != null && DateTime.now().difference(at).inSeconds > 60) {
+      return false;
+    }
+    return true;
+  }
+
+  void holdPage() {
+    _pageHold++;
+    _pageHoldAt = DateTime.now();
+  }
+
+  void releasePage() {
+    if (_pageHold > 0) _pageHold--;
+    if (_pageHold == 0) _pageHoldAt = null;
+  }
+
+  /// 清掉组包器里的残帧（半截大帧会持续吞掉后续 0xD0 帧）
+  void pruneStaleFrames() => _acc.pruneIfIdle();
+
   /// 发送一帧。
   ///
   /// ⚠️ 2.6.10 曾加过 [ttl]「排队过期作废」，2.6.11 已彻底撤销：

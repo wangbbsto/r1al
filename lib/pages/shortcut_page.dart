@@ -66,6 +66,9 @@ class _ShortcutPageState extends State<ShortcutPage> {
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    // 本页要读写 256B 大帧（14 个连续 notify），期间必须让首页停发轮询，
+    // 否则首页每秒一个 0xD0[2] 会把大帧切断，读完配置后电池还会卡住。
+    ble.ble.holdPage();
     unawaited(_loadLocal());
     unawaited(_loadScenes());
     _load();
@@ -75,6 +78,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
   void dispose() {
     _rxSub?.cancel();
     _loadTimer?.cancel();
+    ble.ble.releasePage();
     super.dispose();
   }
 
@@ -190,9 +194,14 @@ class _ShortcutPageState extends State<ShortcutPage> {
     }
   }
 
-  /// 官方 sceneManagedTable：写完必须回读比对，不能只信发送成功。
+  /// 从模块读取 256B 配置。
+  ///
+  /// ⚠️ 这里绝不能置 `_applying = true`：`_onFrame` 里「用回包更新列表」
+  /// 走的是 `else if (!_applying)` 分支，置了 true 就等于把回包丢掉；
+  /// 而且读路径没有任何地方能把它复位，于是「一进页面就永远读不到模块
+  /// 已配置的快捷指令」，6 秒后还报「未收到 256 字节配置回包」——包其实
+  /// 收到了，是被这个状态位挡掉的。
   Future<void> _load() async {
-    _applying = true;
     await _loadImpl();
   }
 
