@@ -8,6 +8,7 @@ import '../core/ui.dart';
 import '../app.dart';
 import '../core/flavor.dart';
 import '../core/ble/ble_service.dart';
+import '../core/diag_log.dart';
 import '../core/proto/battery.dart';
 import '../core/proto/opcodes.dart';
 import '../core/theme.dart';
@@ -212,6 +213,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (!enough && !timeout) return;
     _lockModel = model.isEmpty ? '车型未识别' : model;
     _lockCanBits = bits;
+    DiagLog.instance.log('CAN_LOCK',
+        'bits=$bits info=$_infoFrames valid=${ble.ble.canBitsValid} '
+        'enough=$enough timeout=$timeout model="$_lockModel"');
     if (mounted) setState(() {});
   }
 
@@ -219,9 +223,13 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 这是整车唯一的「手动刷新车型/CAN」入口（下拉刷新已取消）。
   void _refreshModelLock() {
     if (!ble.ble.isConnected) {
+      DiagLog.instance.log('UI_LONGPRESS_MODEL', '未连接');
       _toast('未连接模块，请先在「设备」页连接');
       return;
     }
+    DiagLog.instance.log('UI_LONGPRESS_MODEL',
+        '长按刷新前 can=${ble.ble.canBits} valid=${ble.ble.canBitsValid} '
+        'info=$_infoFrames');
     final model = _parseModel(ble.ble.configBytes);
     setState(() {
       _lockModel = null;
@@ -229,6 +237,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
     });
     _lockModel = model.isEmpty ? '车型未识别' : model;
     _lockCanBits = ble.ble.canBitsValid ? ble.ble.canBits : 0;
+    DiagLog.instance.log('CAN_REFRESH',
+        '长按重算 bits=$_lockCanBits model="$_lockModel"');
     setState(() => _lockFlashing = true);
     _toast('车型 / CAN 状态已刷新');
     Future<void>.delayed(const Duration(milliseconds: 700), () {

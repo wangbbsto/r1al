@@ -10,6 +10,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../diag_log.dart';
 import '../proto/adv_volume.dart';
 import '../proto/battery.dart';
 import '../proto/battery_cell.dart';
@@ -135,31 +136,16 @@ class BleService {
     if (_debugLog.length > 16) _debugLog.removeAt(0);
   }
 
-  // ===================== 遥测诊断（3.0.1） =====================
+  // ===================== 遥测诊断（3.0.1/3.0.2） =====================
   //
-  // 16 条原始 hex 不够定位「冷启到底有没有发 0xD0 / 模块有没有回」。
-  // 这里单独维护一条带时间戳的环形事件日志（不逐帧记 hex，避免 500ms
-  // 一帧把关键事件冲掉），并对各类帧做计数。诊断页可一键复制。
-
-  final List<String> _diagLines = [];
-  static const int _diagMax = 1200;
+  // 事件时间线统一走全局 [DiagLog]（内存 + 文件，杀进程不丢）；
+  // 本类只保留按「方向:帧类型[:子命令]」的计数与状态头。
 
   /// 按「方向:帧类型[:子命令]」计数，如 TX:D0:2 / RX:D0 / TX:A8
   final Map<String, int> frameCounters = {};
 
-  DateTime? _diagStartedAt;
-
-  void diag(String event, [String? detail]) {
-    final now = DateTime.now();
-    _diagStartedAt ??= now;
-    final ts =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${now.millisecond.toString().padLeft(3, '0')}';
-    final line = '$ts $event${detail == null || detail.isEmpty ? '' : ' $detail'}';
-    _diagLines.add(line);
-    if (_diagLines.length > _diagMax) {
-      _diagLines.removeRange(0, _diagLines.length - _diagMax);
-    }
-  }
+  void diag(String event, [String? detail]) =>
+      DiagLog.instance.log(event, detail);
 
   void _countFrame(String dir, int type, List<int> data) {
     String name;
@@ -218,8 +204,8 @@ class BleService {
     for (final k in keys) {
       buf.writeln('$k=${frameCounters[k]}');
     }
-    buf.writeln('---- 事件日志 ----');
-    buf.write(_diagLines.join('\n'));
+    buf.writeln('---- 事件日志（本次进程） ----');
+    buf.write(DiagLog.instance.text);
     return buf.toString();
   }
 
@@ -473,6 +459,7 @@ class BleService {
   /// 连接指定设备（connect 自带 mtu 参数）
   Future<void> connect(BleDeviceInfo info) async {
     _lastInfo = info;
+    diag('CONN_START', '${info.name} ${info.address}');
     _handshakeRetried = false; // 每次连接都允许 2s 后补发握手
     _authKeySentThisConnection = false;
     _authRejected = false;
@@ -578,6 +565,7 @@ class BleService {
       unawaited(_sendHandshake());
       _startAuthWindow();
     } catch (e) {
+      diag('CONN_FAIL', '$e');
       authenticated.value = false;
       connected.value = false;
       state.value = BleState.disconnected;
@@ -688,6 +676,13 @@ class BleService {
             configBytes = Uint8List.fromList(f.data);
             // 只认带 byte23 的完整帧，短帧不得把 CAN 位清零
             if (f.data.length >= 24) _applyCanBits(f.data[23]);
+          }
+          // 3.0.2：CAN 判定全链路（仅完整帧），定位「未插线束却亮」。
+          if (f.data.length >= 24) {
+            diag('A0_CAN',
+                'len=${f.data.length} raw=${f.data[23] & 0x0F} '
+                'can=$canBits valid=$canBitsValid uid=$sameUid '
+                'tailBlock=${tailAllZero && hasRealTail}');
           }
         }
         // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
@@ -1430,6 +1425,13 @@ class BleService {
   /// pump 被闸门挡住的原因（只在变化时记日志，避免 250ms 刷一条）
   String? _lastPumpBlock;
 
+  /// 5s 周期心跳日志时间（即使被闸门挡住也记录，便于看卡死时长）
+  DateTime? _lastHbAt;
+
+  int _sumCounters(String prefix) => frameCounters.entries
+      .where((e) => e.key.startsWith(prefix))
+      .fold<int>(0, (a, e) => a + e.value);
+
   /// 闸门：独占期间调度器完全静默（刷写、256B 读写、认证握手）
   bool _exclusive = false;
 
@@ -1450,6 +1452,7 @@ class BleService {
   Future<void> beginExclusive(String tag, {int quiet = 400}) async {
     holdPage();
     _debugLog.add('独占开始：$tag');
+    diag('EXCL_BEGIN', tag);
     _exclusive = true;
     try {
       await _writeChain;
@@ -1462,6 +1465,7 @@ class BleService {
     if (!_exclusive) return;
     _exclusive = false;
     _debugLog.add('独占结束');
+    diag('EXCL_END');
     releasePage();
     // 立刻补一拍，页面退出后不用等满 250ms
     _telemetryPump();
@@ -1581,8 +1585,28 @@ class BleService {
   }
 
   /// 一拍：最多发一帧。四个时钟各走各的，谁到点发谁，永不并发。
+  void _emitHb(DateTime now, String? block) {
+    if (_lastHbAt != null &&
+        now.difference(_lastHbAt!) < const Duration(seconds: 5)) {
+      return;
+    }
+    _lastHbAt = now;
+    final bmsAge = bmsAt == null
+        ? '-'
+        : '${now.difference(bmsAt!).inMilliseconds}';
+    final rxAge = lastAnyRxAt == null
+        ? '-'
+        : '${now.difference(lastAnyRxAt!).inMilliseconds}';
+    diag('HB',
+        'block=${block ?? "-"} armed=$_telemetryArmed bmsAge=${bmsAge}ms '
+        'rxAge=${rxAge}ms txD0=${_sumCounters("TX:D0")} '
+        'rxD0=${_sumCounters("RX:D0")} rxB0=${_sumCounters("RX:B0")} '
+        'rxA0=${_sumCounters("RX:A0")}');
+  }
+
   void _telemetryPump() {
     if (!connected.value) return;
+    final now = DateTime.now();
     // 闸门状态机：只在「挡住原因」变化时记一条日志，诊断页能看出卡在哪。
     String? block;
     if (otaBusy) {
@@ -1596,6 +1620,7 @@ class BleService {
     } else if (_rebuilding) {
       block = 'rebuild';
     }
+    _emitHb(now, block);
     if (block != null) {
       if (_lastPumpBlock != block) {
         _lastPumpBlock = block;
@@ -1607,7 +1632,6 @@ class BleService {
       diag('PUMP_RESUME', _lastPumpBlock!);
       _lastPumpBlock = null;
     }
-    final now = DateTime.now();
     // 帧间静默：一帧 20B 拆包 + 模块消化，220ms 足够，也留出回包窗口
     if (_lastTeleTxAt != null &&
         now.difference(_lastTeleTxAt!) <
@@ -2121,6 +2145,7 @@ class BleService {
   /// 不主动调 device.disconnect（连接已断），只清应用层状态并通知所有页面。
   void _onRemoteDisconnected() {
     if (!connected.value) return;
+    diag('CONN_REMOTE');
     _stopTelemetry();
     _notifySub?.cancel();
     _notifySub = null;
@@ -2137,6 +2162,7 @@ class BleService {
   }
 
   Future<void> disconnect() async {
+    diag('CONN_LOCAL');
     try {
       await _device?.disconnect();
     } catch (_) {}

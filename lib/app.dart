@@ -8,6 +8,7 @@ import 'core/app_theme.dart';
 import 'core/auth_dialog_gate.dart';
 import 'core/ble/ble_controller.dart';
 import 'core/ble/ble_service.dart';
+import 'core/diag_log.dart';
 import 'core/flavor.dart';
 import 'core/license.dart';
 import 'core/proto/activation.dart';
@@ -278,6 +279,7 @@ class _RootPageState extends State<RootPage> {
   }
 
   void _onTabChange() {
+    DiagLog.instance.log('TAB', 'index=${rootTab.value}');
     if (mounted) setState(() {});
   }
 

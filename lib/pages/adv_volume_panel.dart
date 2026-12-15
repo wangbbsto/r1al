@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
+import '../core/diag_log.dart';
 import '../core/proto/adv_volume.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/settings.dart';
@@ -81,6 +82,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   @override
   void initState() {
     super.initState();
+    DiagLog.instance.log('PAGE_VOLUME_OPEN');
     ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     // 裸 D9 3B 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。

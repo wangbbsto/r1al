@@ -1,17 +1,22 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../app.dart';
+import '../core/diag_log.dart';
 
-/// 遥测诊断页（3.0.1）。
+/// 遥测诊断页（3.0.2 诊断版）。
 ///
-/// 冷启电池/CAN 不刷新时，进「我的 → 关于 → 遥测诊断」，
-/// 停留 10 秒后点右上角「复制」，把文本发给开发者即可定位：
-/// 帧计数能区分「没发 / 发了没回 / 回了解析失败」，事件日志记录
-/// arm 让路、闸门阻塞、重建、写失败与 GATT 重连的时间线。
+/// 数据来源：
+/// - BleService 状态头 + 帧计数；
+/// - [DiagLog] 全局时间线（App 启动/前后台、连接阶段、认证、arm、
+///   页面独占、CAN 原始字节、5s 心跳、重建、写失败、用户关键操作）。
+/// 日志实时落盘，杀进程后仍可在本页「分享上次启动日志」。
 class TelemetryDiagPage extends StatefulWidget {
   const TelemetryDiagPage({super.key});
 
@@ -25,6 +30,7 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
   String _build = '';
   final ScrollController _scroll = ScrollController();
   bool _followBottom = true;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -57,20 +63,73 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
     super.dispose();
   }
 
-  Future<void> _copy() async {
-    final info = await PackageInfo.fromPlatform();
-    final text = ble.ble.diagReport(
-      appVersion: info.version,
-      buildNumber: info.buildNumber,
-    );
-    await Clipboard.setData(ClipboardData(text: text));
+  String get _report =>
+      ble.ble.diagReport(appVersion: _version, buildNumber: _build);
+
+  Future<File> _writeExportFile(String content, String tag) async {
+    final dir = await getTemporaryDirectory();
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final stamp =
+        '${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}';
+    final f = File('${dir.path}/R1al_diag_${tag}_$stamp.txt');
+    await f.writeAsString(content);
+    return f;
+  }
+
+  Future<void> _shareCurrent() async {
+    setState(() => _busy = true);
+    try {
+      await DiagLog.instance.flush();
+      final f = await _writeExportFile(_report, 'current');
+      await Share.shareXFiles(
+        [XFile(f.path, mimeType: 'text/plain')],
+        subject: 'R1al 诊断日志（本次）',
+        text: 'R1al 遥测诊断日志',
+      );
+    } catch (e) {
+      if (mounted) _toast('导出失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _copyCurrent() async {
+    await Clipboard.setData(ClipboardData(text: _report));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('诊断日志已复制，可直接粘贴发送'),
-        duration: Duration(seconds: 2),
-      ),
-    );
+    _toast('本次日志已复制');
+  }
+
+  Future<void> _sharePrevious() async {
+    setState(() => _busy = true);
+    try {
+      final prev = await DiagLog.instance.readPrevious();
+      if (prev.trim().isEmpty) {
+        _toast('没有找到上次启动的日志文件');
+        return;
+      }
+      final f = await _writeExportFile(
+          '==== R1al 上次启动日志 ====\n$prev', 'previous');
+      await Share.shareXFiles(
+        [XFile(f.path, mimeType: 'text/plain')],
+        subject: 'R1al 诊断日志（上次启动）',
+      );
+    } catch (e) {
+      if (mounted) _toast('导出失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _copyPrevious() async {
+    final prev = await DiagLog.instance.readPrevious();
+    if (prev.trim().isEmpty) {
+      _toast('没有上次日志');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: prev));
+    if (!mounted) return;
+    _toast('上次日志已复制');
   }
 
   Future<void> _manualRebuild() async {
@@ -78,18 +137,23 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
     if (mounted) setState(() {});
   }
 
+  void _toast(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final report =
-        ble.ble.diagReport(appVersion: _version, buildNumber: _build);
+    final hasPrev = DiagLog.instance.previousFile != null;
     return Scaffold(
       appBar: AppBar(
         title: const Text('遥测诊断'),
         actions: [
           IconButton(
-            tooltip: '复制全部',
+            tooltip: '复制本次',
             icon: const Icon(Icons.copy),
-            onPressed: _copy,
+            onPressed: _copyCurrent,
           ),
         ],
       ),
@@ -97,16 +161,32 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _manualRebuild,
-                    icon: const Icon(Icons.autorenew, size: 18),
-                    label: const Text('手动重建电池订阅'),
-                  ),
+                FilledButton.icon(
+                  onPressed: _busy ? null : _shareCurrent,
+                  icon: const Icon(Icons.ios_share, size: 18),
+                  label: const Text('导出/分享本次'),
                 ),
-                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: _manualRebuild,
+                  icon: const Icon(Icons.autorenew, size: 18),
+                  label: const Text('重建订阅'),
+                ),
+                if (hasPrev)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _sharePrevious,
+                    icon: const Icon(Icons.history, size: 18),
+                    label: const Text('分享上次启动'),
+                  ),
+                if (hasPrev)
+                  TextButton(
+                    onPressed: _copyPrevious,
+                    child: const Text('复制上次'),
+                  ),
                 FilterChip(
                   label: const Text('跟随底部'),
                   selected: _followBottom,
@@ -115,9 +195,19 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
               ],
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '复现后请勿杀进程，直接导出；若已重启，用「分享上次启动」。',
+                style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
+              ),
+            ),
+          ),
           Expanded(
             child: Container(
-              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: const Color(0xFF0F1420),
@@ -126,7 +216,7 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
               child: SingleChildScrollView(
                 controller: _scroll,
                 child: SelectableText(
-                  report,
+                  _report,
                   style: const TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 10.5,
