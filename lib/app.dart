@@ -452,8 +452,11 @@ class _RootPageState extends State<RootPage> {
     ];
     return Scaffold(
       backgroundColor: R1Theme.bg,
-      body: Column(
+      // 用 Stack 而不是 Column：BOOT 全局提醒做成**浮层**贴顶，
+      // 不参与布局，不会把整页往下挤（原来是 Column 第一行，占掉一整条高度）。
+      body: Stack(
         children: [
+          IndexedStack(index: rootTab.value, children: pages),
           // BOOT 全局提醒：挂在 Root 层，切到任何 tab 都在；断开自动消失。
           // BOOT 设备不进缓存（见 BleService.rememberCurrentDevice）。
           ValueListenableBuilder<bool>(
@@ -462,41 +465,46 @@ class _RootPageState extends State<RootPage> {
               if (!connected || !ble.ble.isBootDevice) {
                 return const SizedBox.shrink();
               }
-              return Material(
-                color: const Color(0xFFFFF7E6),
-                child: SafeArea(
-                  bottom: false,
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.warning_amber_rounded,
-                            color: Colors.orange, size: 20),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            '设备处于升级模式（BOOT），需重新刷写运行固件',
-                            style: TextStyle(
-                                fontSize: 12,
-                                height: 1.4,
-                                color: Color(0xFF8A5A00)),
+              return Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: Material(
+                  color: const Color(0xFFFFF7E6),
+                  elevation: 2,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.warning_amber_rounded,
+                              color: Colors.orange, size: 20),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              '设备处于升级模式（BOOT），需重新刷写运行固件',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.4,
+                                  color: Color(0xFF8A5A00)),
+                            ),
                           ),
-                        ),
-                        TextButton(
-                          onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                  builder: (_) => const OtaPage())),
-                          child: const Text('去刷写'),
-                        ),
-                      ],
+                          TextButton(
+                            onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                    builder: (_) => const OtaPage())),
+                            child: const Text('去刷写'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               );
             },
           ),
-          Expanded(child: IndexedStack(index: rootTab.value, children: pages)),
         ],
       ),
       bottomNavigationBar: NavigationBar(

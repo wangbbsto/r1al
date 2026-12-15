@@ -66,9 +66,10 @@ class _ShortcutPageState extends State<ShortcutPage> {
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
-    // 本页要读写 256B 大帧（14 个连续 notify），期间必须让首页停发轮询，
-    // 否则首页每秒一个 0xD0[2] 会把大帧切断，读完配置后电池还会卡住。
-    ble.ble.holdPage();
+    // 本页要读写 256B 大帧（14 个连续 notify），必须关闸门让调度器静默。
+    // 注意用 beginExclusive（会等写链排空 + 静默 400ms）而不是裸 holdPage：
+    // 只置标志的话，已经发出去的 0xD0[2] 回包还在路上，会和 256B 读撞。
+    unawaited(ble.ble.beginExclusive('shortcut'));
     unawaited(_loadLocal());
     unawaited(_loadScenes());
     _load();
@@ -78,7 +79,7 @@ class _ShortcutPageState extends State<ShortcutPage> {
   void dispose() {
     _rxSub?.cancel();
     _loadTimer?.cancel();
-    ble.ble.releasePage();
+    ble.ble.endExclusive();
     super.dispose();
   }
 
@@ -202,6 +203,9 @@ class _ShortcutPageState extends State<ShortcutPage> {
   /// 已配置的快捷指令」，6 秒后还报「未收到 256 字节配置回包」——包其实
   /// 收到了，是被这个状态位挡掉的。
   Future<void> _load() async {
+    // 等闸门真正关上（写链排空 + 静默）再发 256B 读命令
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    if (!mounted) return;
     await _loadImpl();
   }
 

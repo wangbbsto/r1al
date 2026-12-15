@@ -49,8 +49,8 @@ class _BackupPageState extends State<BackupPage> {
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
-    // 备份要连读三块 256B 大帧，期间首页停发轮询，避免把大帧切断
-    ble.ble.holdPage();
+    // 备份要连读三块 256B 大帧，关闸门让调度器静默（等写链排空 + 静默）
+    unawaited(ble.ble.beginExclusive('backup'));
     _loadLocal();
   }
 
@@ -59,7 +59,7 @@ class _BackupPageState extends State<BackupPage> {
     _rxSub?.cancel();
     _timer?.cancel();
     _noteCtrl.dispose();
-    ble.ble.releasePage();
+    ble.ble.endExclusive();
     super.dispose();
   }
 

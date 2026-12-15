@@ -88,7 +88,7 @@ class FrameAccumulator {
 
   /// 缓冲非空且超过 [idleMs] 没有新字节 → 判定残帧，直接丢弃。
   /// 首页心跳周期调用，不需要额外的定时器。
-  void pruneIfIdle({int idleMs = 1500}) {
+  void pruneIfIdle({int idleMs = 2000}) {
     if (_buf.isEmpty) return;
     if (DateTime.now().difference(_lastPushAt).inMilliseconds < idleMs) return;
     _buf = Uint8List(0);
@@ -101,6 +101,9 @@ class FrameAccumulator {
   static const int _maxBuf = 4200;
 
   List<({int type, Uint8List data})> push(Uint8List chunk) {
+    // 自洁：上一次 push 距今超过 2s 说明上一帧是半截，先丢掉再拼。
+    // 2000ms 是给「0xB0 每 1.5s 推一次」留的安全边距（1500ms 会误清合法帧）。
+    pruneIfIdle();
     _lastPushAt = DateTime.now();
     final merged = Uint8List(_buf.length + chunk.length)
       ..setAll(0, _buf)

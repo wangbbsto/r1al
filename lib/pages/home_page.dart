@@ -41,47 +41,12 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 防连点：上一条快捷指令未发完时忽略新点击（官方 quickBusyId）
   bool _busy = false;
 
-  /// 电池总览（0xD0）：首页顶部右侧 电压/电流/温度 + 电池预热实时状态
-  BatteryOverview? _bms;
+  /// 首页只负责「看」：电池数据统一由 BleService.telemetryLoop 拉，全局一份。
+  /// 3.0.0 起首页不再发任何 0xD0 / 0xA0，只读 ble.bms / ble.cellState。
   Timer? _bmsTimer;
-
-  /// 0xD0 最近一次收到总览帧的时间：超过 [_bmsStale] 说明模块侧快照订阅掉了
-  DateTime? _lastBmsAt;
-
-  /// 最近一帧 0xD0 的原始字节签名 + 它发生变化的时间。
-  ///
-  /// 只判「有没有收到帧」是不够的：模块快照停下来之后，仍然会按请求把
-  /// **同一份缓存**回过来，帧一直在，值永远是旧的。收包时间戳被这种
-  /// 「僵尸帧」一直刷新，断流自愈永远不触发 —— 这就是「进去一圈回来
-  /// 电池卡着不动，但连接一切正常」的机制。所以必须判「值有没有变」。
-  String? _bmsSig;
-  DateTime _bmsSigAt = DateTime.now();
-
-  /// 冷启抢跑窗口：还没收到任何 0xD0 帧时，在这个时间点之前每秒重建一次订阅。
-  /// 冷启瞬间连接刚建立、模块还在初始化 BLE 服务，第一发 0xD0[1] 很容易被丢。
-  /// 靠 5s 断流自愈要等太久，用户看到的就是「刚打开 App 电池不刷新」。
-  /// 60 秒：冷启可能要先握手、认证、等模块初始化完，12 秒不够。
-  DateTime _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 60));
-  DateTime? _bmsColdKickAt;
-
-  /// 0xA0 最近一次收到设备信息帧的时间：CAN1/2/3 位只在 0xA0 里更新
-  DateTime? _lastA0At;
-
-  /// 上次重发 0xD0[1] 维护快照订阅的时间（防止每 tick 都重发）
-  DateTime? _bmsRebuildAt;
-
-  /// 最近一次收到任意业务回包的时间：链路看门狗据此判定"真的没数据"
-  DateTime? _lastAnyRxAt;
 
   /// 上次看门狗重连时间（60s 节流）
   DateTime? _lastReconnectAt;
-
-  /// 多久没有 0xD0 回包就判定订阅失效并重建（10s，够两轮 3s 轮询）
-  static const Duration _bmsStale = Duration(seconds: 5);
-
-  /// 多久没有 0xA0 就主动查一次（CAN 状态刷新周期）。
-  /// 2s：这帧不受认证闸门影响，既是 CAN 状态来源，也是认证掉线后的自愈探针。
-  static const Duration _infoStale = Duration(seconds: 2);
 
   /// 软恢复阈值：这么久没有任何回包，只重置写队列 + 补握手，**不断链**。
   ///
@@ -100,10 +65,27 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// UI 心跳：每秒重绘一次，让「数据过期 → --」这种状态变化能被看见
   DateTime? _lastUiTickAt;
 
-  /// 上次发 0xD0[2] 的时间：官方是 **3 秒**轮询（`acquire("index", 2, 3e3)`），
-  /// 不是 500ms。按 500ms 发等于把模块 GATT 写队列打爆，无响应写排满后
-  /// 不回回调，写链挂死，之后所有订阅帧都发不出去。
-  DateTime? _bmsPollAt;
+  // ---------- 车型 / CAN 锁定（3.0.0） ----------
+  //
+  // 用户口径：冷启拿到一次之后就**锁住**，进任何页面再退出都不许改。
+  // 需要刷新时由用户长按车型文字 1 秒主动触发。
+  //
+  // 为什么不能「第一帧就锁」：冷启首帧 0xA0 常是 18~23B 的短帧，
+  // 根本没有 byte23，CAN 三位是 0；拿它锁就等于把三个点锁成灰的。
+  // 所以锁定条件 = 收到 ≥2 帧有效 0xA0 且 CAN 位非全 0，
+  // 或者连接后超过 [_lockFallback] 还没满足条件就按当时的值硬锁，
+  // 避免一直锁不上导致界面永远跳。
+  String? _lockModel;
+  int? _lockCanBits;
+  int _infoFrames = 0;
+  DateTime? _connAt;
+  static const Duration _lockFallback = Duration(seconds: 6);
+
+  /// 刷新提示（长按触发后短暂显示）
+  bool _lockFlashing = false;
+
+  /// 长按计时器：满 1 秒才刷新（默认 onLongPress 是 500ms，太容易误触）
+  Timer? _pressTimer;
 
   /// 官方 index 页快捷项：id → 标签、toggle 功能码
   static const _quick = <(String, String, int)>[
@@ -141,6 +123,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     routeObserver.unsubscribe(this);
     _rxSub?.cancel();
     _bmsTimer?.cancel();
+    _pressTimer?.cancel();
     // 退出首页 **不发 0xD0[0]**：那是「关掉模块侧快照推送」，一旦关掉，
     // 回到首页只发 [2] 是救不回来的（[2] 取一帧，不等于重开订阅），
     // 表现就是「进别的页面再回来，电池信息卡住不动」。
@@ -155,30 +138,15 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (ble.ble.connected.value && ble.ble.gaugeRefs == 0) {
       unawaited(ble.ble.acquireGauge());
     }
-    // 0xB0 订阅补启动由 ble_service 在认证成功时统一处理，
-    // 这里只负责界面刷新（避免重复 acquire 破坏引用计数）
-    if (ble.ble.connected.value) {
-      _kickBms(); // 不看认证
-      // 连接刚建立时握手帧正在发，紧跟的 0xD0[1] 容易和它抢队或被模块吞。
-      // 800ms 后再补一次完整重建，覆盖「冷启第一发没生效」的情况。
-      unawaited(Future<void>.delayed(const Duration(milliseconds: 800), () {
-        if (!mounted || !ble.ble.connected.value) return;
-        unawaited(ble.ble.rebuildBatterySub());
-      }));
-    }
-    _startBms(); // 幂等：已在跑就不重建，未连接时 tick 内部自行跳过
+    // 订阅帧由 ble_service 的连接事件统一启动（_startTelemetry），
+    // 首页只负责界面刷新，绝不再发帧。
+    _startBms();
     if (mounted) setState(() {});
   }
 
   void _onAuthChanged() {
     if (!mounted) return;
-    if (ble.ble.isConnected && ble.ble.authenticated.value) {
-      // 认证刚恢复：立刻重建 0xD0 订阅并补一次设备信息查询，
-      // 不等 tick 的自愈窗口（否则最多要等 3s 才恢复）
-      _kickBms();
-      // 之前因未认证被 guard 挡掉的刷新在这里补一次
-      unawaited(_silentRefresh());
-    }
+    // 认证状态变化只影响重绘：订阅由全局调度器持续维持，与认证无关
     _startBms();
     setState(() {});
   }
@@ -199,179 +167,82 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (rootTab.value == 0 && mounted) unawaited(_silentRefresh());
   }
 
-  /// 首页常驻订阅（幂等）：进页面起一次，离开首页才停。
+  /// 首页只留一个 UI 心跳（500ms）。**不再发任何帧**。
   ///
-  /// 以前是「先 cancel 再按连接/认证状态重建」，一旦认证抖动、模块重启，
-  /// 定时器被 cancel 后就再没人重启，界面从此停在最后一帧——这就是
-  /// 「电池信息卡住不动」和「CAN 状态偶尔才对」的来源。
-  /// 现在定时器常驻，tick 内部自己判断能不能发，并带掉线自愈。
+  /// 3.0.0 起所有轮询帧由 `BleService.telemetryLoop` 统一发：
+  /// 0xD0[2] 500ms、0xD0[3] 2s、0xD0[4] 4s、0xA0 2s，单拍最多一帧，
+  /// 帧间静默 220ms。首页、电池页都只是读缓存。
+  /// 之前首页自己也发一份，和电池页叠在一起把写链打爆 → GATT 重连 → 卡住。
   void _startBms() {
-    // 定时器被 cancel 过但字段非 null 时也要能重建，否则永久停摆
     if (_bmsTimer != null && _bmsTimer!.isActive) return;
     _bmsTimer?.cancel();
-    if (ble.ble.isConnected) _kickBms(); // 不看认证
     _bmsTimer =
         Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
   }
 
-  /// 强制重建一轮订阅：0xD0[1] 启动模块侧快照 + 立即取一帧 + 查一次设备信息。
-  /// 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：**孤立 [2] 会被忽略**。
-  ///
-  /// ⚠️ 这里的 [1] 绝不能删。2.6.9 曾判定「官方只有 [2]」把它删掉，
-  /// 结果只剩 [2]，模块不进入快照推送态，页面拿到一帧之后就永久不动，
-  /// 下拉刷新也救不回（[2] 无法重建订阅态）。[1] 就是「开订阅」那一帧。
-  void _kickBms() {
-    // 不看认证：0xB0/0xD0 都是只读帧，未认证也要发
-    if (!ble.ble.isConnected) return;
-    _bmsRebuildAt = DateTime.now();
-    _bmsPollAt = DateTime.now();
-    _bmsColdKickAt = DateTime.now();
-    _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 60));
-    // 一律走完整重建序列（0xC0[0] → 300ms → [1] → 120ms → [2]）。
-    // 冷启时连接刚建立，模块可能停在接收态或还没准备好，
-    // 直接发 [1] 有概率被吞；带前导 release 和间隔的成功率高得多。
-    unawaited(ble.ble.rebuildBatterySub());
-    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
-  }
-
-  /// 首页心跳（500ms）。
-  ///
-  /// 设计口径（用户要求）：**只要在首页就持续订阅**，不再用「认证成功」当总开关。
-  /// 之前 tick 第一步就 `!authenticated → return`，一旦认证没补上，0xB0/0xD0/0xA0
-  /// 全部停发，界面永久冻结，只能靠手动下拉唤醒。
-  ///
-  /// 但也不能无脑全发：未认证时向模块发业务帧会诱发 0xA8=254，而 254 会把本轮
-  /// 自动认证锁死（ble_service 0xA8 分支），反而更糟。所以按帧分级：
-  ///   0xA0 设备信息查询 —— 不受认证影响，常发，既是 CAN 状态来源，也是认证自愈探针；
-  ///   0xD0/0xB0 电量电池帧 —— 认证通过后由心跳立刻补发（_onAuthChanged → _kickBms）。
-  /// 结果：CAN 一直在刷；电池最坏 2s 回来；都不用用户动手。
   void _tick() {
-    if (!ble.ble.isConnected) return;
+    if (!mounted) return;
     final now = DateTime.now();
-    // UI 心跳：每秒 setState 一次，让「数据过期 → 显示 --」能自动生效，
-    // 也让用户看得出界面在跑（而不是停在最后一帧的假值上）
+    // UI 心跳：让「数据过期 → 显示 -」这种状态变化能被看见
     if (_lastUiTickAt == null ||
         now.difference(_lastUiTickAt!) > const Duration(seconds: 1)) {
       _lastUiTickAt = now;
-      if (mounted) setState(() {});
+      setState(() {});
     }
-    // ⓪ 子页面独占链路（读 256B 快捷指令 / 备份）时，首页不发任何帧。
-    //    大帧要 14 个连续 notify 才收得全，掺进一个 0xD0[2] 就会把它切断，
-    //    结果是「从快捷指令页回来电池卡住」。顺手清掉组包器残帧。
-    ble.ble.pruneStaleFrames();
-    if (ble.ble.pageBusy) return;
-    // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）。
-    //    **不看认证**——用户口径是「只要在首页就持续订阅」，认证没走完
-    //    不能让电压/电流/温度停在最后一帧。
-    //    1 秒一发：对齐「我的 → 电池状态」页那条实测可用的节奏（它 500ms），
-    //    单帧 20B 一次，不会压死写队列。
-    if (_bmsPollAt == null ||
-        now.difference(_bmsPollAt!) > const Duration(seconds: 1)) {
-      _bmsPollAt = now;
-      _pollBms();
-    }
-    // ①' 冷启抢跑：一帧 0xD0 都还没收到时，前 12 秒每秒重开一次订阅。
-    //    冷启那一发 [1] 经常被模块初始化吞掉，只靠后面的断流自愈要等 5 秒以上。
-    if (_lastBmsAt == null &&
-        now.isBefore(_bmsColdKickUntil) &&
-        (_bmsColdKickAt == null ||
-            now.difference(_bmsColdKickAt!) > const Duration(seconds: 2))) {
-      _bmsColdKickAt = now;
-      unawaited(ble.ble.rebuildBatterySub());
-    }
-    // ② 订阅自愈：两个判据取「或」——
-    //    lost  = 5s 没收到 0xD0 帧（真断流）；
-    //    frozen= 10s 收到帧但**值一个字节都没变**（僵尸帧，模块只回缓存）。
-    //    后者是「进去一圈回来电池卡住」的真机制，光看收包时间永远发现不了。
-    final bmsLost =
-        _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
-    final bmsFrozen =
-        now.difference(_bmsSigAt) > const Duration(seconds: 10);
-    if ((bmsLost || bmsFrozen) &&
-        (_bmsRebuildAt == null ||
-            now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
-      _bmsRebuildAt = now;
-      _bmsPollAt = now;
-      _bmsSigAt = now;
-      // 完整重建：先 0xC0[0] 退出调试接收态 → 隔 300ms → 0xD0[1] 重开订阅
-      // → 0xD0[2] 取一帧。音量开关面板发过 0xC0 CAN 帧，若不先退出接收态，
-      // 后面 [1] 会被模块忽略，订阅怎么重开都不生效。
-      unawaited(ble.ble.rebuildBatterySub());
-    }
-    // ③ CAN 状态：2s 没有 0xA0 就主动查询（同样不看认证）。
-    //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还能顺带把认证补上。
-    if (_lastA0At == null || now.difference(_lastA0At!) > _infoStale) {
-      _lastA0At = now; // 先记时间：回包丢了也不会每 500ms 轰炸模块
-      unawaited(ble.ble.queryInfo().catchError((Object _) {}));
-    }
-    // ④ 链路看门狗：12s 一个回包都没有 → 重置写队列并重连一次（60s 节流）。
+    _tryLockModel(now);
     _linkWatchdog(now);
   }
 
-
-  void _linkWatchdog(DateTime now) {
-    if (BleService.otaBusy) return; // 刷写期间业务帧本来就被闸门丢，不能误判
-    final base = _lastAnyRxAt ?? _bmsRebuildAt;
-    if (base == null) return;
-    if (now.difference(base) < _rxDead) return;
-    if (_lastReconnectAt != null &&
-        now.difference(_lastReconnectAt!) < _reconnectGap) {
-      return;
-    }
-    _lastReconnectAt = now;
-    _lastAnyRxAt = now; // 重置基准，避免反复触发
-    // 只做软恢复：解锁写队列 + 补一次握手。绝不 disconnect——
-    // 断链会清掉 configBytes / lastGauge，CAN 灯和 SOC 会瞬灭再亮。
-    ble.ble.resetWriteChain();
-    ble.ble.kickAuthIfNeeded();
+  /// 车型 / CAN 位首次锁定。
+  ///
+  /// 锁定条件（二选一）：
+  /// 1. 已收到 ≥2 帧有效 0xA0 且 CAN 位非全 0 —— 正常路径；
+  /// 2. 连接后超过 [_lockFallback]（6s）—— 兜底，避免永远锁不上。
+  /// 锁定后 `_lockModel`/`_lockCanBits` 不再被 0xA0 帧改写，
+  /// 进任何页面再退出都不会变，只有长按车型才会重算。
+  void _tryLockModel(DateTime now) {
+    if (_lockModel != null && _lockCanBits != null) return;
+    if (!ble.ble.isConnected) return;
+    _connAt ??= now;
+    final bits = ble.ble.canBits;
+    final model = _parseModel(ble.ble.configBytes);
+    final enough = _infoFrames >= 2 && ble.ble.canBitsValid && bits != 0;
+    final timeout = ble.ble.configBytes != null &&
+        now.difference(_connAt!) > _lockFallback;
+    if (!enough && !timeout) return;
+    _lockModel = model.isEmpty ? '车型未识别' : model;
+    _lockCanBits = bits;
+    if (mounted) setState(() {});
   }
 
-  /// 下拉刷新：重新拉一次设备状态（0xA0）+ 电量/续航（0xB0）+ BMS 总览（0xD0）。
-  /// 常驻订阅在回首页时可能已经错过模块上报（刷机重连、模块省电停机），
-  /// 所以这里按用户手势主动再取一次。
-  Future<void> _pullRefresh() async {
+  /// 长按车型 1 秒：解除锁定，用最近一帧 0xA0 重新算一次，再重新锁上。
+  /// 这是整车唯一的「手动刷新车型/CAN」入口（下拉刷新已取消）。
+  void _refreshModelLock() {
     if (!ble.ble.isConnected) {
       _toast('未连接模块，请先在「设备」页连接');
       return;
     }
-    // 先立刻重建订阅：refreshGauge/queryInfo 是串行 await，写链一卡就要等
-    // 好几秒，用户会以为「下拉也没反应」。重建走独立锁，先发出去。
-    _bmsColdKickAt = DateTime.now();
-    _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 60));
-    _startBms();
-    _kickBms();
-    unawaited(ble.ble.refreshGauge().catchError((Object _) {}));
-    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
-    _lastAnyRxAt = DateTime.now();
-    if (!mounted) return;
-    _toast('状态已刷新');
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+    final model = _parseModel(ble.ble.configBytes);
+    setState(() {
+      _lockModel = null;
+      _lockCanBits = null;
+    });
+    _lockModel = model.isEmpty ? '车型未识别' : model;
+    _lockCanBits = ble.ble.canBitsValid ? ble.ble.canBits : 0;
+    setState(() => _lockFlashing = true);
+    _toast('车型 / CAN 状态已刷新');
+    Future<void>.delayed(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _lockFlashing = false);
+    });
   }
 
-  void _pollBms() {
-    if (!ble.ble.isConnected) return; // 不看认证
-    // 严格串行发送（不用可弃轮询）：[2] 是「取一帧」，每一帧都要真发出去。
-    // 2.6.10 试过 TTL 作废，结果是作废帧被当成成功，失败计数被清零，
-    // 自愈永远不触发 —— 电池反而更死。已经撤销。
-    unawaited(
-      ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
-    );
-  }
-
-  /// 设备信息帧刷新（0xA0 到达 / 启动时从缓存回填）
   void _onInfoTick() {
     if (mounted) setState(() {});
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
-    // 0xA0 设备信息帧带快捷项真实状态；0xB0 更新电量公里数模块
-    // 收包时间戳：tick 据此判断订阅是否掉了
-    _lastAnyRxAt = DateTime.now(); // 链路看门狗：任何回包都算活着
-    if (f.type == Op.queryInfo) _lastA0At = DateTime.now();
-    if (f.type == Op.gaugeDisp && f.data.length >= 4) {
-      _lastBmsAt = DateTime.now();
-    }
     if (f.type == Op.queryInfo && f.data.length >= 19) {
+      _infoFrames++; // 车型/CAN 锁定的判据之一
       // 设备帧到位：用设备位校准前 4 项乐观状态（设备为权威，
       // 避免模块已真实执行但乐观值不同，或模块未执行时假亮）
       for (final q in _quick.take(4)) {
@@ -384,19 +255,31 @@ class _HomePageState extends State<HomePage> with RouteAware {
     } else if (f.type == Op.gaugeSub && f.data.length >= 4) {
       if (mounted) setState(() {});
     } else if (f.type == Op.gaugeDisp && f.data.length >= 4) {
-      // 值指纹：字节完全一致说明模块回的是同一份缓存（僵尸帧），
-      // 只有真刷新才会改变至少一个字节。_bmsSigAt 供自愈判定用。
-      final sig = String.fromCharCodes(f.data);
-      if (sig != _bmsSig) {
-        _bmsSig = sig;
-        _bmsSigAt = DateTime.now();
-      }
-      final o = BatteryCodec.parse(f.data);
-      if (o != null) {
-        _bms = o;
-        if (mounted) setState(() {});
-      }
+      // 0xD0 的解析已经统一在 BleService 做（全局 bms），这里只重绘
+      if (mounted) setState(() {});
     }
+  }
+
+  void _linkWatchdog(DateTime now) {
+    if (BleService.otaBusy) return;
+    final base = ble.ble.lastAnyRxAt;
+    if (base == null) return;
+    if (now.difference(base) < _rxDead) return;
+    if (_lastReconnectAt != null &&
+        now.difference(_lastReconnectAt!) < _reconnectGap) {
+      return;
+    }
+    _lastReconnectAt = now;
+    // 只做软恢复：解锁写队列 + 补一次握手。绝不 disconnect——
+    // 断链会清掉 configBytes / lastGauge，CAN 灯和 SOC 会瞬灭再亮。
+    ble.ble.resetWriteChain();
+    ble.ble.kickAuthIfNeeded();
+  }
+
+  /// 从任何页面返回 / 切回首页：**不补发任何帧**（全局调度器一直在跑），
+  /// 只重绘一次。
+  Future<void> _silentRefresh() async {
+    if (mounted) setState(() {});
   }
 
   // ---- 设备状态解析（官方 pages/index applyDeviceState）----
@@ -517,11 +400,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
         children: [
           _header(),
           Expanded(
-            child: RefreshIndicator(
-              color: R1Theme.pri,
-              onRefresh: _pullRefresh,
-              child: ble.ble.isConnected ? _connected() : _disconnected(),
-            ),
+            // 布局只有一套：未连接时数据位显示 `-`，不做「连接后才出现卡片」的
+            // 跳变。下拉刷新已取消——刷新入口统一为长按车型 1 秒。
+            child: _connected(),
           ),
         ],
       ),
@@ -560,60 +441,31 @@ class _HomePageState extends State<HomePage> with RouteAware {
     );
   }
 
-  Widget _disconnected() {
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-      children: [
-        // 未连接横幅：提示并可一键跳蓝牙页；下方宫格全部照常显示，
-        // 依赖蓝牙的功能点击时统一提示先连接
-        R1FadeIn(
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-              child: Row(
-                children: [
-                  Icon(Icons.bluetooth_searching, size: 22, color: R1Theme.pri),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('尚未连接 TSL 模块',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: R1Theme.main)),
-                  ),
-                  TextButton(
-                    onPressed: () => rootTab.value = 1,
-                    child: const Text('去连接'),
-                  ),
-                ],
+  /// 未连接提示（替代原来整套 _disconnected 布局）
+  Widget _offlineBanner() {
+    return R1FadeIn(
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+          child: Row(
+            children: [
+              Icon(Icons.bluetooth_searching, size: 22, color: R1Theme.pri),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('尚未连接 TSL 模块',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: R1Theme.main)),
               ),
-            ),
+              TextButton(
+                onPressed: () => rootTab.value = 1,
+                child: const Text('去连接'),
+              ),
+            ],
           ),
         ),
-        const R1Section('快捷功能'),
-        Row(
-          children: [
-            for (var i = 0; i < _quicks.length; i++)
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(left: i == 0 ? 0 : 6),
-                  child: R1FadeIn(
-                    delay: Duration(milliseconds: i * 60),
-                    child: _quickBtn(
-                      label: _quicks[i].$2,
-                      tone: _quickTone(i),
-                      on: _quickState(_quicks[i].$1),
-                      onTap: () => _tapQuick(i),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const R1Section('常用功能'),
-        _featGrid(),
-      ],
+      ),
     );
   }
 
@@ -622,6 +474,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       children: [
+        // 未连接提示卡：只在没连上时出现，数据卡片本身不会因此消失
+        if (!ble.ble.isConnected) _offlineBanner(),
         if (_harnessUnplugged) _harnessBanner(),
         _socCard(),
         const SizedBox(height: 10),
@@ -747,8 +601,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
   }
 
   /// 当前车型名（VIN 优先，回退 dat0 表；未连接/无帧为空）
-  String get _modelName {
-    final cfg = ble.ble.configBytes;
+  /// 从一帧 0xA0 解析车型名（VIN 优先，其次车型位域）
+  static String _parseModel(Uint8List? cfg) {
     if (cfg == null || cfg.length < 3) return '';
     final byVin = _vinModel(_parseVin(cfg));
     if (byVin != null) return byVin;
@@ -757,15 +611,12 @@ class _HomePageState extends State<HomePage> with RouteAware {
     return t == '未识别' ? '' : t;
   }
 
+  /// 车型：读锁定值（3.0.0 起不再实时跟随 0xA0，只有长按才刷新）
+  String get _modelName => _lockModel ?? '';
+
   /// CAN 总线状态位（官方 byte23：bit0 CAN1、bit1 CAN2、bit2 CAN3、bit3 新车型）
-  int get _canBits {
-    // 读独立缓存：短帧/断链清 configBytes 都不会把三个点清零，
-    // 这样 CAN 灯只会随真实状态变，不会来回跳。
-    if (ble.ble.canBitsValid) return ble.ble.canBits;
-    final cfg = ble.ble.configBytes;
-    if (cfg == null || cfg.length < 24) return 0;
-    return cfg[23];
-  }
+  /// 同样读锁定值，锁定后不再随帧抖动。
+  int get _canBits => _lockCanBits ?? 0;
 
   /// 首页底部一行：车型 + CAN1/2/3 连接点（D 稿；不显示 VIN）
   Widget _modelCanRow() {
@@ -802,16 +653,33 @@ class _HomePageState extends State<HomePage> with RouteAware {
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  ble.ble.isConnected
-                      ? (model.isEmpty ? '车型未识别' : model)
-                      : '未连接模块',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: R1Theme.main),
+                // 长按 1 秒刷新车型 / CAN 状态（唯一的刷新入口，下拉已取消）。
+                // 用 Listener 而不是 GestureDetector：Listener 不参与手势竞争，
+                // 不会把 ListView 的纵向滚动吃掉。
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: (_) {
+                    _pressTimer?.cancel();
+                    _pressTimer = Timer(
+                        const Duration(seconds: 1), _refreshModelLock);
+                  },
+                  onPointerUp: (_) {
+                    _pressTimer?.cancel();
+                    _pressTimer = null;
+                  },
+                  onPointerCancel: (_) {
+                    _pressTimer?.cancel();
+                    _pressTimer = null;
+                  },
+                  child: Text(
+                    model.isEmpty ? '-' : model,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: _lockFlashing ? R1Theme.pri : R1Theme.main),
+                  ),
                 ),
               ),
               dot(1, 'CAN1'),
@@ -828,9 +696,12 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   /// 0xD0 数据是否还新鲜（超过 [_bmsCold] 就当没有，不显示冻结的旧值）
   bool get _bmsLive {
-    final t = _lastBmsAt;
+    final t = ble.ble.bmsAt;
     return t != null && DateTime.now().difference(t) < _bmsCold;
   }
+
+  /// 电池总览：统一读全局缓存
+  BatteryOverview? get _bms => ble.ble.bms;
 
   /// 0xB0 电量数据是否还新鲜
   bool get _gaugeLive {
@@ -1112,40 +983,6 @@ class _HomePageState extends State<HomePage> with RouteAware {
       subtitle: sub,
       onTap: () => _onFeatTap(title),
     );
-  }
-
-  /// 首页重新可见时的后台补拉：设备状态 + 电量续航快照 + 一帧 BMS。
-  /// 完全静默（不像下拉刷新那样弹「状态已刷新」）。
-  /// 常驻订阅（0xB0 / 0xD0 轮询）不在这里停订重订——重订的空窗就是
-  /// 「从音量开关回首页电池信息中断」的根因；这里只补拉快照。
-  DateTime? _lastSilentRefresh;
-
-  Future<void> _silentRefresh() async {
-    if (!mounted) return;
-    // 只看连接，不看认证：0xD0/0xB0/0xA0 都是只读帧，
-    // 模块不校验认证，App 也不该拿认证当开关（否则返回首页一个字节都不发）。
-    if (!ble.ble.isConnected) return;
-    // 1.5s 节流：路由返回 + tab 切换 + 认证恢复可能同时触发
-    final now = DateTime.now();
-    if (_lastSilentRefresh != null &&
-        now.difference(_lastSilentRefresh!) <
-            const Duration(milliseconds: 1500)) {
-      return;
-    }
-    _lastSilentRefresh = now;
-    try {
-      await ble.ble.refreshGauge();
-    } catch (_) {}
-    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
-    if (!mounted) return;
-    // 从任何页面回来都做一次完整重建（0xC0[0] → 0xD0[1] → 0xD0[2]）。
-    // 音量开关面板退出会发 0xC0[0]，但那次是无响应写、可能丢；
-    // 这里补一次带间隔的完整序列，订阅态一定被重新打开。
-    unawaited(ble.ble.rebuildBatterySub());
-    if (_bmsTimer == null || !_bmsTimer!.isActive) _startBms();
-    _bmsSigAt = DateTime.now();
-    _lastAnyRxAt = DateTime.now();
-    if (mounted) setState(() {});
   }
 
   /// 包一层 push：返回首页自动触发一次后台刷新

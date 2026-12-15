@@ -29,16 +29,26 @@ class BatteryPage extends StatefulWidget {
 }
 
 class _BatteryPageState extends State<BatteryPage> {
-  BatteryOverview? _ov;
-  String _msg = '等待模块返回…';
   StreamSubscription? _rxSub;
-  Timer? _watchdog;
-  bool _subscribed = false;
   int _tab = 0;
 
-  /// 电芯累积：官方 `parseCellFrame` 的 state 是不定长数组，串数由模块决定
-  final CellState _cellState = BatteryCellCodec.createState();
-  DcdcFrame? _dcdcData;
+  /// 3.0.0：本页**不再自己轮询**。所有帧由 BleService.telemetryLoop 统一发，
+  /// 这里只读全局缓存。原来本页每 500ms 连发 [2][3][4]，和首页的轮询叠在
+  /// 一起把写链打爆 —— 这就是「打开页面后数据反而卡住」的原因。
+  BatteryOverview? get _ov => ble.ble.bms;
+
+  /// 电芯累积状态：不定长数组必须跨帧累积，state 已挪到 BleService 全局一份，
+  /// 本页只读（本地一份会导致两处各自累积、串数对不上）
+  CellState get _cellState => ble.ble.cellState;
+
+  DcdcFrame? get _dcdcData => ble.ble.dcdc;
+
+  String get _msg => ble.ble.bmsAt == null
+      ? '等待模块返回…'
+      : (DateTime.now().difference(ble.ble.bmsAt!) >
+              const Duration(seconds: 6)
+          ? '数据已过期，等待恢复…'
+          : '数据实时更新中');
 
   /// 手填出厂容量（Kwh）：模块位域只有 10bit，常报不准，手填后优先用它算健康
   double? _factoryKwh;
@@ -48,58 +58,21 @@ class _BatteryPageState extends State<BatteryPage> {
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
-    ble.ble.connected.addListener(_onConn);
     _loadFactory();
-    _subscribe();
   }
 
   @override
   void dispose() {
-    ble.ble.connected.removeListener(_onConn);
     _rxSub?.cancel();
-    _watchdog?.cancel();
-    // 离开电池页 **不关快照订阅（0xD0[0]）**：那是模块级开关，关掉之后
-    // 首页只发 [2]（取一帧）救不回订阅态，于是「进电池页再回首页，电池卡住」。
-    // 这里停止发 [2]/[3]/[4] 就够了，模块自然不再推。
     super.dispose();
-  }
-
-  void _onConn() {
-    if (!mounted) return;
-    if (ble.ble.isConnected) {
-      _subscribe();
-    } else {
-      _watchdog?.cancel();
-      _watchdog = null;
-      setState(() {
-        _subscribed = false;
-        _msg = '未连接蓝牙，已暂停订阅';
-      });
-    }
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
     if (!mounted) return;
-    if (f.type == Op.gaugeDisp) {
-      final ov = BatteryCodec.parse(f.data, factoryOverride: _factoryKwh);
-      if (ov == null) return;
-      setState(() {
-        _ov = ov;
-        _msg = '数据实时更新中';
-      });
-    } else if (f.type == Op.gaugeCell) {
-      final r = BatteryCellCodec.parse(f.data, _cellState);
-      if (r == null) return;
-      setState(() {
-        _msg = '数据实时更新中';
-      });
-    } else if (f.type == Op.gaugeDcdc) {
-      final d = DcdcCodec.parse(f.data);
-      if (d == null) return;
-      setState(() {
-        _dcdcData = d;
-        _msg = '数据实时更新中';
-      });
+    if (f.type == Op.gaugeDisp ||
+        f.type == Op.gaugeCell ||
+        f.type == Op.gaugeDcdc) {
+      setState(() {});
     }
   }
 
@@ -202,44 +175,6 @@ class _BatteryPageState extends State<BatteryPage> {
     return _ov?.health ?? '---';
   }
 
-  Future<void> _subscribe() async {
-    if (!ble.ble.isConnected) {
-      setState(() {
-        _subscribed = false;
-        _msg = '未连接蓝牙';
-      });
-      return;
-    }
-    _watchdog?.cancel();
-    setState(() {
-      _subscribed = true;
-      _msg = '订阅中，等待电池数据…';
-    });
-    Future<void> tx(List<int> p) async {
-      if (!ble.ble.isConnected) return;
-      try {
-        await ble.ble.send(Op.gaugeDisp, p);
-      } catch (e) {
-        if (mounted) setState(() => _msg = '请求失败：$e');
-      }
-    }
-
-    var tick = 0;
-    Future<void> poll() async {
-      // 进电池页就持续订阅：概览 [2] 与电芯 [3] 都常发，不随页签停
-      await tx([2]);
-      await tx([3]);
-      // DC-DC 常驻显示，2s 补一发就够
-      if (tick++ % 4 == 0) await tx([4]);
-    }
-
-    await tx(const [0x01]);
-    await poll();
-    _watchdog = Timer.periodic(const Duration(milliseconds: 500), (_) async {
-      await poll();
-    });
-  }
-
   void _selectTab(int index) {
     if (index == _tab) return;
     setState(() {
@@ -249,10 +184,7 @@ class _BatteryPageState extends State<BatteryPage> {
         _cellState.reset();
       }
     });
-    if (!ble.ble.isConnected) return;
-    // 官方：三个页签都发 0xD0，只是子命令 = 页签序号 + 2
-    unawaited(
-        ble.ble.send(Op.gaugeDisp, [index + 2]).catchError((_) {}));
+    // 三个页签的数据都由全局调度器持续拉（0xD1 2s / 0xD2 4s），切页签不用发帧
   }
 
   // ---- 概览取值 ----
@@ -749,7 +681,12 @@ class _BatteryPageState extends State<BatteryPage> {
   }
 
   Widget _statusLine() {
-    final live = _ov != null && _subscribed;
+    // 「实时」判据：有数据且 6 秒内更新过（全局调度器 500ms 一轮，正常永远新鲜）
+    final live = _ov != null &&
+        ble.ble.bmsAt != null &&
+        DateTime.now().difference(ble.ble.bmsAt!) <
+            const Duration(seconds: 6);
+    final running = ble.ble.isConnected;
     final color = live ? Rv.green : (ble.ble.isConnected ? Rv.warn : Rv.sub);
     return Row(
       children: [
@@ -767,7 +704,7 @@ class _BatteryPageState extends State<BatteryPage> {
             style: TextStyle(color: Rv.sub, fontSize: 10.5),
           ),
         ),
-        Text(_subscribed ? '自动订阅 · 每 500ms' : '已暂停',
+        Text(running ? '自动订阅 · 每 500ms' : '已暂停',
             style: TextStyle(color: Rv.sub, fontSize: 10)),
       ],
     );

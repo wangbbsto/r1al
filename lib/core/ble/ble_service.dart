@@ -11,6 +11,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../proto/adv_volume.dart';
+import '../proto/battery.dart';
+import '../proto/battery_cell.dart';
 import '../proto/d933.dart';
 import '../proto/frame.dart';
 import '../proto/gauge_state.dart';
@@ -480,6 +482,8 @@ class BleService {
           _onRemoteDisconnected();
         }
       });
+      // 统一遥测调度：连接成功即启动（不绑任何页面），断开即停。
+      _startTelemetry();
       // 官方小程序连接后自动握手：0xA0 查询 + 250ms 后若本地存有密码则发 0xA8 校验。
       // 不做密码校验模块不响应任何业务命令（参数读取/快捷指令等全无响应）。
       // 缓存不在这里写：等认证通过（2×0xA0 / 0xA8=1）或 App 发起激活成功后写入。
@@ -630,7 +634,30 @@ class BleService {
           lastGauge = GaugeCodec.parse(f.data);
           lastGaugeAt = DateTime.now();
         }
+      } else if (f.type == Op.gaugeDisp) {
+        // 0xD0 电池总览：全局唯一解析点（首页/电池页都只读 bms）
+        final ov = BatteryCodec.parse(f.data);
+        if (ov != null) {
+          bms = ov;
+          bmsAt = DateTime.now();
+          bmsTick.value++;
+        }
+      } else if (f.type == Op.gaugeCell) {
+        // 0xD1 电芯：不定长，必须跨帧累积，state 放在本层
+        final r = BatteryCellCodec.parse(f.data, cellState);
+        if (r != null) {
+          cellAt = DateTime.now();
+          cellTick.value++;
+        }
+      } else if (f.type == Op.gaugeDcdc) {
+        final d = DcdcCodec.parse(f.data);
+        if (d != null) {
+          dcdc = d;
+          dcdcAt = DateTime.now();
+          dcdcTick.value++;
+        }
       }
+      lastAnyRxAt = DateTime.now();
       _rxFrames.add((type: f.type, data: f.data));
     }
     // 调试通道 D9 查询的回包可能是裸帧（不带 55 7F 业务头）。
@@ -1237,6 +1264,171 @@ class BleService {
   /// 默认 false；每次手动点「开始扫描」都会复位成默认过滤。
   static bool scanAllDevices = false;
 
+  // ===================== 统一遥测调度（3.0.0） =====================
+  //
+  // 设计口径：**全世界只有这一个地方发轮询帧**。
+  // 首页、电池页、任何页面都只读下面的缓存，一律不许自己发 0xD0 / 0xA0。
+  //
+  // 为什么这么改：2.6.6~2.7.4 一直在「多入口 + 重建 + 自愈」上打补丁，
+  // 首页每秒发一帧、电池页每 500ms 发三帧（还在自己 await）、冷启抢跑再发一帧，
+  // 全部挤进同一条 _writeChain；一帧超时（3×1200ms）就把后面的帧全堵死，
+  // 队列破 8 帧弃链、BLE 栈拒绝新写、连续 3 帧失败 → GATT 重连 →
+  // 界面卡住 5~10 秒。看症状像「订阅丢了」，实际是**我们自己在抢通道**。
+  // 收敛成单一调度器之后，帧率恒定、物理上不可能积压。
+
+  /// 电池总览（0xD0）最近一次解析结果
+  BatteryOverview? bms;
+
+  /// 最近一次收到 0xD0 的时间
+  DateTime? bmsAt;
+
+  /// 电池总览更新通知
+  final ValueNotifier<int> bmsTick = ValueNotifier<int>(0);
+
+  /// 电芯累积状态（0xD1 是不定长数组，必须跨帧累积，所以放在这里全局一份）
+  CellState cellState = BatteryCellCodec.createState();
+
+  /// 最近一次收到 0xD1 的时间
+  DateTime? cellAt;
+
+  /// 电芯更新通知
+  final ValueNotifier<int> cellTick = ValueNotifier<int>(0);
+
+  /// DC-DC（0xD2）
+  DcdcFrame? dcdc;
+  DateTime? dcdcAt;
+  final ValueNotifier<int> dcdcTick = ValueNotifier<int>(0);
+
+  /// 最近一次收到**任何**业务帧的时间（看门狗输入）
+  DateTime? lastAnyRxAt;
+
+  Timer? _telemetry;
+  DateTime? _nextBmsAt;
+  DateTime? _nextCellAt;
+  DateTime? _nextDcdcAt;
+  DateTime? _nextInfoAt;
+  DateTime? _nextGaugeAt;
+  DateTime? _lastTeleTxAt;
+
+  /// 连续多少拍 0xD0 没回来（自愈判据，唯一的一条）
+  DateTime? _bmsRescueAt;
+
+  /// 闸门：独占期间调度器完全静默（刷写、256B 读写、认证握手）
+  bool _exclusive = false;
+
+  /// 是否处于独占（业务侧只读判断）
+  bool get exclusive => _exclusive;
+
+  /// 当前是否有独占类操作在跑（含页面持有的兜底口径）
+  bool get telemetryBlocked => _exclusive || pageBusy || otaBusy;
+
+  /// 进入独占事务。
+  ///
+  /// 三步走，少一步就会撞：
+  /// 1) 置位，调度器下一拍不再发新帧；
+  /// 2) 等写链排空（已经排队的帧写完）；
+  /// 3) 再静默 [quiet]，让上一帧的**回包**也落地
+  ///    （0xD0 回包约 100~200B，5~10 个 notify，100ms 内到，给 400ms 富余）。
+  /// 2.7.3 只做了第 1 步，所以偶尔还是撞。
+  Future<void> beginExclusive(String tag, {int quiet = 400}) async {
+    holdPage();
+    _debugLog.add('独占开始：$tag');
+    _exclusive = true;
+    try {
+      await _writeChain;
+    } catch (_) {}
+    await Future<void>.delayed(Duration(milliseconds: quiet));
+  }
+
+  /// 退出独占事务（幂等；页面 dispose 和 finally 都可以调）
+  void endExclusive() {
+    if (!_exclusive) return;
+    _exclusive = false;
+    _debugLog.add('独占结束');
+    releasePage();
+    // 立刻补一拍，页面退出后不用等满 250ms
+    _telemetryPump();
+  }
+
+  void _startTelemetry() {
+    _telemetry?.cancel();
+    _nextBmsAt = null;
+    _nextCellAt = null;
+    _nextDcdcAt = null;
+    _nextInfoAt = null;
+    _lastTeleTxAt = null;
+    _bmsRescueAt = DateTime.now();
+    _telemetry = Timer.periodic(
+        const Duration(milliseconds: 250), (_) => _telemetryPump());
+    // 连接成功立刻发一次「开快照订阅」，再取一帧
+    unawaited(() async {
+      try {
+        await send(Op.gaugeDisp, const [1]);
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      try {
+        await send(Op.gaugeDisp, const [2]);
+      } catch (_) {}
+      _nextBmsAt = DateTime.now().add(const Duration(milliseconds: 500));
+    }());
+    _telemetryPump();
+  }
+
+  void _stopTelemetry() {
+    _telemetry?.cancel();
+    _telemetry = null;
+  }
+
+  /// 一拍：最多发一帧。四个时钟各走各的，谁到点发谁，永不并发。
+  void _telemetryPump() {
+    if (!connected.value || otaBusy || _exclusive || pageBusy) return;
+    final now = DateTime.now();
+    // 帧间静默：一帧 20B 拆包 + 模块消化，220ms 足够，也留出回包窗口
+    if (_lastTeleTxAt != null &&
+        now.difference(_lastTeleTxAt!) <
+            const Duration(milliseconds: 220)) {
+      return;
+    }
+    // 自愈：唯一一条。连续 4 秒没收到 0xD0 → 补发一次开订阅
+    if ((bmsAt == null ||
+            now.difference(bmsAt!) > const Duration(seconds: 4)) &&
+        (_bmsRescueAt == null ||
+            now.difference(_bmsRescueAt!) > const Duration(seconds: 4))) {
+      _bmsRescueAt = now;
+      _lastTeleTxAt = now;
+      unawaited(send(Op.gaugeDisp, const [1]).catchError((Object _) {}));
+      return;
+    }
+    List<int>? sub;
+    if (_nextDcdcAt == null || now.isAfter(_nextDcdcAt!)) {
+      sub = const [4];
+      _nextDcdcAt = now.add(const Duration(seconds: 4));
+    } else if (_nextCellAt == null || now.isAfter(_nextCellAt!)) {
+      sub = const [3];
+      _nextCellAt = now.add(const Duration(seconds: 2));
+    } else if (_nextBmsAt == null || now.isAfter(_nextBmsAt!)) {
+      sub = const [2];
+      _nextBmsAt = now.add(const Duration(milliseconds: 500));
+    } else if (_gaugeRefs > 0 &&
+        !_gaugeSuspended &&
+        (_nextGaugeAt == null || now.isAfter(_nextGaugeAt!))) {
+      // 0xB0 保活也收进同一个节拍器。原来它有自己的 1500ms Timer，
+      // 是第二条独立写链，和 0xD0 抢 GATT —— 合并后全项目只有这一个 Timer 发帧。
+      _nextGaugeAt = now.add(const Duration(milliseconds: 1500));
+      _lastTeleTxAt = now;
+      unawaited(send(Op.gaugeSub, const [1]).catchError((Object _) {}));
+      return;
+    } else if (_nextInfoAt == null || now.isAfter(_nextInfoAt!)) {
+      _nextInfoAt = now.add(const Duration(seconds: 2));
+      _lastTeleTxAt = now;
+      unawaited(send(Op.queryInfo, const []).catchError((Object _) {}));
+      return;
+    }
+    if (sub == null) return;
+    _lastTeleTxAt = now;
+    unawaited(send(Op.gaugeDisp, sub).catchError((Object _) {}));
+  }
+
   /// 页面独占链路：子页面正在读写大帧（256B 快捷指令 / 备份）时，
 /// 首页心跳必须停下来，否则首页每秒一次的 0xD0[2] 会把大帧的
 /// 14 个连续 notify 切断——结果是大帧读不全、0xD0 也被吞。
@@ -1558,43 +1750,6 @@ class BleService {
   /// 为什么要间隔：三帧挤在同一批 GATT 写里，模块可能只处理最后一帧。
   ///
   /// 并发保护：多次触发（回首页 + 断流自愈）只让最后一次跑完，用序号丢弃旧的。
-  /// 正在重建中（布尔锁，不是序号）。
-  ///
-  /// ⚠️ 这里原来是「序号保护」：新调用把序号的旧调用作废。写法有致命缺陷——
-  /// 冷启时 `_kickBms`（连接事件）+ `_startBms`（进页面）+ `_onAuthChanged`
-  /// （认证成功）+ 心跳抢跑，四个入口会在几百毫秒内连着调；
-  /// 每来一个新调用，前一个执行到 `await 300ms` 之后就被判 `seq != seq` 直接
-  /// return，**结果没有一次能真正跑到发 `[1]` 那一步**，订阅永远开不起来。
-  /// 表现就是「冷启电池不动、下拉也救不回」。
-  /// 现在改成锁：正在重建时就跳过新请求，让手上这次一定完整跑完。
-  bool _bmsRebuilding = false;
-
-  Future<void> rebuildBatterySub() async {
-    if (_bmsRebuilding || !connected.value || otaBusy) return;
-    _bmsRebuilding = true;
-    try {
-      try {
-        await send(Op.custom, const [0]);
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      if (!connected.value || otaBusy) return;
-      _debugChannelOpen = false;
-      try {
-        await send(Op.gaugeDisp, const [1]);
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      if (!connected.value || otaBusy) return;
-      try {
-        await send(Op.gaugeDisp, const [2]);
-      } catch (_) {}
-    } finally {
-      _bmsRebuilding = false;
-    }
-  }
-
-  /// 是否正在重建订阅（首页判断是否要等下一轮再触发）
-  bool get bmsRebuilding => _bmsRebuilding;
-
   /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
   /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。
   Future<void> sendD933(int sub, int a, int b) async {
@@ -1659,28 +1814,21 @@ class BleService {
   }
 
   void _maybeStartGauge() {
-    // 不再要求 authenticated：认证失败/未走完不能让电量永久停更
-    if (!_gaugeSuspended &&
-        _gaugeRefs > 0 &&
-        connected.value &&
-        _gaugeKeepAlive == null) {
-      _startGaugeKeepAlive();
+    // 不再要求 authenticated：认证失败/未走完不能让电量永久停更。
+    // 3.0.0：保活交给 telemetryLoop（_nextGaugeAt 分支），这里只强制下一拍就发。
+    if (!_gaugeSuspended && _gaugeRefs > 0 && connected.value) {
+      _nextGaugeAt = null;
+      _gaugeKeepAlive?.cancel();
+      _gaugeKeepAlive = null;
+      _telemetryPump();
     }
   }
 
   /// gauge 当前引用数（首页连接事件判断是否需要重新订阅）
   int get gaugeRefs => _gaugeRefs;
 
-  void _startGaugeKeepAlive() {
-    _gaugeKeepAlive?.cancel();
-    _gaugeKeepAlive = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      if (_gaugeSuspended || _gaugeRefs <= 0 || !connected.value) return;
-      // 保活必须真发：丢了模块就停推 0xB0，顶部电量/续航跟着冻住。
-      _gaugeTx(1).catchError((_) {});
-    });
-    // 首次订阅必须真发出去：走严格串行，不用可弃语义
-    _gaugeTx(1).catchError((_) {});
-  }
+  // 3.0.0：独立的 1500ms 保活 Timer 已删除，0xB0 保活并入 telemetryLoop，
+  // 避免两条写链并行抢 GATT（那是「数据互相顶掉」的结构性来源）。
 
   /// 手动刷新：已订阅状态下立即补发 0xB0[1] 并重启保活计时（不改引用计数）
   Future<void> refreshGauge() async {
@@ -1719,6 +1867,13 @@ class BleService {
     _pendingPassword = null;
     authTimedOut.value = false;
     uid = null;
+    _stopTelemetry();
+    bms = null;
+    bmsAt = null;
+    cellAt = null;
+    dcdc = null;
+    dcdcAt = null;
+    cellState = BatteryCellCodec.createState();
     // CAN 位迟滞计数跨连接清零（canBits 本身故意保留，断开不清零）
     _canBitsDownSeen = 0;
     _canBitsDownStreak = 0;
@@ -1742,6 +1897,7 @@ class BleService {
   /// 不主动调 device.disconnect（连接已断），只清应用层状态并通知所有页面。
   void _onRemoteDisconnected() {
     if (!connected.value) return;
+    _stopTelemetry();
     _notifySub?.cancel();
     _notifySub = null;
     _acc.reset();
