@@ -57,6 +57,12 @@ class _HomePageState extends State<HomePage> with RouteAware {
   String? _bmsSig;
   DateTime _bmsSigAt = DateTime.now();
 
+  /// 冷启抢跑窗口：还没收到任何 0xD0 帧时，在这个时间点之前每秒重建一次订阅。
+  /// 冷启瞬间连接刚建立、模块还在初始化 BLE 服务，第一发 0xD0[1] 很容易被丢。
+  /// 靠 5s 断流自愈要等太久，用户看到的就是「刚打开 App 电池不刷新」。
+  DateTime _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 12));
+  DateTime? _bmsColdKickAt;
+
   /// 0xA0 最近一次收到设备信息帧的时间：CAN1/2/3 位只在 0xA0 里更新
   DateTime? _lastA0At;
 
@@ -150,7 +156,15 @@ class _HomePageState extends State<HomePage> with RouteAware {
     }
     // 0xB0 订阅补启动由 ble_service 在认证成功时统一处理，
     // 这里只负责界面刷新（避免重复 acquire 破坏引用计数）
-    if (ble.ble.connected.value) _kickBms(); // 不看认证
+    if (ble.ble.connected.value) {
+      _kickBms(); // 不看认证
+      // 连接刚建立时握手帧正在发，紧跟的 0xD0[1] 容易和它抢队或被模块吞。
+      // 800ms 后再补一次完整重建，覆盖「冷启第一发没生效」的情况。
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 800), () {
+        if (!mounted || !ble.ble.connected.value) return;
+        unawaited(ble.ble.rebuildBatterySub());
+      }));
+    }
     _startBms(); // 幂等：已在跑就不重建，未连接时 tick 内部自行跳过
     if (mounted) setState(() {});
   }
@@ -210,10 +224,12 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (!ble.ble.isConnected) return;
     _bmsRebuildAt = DateTime.now();
     _bmsPollAt = DateTime.now();
-    unawaited(
-      ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
-    );
-    _pollBms();
+    _bmsColdKickAt = DateTime.now();
+    _bmsColdKickUntil = DateTime.now().add(const Duration(seconds: 12));
+    // 一律走完整重建序列（0xC0[0] → 300ms → [1] → 120ms → [2]）。
+    // 冷启时连接刚建立，模块可能停在接收态或还没准备好，
+    // 直接发 [1] 有概率被吞；带前导 release 和间隔的成功率高得多。
+    unawaited(ble.ble.rebuildBatterySub());
     unawaited(ble.ble.queryInfo().catchError((Object _) {}));
   }
 
@@ -248,6 +264,15 @@ class _HomePageState extends State<HomePage> with RouteAware {
       _bmsPollAt = now;
       _pollBms();
     }
+    // ①' 冷启抢跑：一帧 0xD0 都还没收到时，前 12 秒每秒重开一次订阅。
+    //    冷启那一发 [1] 经常被模块初始化吞掉，只靠后面的断流自愈要等 5 秒以上。
+    if (_lastBmsAt == null &&
+        now.isBefore(_bmsColdKickUntil) &&
+        (_bmsColdKickAt == null ||
+            now.difference(_bmsColdKickAt!) > const Duration(seconds: 1))) {
+      _bmsColdKickAt = now;
+      unawaited(ble.ble.rebuildBatterySub());
+    }
     // ② 订阅自愈：两个判据取「或」——
     //    lost  = 5s 没收到 0xD0 帧（真断流）；
     //    frozen= 10s 收到帧但**值一个字节都没变**（僵尸帧，模块只回缓存）。
@@ -258,7 +283,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
         now.difference(_bmsSigAt) > const Duration(seconds: 10);
     if ((bmsLost || bmsFrozen) &&
         (_bmsRebuildAt == null ||
-            now.difference(_bmsRebuildAt!) > const Duration(seconds: 5))) {
+            now.difference(_bmsRebuildAt!) > const Duration(seconds: 3))) {
       _bmsRebuildAt = now;
       _bmsPollAt = now;
       _bmsSigAt = now;
