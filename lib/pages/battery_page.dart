@@ -58,9 +58,9 @@ class _BatteryPageState extends State<BatteryPage> {
     ble.ble.connected.removeListener(_onConn);
     _rxSub?.cancel();
     _watchdog?.cancel();
-    if (_subscribed && ble.ble.isConnected) {
-      unawaited(ble.ble.send(Op.gaugeDisp, const [0x00]).catchError((_) {}));
-    }
+    // 离开电池页 **不关快照订阅（0xD0[0]）**：那是模块级开关，关掉之后
+    // 首页只发 [2]（取一帧）救不回订阅态，于是「进电池页再回首页，电池卡住」。
+    // 这里停止发 [2]/[3]/[4] 就够了，模块自然不再推。
     super.dispose();
   }
 

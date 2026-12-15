@@ -1239,12 +1239,11 @@ class BleService {
 
   /// 发送一帧。
   ///
-  /// [ttl] 为可弃帧的生存时间：入队后到这个时间还没轮到发送，就直接作废
-  /// （不写、不重试、不算失败）。只读轮询帧（0xD0/0xB0 保活）用它，
-  /// 保证写通道被前面积压拖慢时，队列里的过期请求会自动消失，
-  /// 而不是排队几十秒后把一串没用的旧值写出去。
-  /// 命令帧（快捷指令、配置写、OTA）不传 ttl，行为与原来完全一致。
-  Future<void> send(int type, List<int> data, {Duration? ttl}) async {
+  /// ⚠️ 2.6.10 曾加过 [ttl]「排队过期作废」，2.6.11 已彻底撤销：
+  /// 作废帧会走到成功回调里把 `_txFailStreak` 清零，写通道明明已经堵死，
+  /// 失败计数却永远归零 → GATT 自愈永不触发 → 轮询帧全部作废、一帧都发不出去，
+  /// 表现为「电池获取到一次就再也不动，下拉也不动」。这个机制必须先撤掉。
+  Future<void> send(int type, List<int> data) async {
     if (otaBusy) {
       if (otaBootMode) {
         // BOOT 严格照抄 2.2.16（实测可刷）：只丢高频电量轮询，
@@ -1285,11 +1284,7 @@ class BleService {
     }
     final my = ++_txSeq;
     final previous = _writeChain;
-    final enqueuedAt = DateTime.now();
     final task = previous.then((_) async {
-      // 过期作废：排到这个帧时它已经没意义了（数据早被新请求取代），
-      // 直接跳过，既不写也不重试，让后面的新帧尽快轮到。
-      if (ttl != null && DateTime.now().difference(enqueuedAt) > ttl) return;
       await _writeParts(ch, parts);
     }).then<void>((_) {
       if (my > _txDone) _txDone = my;
@@ -1300,7 +1295,7 @@ class BleService {
       if (my > _txDone) _txDone = my;
       if (!otaBusy) {
         // 连续写不出去 = GATT 通道失效，必须重建连接（不是「没收到回包」）
-        if (++_txFailStreak >= 2) {
+        if (++_txFailStreak >= 3) {
           _txFailStreak = 0;
           _requestGattRecover();
         }
@@ -1349,7 +1344,7 @@ class BleService {
     // ⚠️ 刷写路径（otaBusy）保持 2.2.16 原口径：10 次重试、不加超时，一行不改。
     //    业务帧才加超时：无响应写可能永不回调，不设上限就会把整条写链挂死。
     final isOta = otaBusy;
-    final maxAttempts = isOta ? 10 : 2;
+    final maxAttempts = isOta ? 10 : 3;
     const txTimeout = Duration(milliseconds: 1200);
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
@@ -1385,13 +1380,11 @@ class BleService {
   /// 查询设备信息（0xA0）
   Future<void> queryInfo() => send(Op.queryInfo, const []);
 
-  /// 可弃的设备信息查询：首页 2s 轮询专用。
+  /// 可弃的设备信息查询（名称保留，实现已改为严格发送）。
   ///
-  /// 只改「排队太久就作废」，不改发送频率——频率一提，模块会回更多
-  /// 未就绪配置帧，VIN 和 CAN 位反而被覆盖（2.7.0 踩过这个坑）。
-  /// 握手/认证探针仍走 [queryInfo]，必须真发出去。
-  Future<void> queryInfoPoll() =>
-      send(Op.queryInfo, const [], ttl: const Duration(seconds: 1));
+  /// 2.6.10 的 TTL 作废机制已撤销：作废帧会被记成成功、清零失败计数，
+  /// 让写通道的自愈彻底失效。所有轮询帧现在都真发出去。
+  Future<void> queryInfoPoll() => send(Op.queryInfo, const []);
 
   /// 发一帧 0xAF 并等回包（null = 超时/未连接）
   Future<int?> sendActivation(List<int> payload,
@@ -1515,17 +1508,16 @@ class BleService {
     }
   }
 
-  /// 可弃的只读轮询帧（0xD0 总览 / 0xB0 订阅保活）。
+  /// 只读轮询帧的发送入口（名称保留，实现已改为严格发送）。
   ///
-  /// 语义是「取最新值」，天然幂等：队里排着的旧请求毫无价值。
-  /// 排队超过 [maxWait] 就作废，保证音量面板、电池页这类突发发送
-  /// 不会把首页轮询卡在队列尾部几十秒。
+  /// 语义是「取最新值」，但**不能靠丢弃来控队列**：丢了就等于这一轮白跑，
+  /// 而且掩盖写通道故障。队列积压交给 `send()` 里的弃链阈值处理。
   Future<void> sendPoll(
     int type,
     List<int> data, {
     Duration maxWait = const Duration(seconds: 1),
   }) =>
-      send(type, data, ttl: maxWait);
+      send(type, data);
 
   /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
   /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。
@@ -1607,9 +1599,8 @@ class BleService {
     _gaugeKeepAlive?.cancel();
     _gaugeKeepAlive = Timer.periodic(const Duration(milliseconds: 1500), (_) {
       if (_gaugeSuspended || _gaugeRefs <= 0 || !connected.value) return;
-      // 保活帧可弃：1.5s 后还有下一发，排队太久就没必要写了，
-      // 免得把积压越堆越长（首页轮询也是同样处理）。
-      sendPoll(Op.gaugeSub, const [1]).catchError((_) {});
+      // 保活必须真发：丢了模块就停推 0xB0，顶部电量/续航跟着冻住。
+      _gaugeTx(1).catchError((_) {});
     });
     // 首次订阅必须真发出去：走严格串行，不用可弃语义
     _gaugeTx(1).catchError((_) {});

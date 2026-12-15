@@ -61,7 +61,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
   DateTime? _lastReconnectAt;
 
   /// 多久没有 0xD0 回包就判定订阅失效并重建（10s，够两轮 3s 轮询）
-  static const Duration _bmsStale = Duration(seconds: 10);
+  static const Duration _bmsStale = Duration(seconds: 5);
 
   /// 多久没有 0xA0 就主动查一次（CAN 状态刷新周期）。
   /// 2s：这帧不受认证闸门影响，既是 CAN 状态来源，也是认证掉线后的自愈探针。
@@ -125,11 +125,10 @@ class _HomePageState extends State<HomePage> with RouteAware {
     routeObserver.unsubscribe(this);
     _rxSub?.cancel();
     _bmsTimer?.cancel();
-    if (ble.ble.isConnected) {
-      unawaited(
-        ble.ble.send(Op.gaugeDisp, const [0]).catchError((Object _) {}),
-      );
-    }
+    // 退出首页 **不发 0xD0[0]**：那是「关掉模块侧快照推送」，一旦关掉，
+    // 回到首页只发 [2] 是救不回来的（[2] 取一帧，不等于重开订阅），
+    // 表现就是「进别的页面再回来，电池信息卡住不动」。
+    // 订阅保持开着，回首页立刻就有数据；真正关订阅只在断链时由模块自己复位。
     unawaited(ble.ble.releaseGauge());
     super.dispose();
   }
@@ -192,16 +191,21 @@ class _HomePageState extends State<HomePage> with RouteAware {
   }
 
   /// 强制重建一轮订阅：0xD0[1] 启动模块侧快照 + 立即取一帧 + 查一次设备信息。
-  /// 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：孤立 [2] 会被忽略。
+  /// 对齐「我的 → 电池状态」的三段式（官方 batteryHub）：**孤立 [2] 会被忽略**。
+  ///
+  /// ⚠️ 这里的 [1] 绝不能删。2.6.9 曾判定「官方只有 [2]」把它删掉，
+  /// 结果只剩 [2]，模块不进入快照推送态，页面拿到一帧之后就永久不动，
+  /// 下拉刷新也救不回（[2] 无法重建订阅态）。[1] 就是「开订阅」那一帧。
   void _kickBms() {
     // 不看认证：0xB0/0xD0 都是只读帧，未认证也要发
     if (!ble.ble.isConnected) return;
     _bmsRebuildAt = DateTime.now();
     _bmsPollAt = DateTime.now();
-    // 官方 0xD0 只有 [2]（3s 轮询）。以前这里发 [1] 是错的用法，
-    // 模块可能当非法参数忽略，甚至回一帧错误导致解析失败。
+    unawaited(
+      ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
+    );
     _pollBms();
-    unawaited(ble.ble.queryInfoPoll().catchError((Object _) {}));
+    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
   }
 
   /// 首页心跳（500ms）。
@@ -228,32 +232,35 @@ class _HomePageState extends State<HomePage> with RouteAware {
     // ① 电池信息：0xD0 [2] 取总览（官方 DEFAULT_INTERVAL_MS = 500）。
     //    **不看认证**——用户口径是「只要在首页就持续订阅」，认证没走完
     //    不能让电压/电流/温度停在最后一帧。
-    //    节奏对齐官方 3 秒：高频轮询会把模块写队列压死（见 _bmsPollAt 注释）
+    //    1 秒一发：对齐「我的 → 电池状态」页那条实测可用的节奏（它 500ms），
+    //    单帧 20B 一次，不会压死写队列。
     if (_bmsPollAt == null ||
-        now.difference(_bmsPollAt!) > const Duration(seconds: 3)) {
+        now.difference(_bmsPollAt!) > const Duration(seconds: 1)) {
       _bmsPollAt = now;
       _pollBms();
     }
-    // ② 快照订阅自愈：连续 10s 没有 0xD0 回包，重发 [2] 重建（最多 10s 一次）
+    // ② 快照订阅自愈：连续 5s 没有 0xD0 回包，重发 [1] 重建订阅。
+    //    重发的是 [1]（开订阅）不是 [2]（取一帧）——[2] 救不回丢掉的订阅态。
     final bmsLost =
         _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
     if (bmsLost &&
         (_bmsRebuildAt == null ||
-            now.difference(_bmsRebuildAt!) > const Duration(seconds: 10))) {
-      // 重建也只发 [2]：官方没有 0xD0[1] 这个请求值
+            now.difference(_bmsRebuildAt!) > const Duration(seconds: 5))) {
       _bmsRebuildAt = now;
       _bmsPollAt = now;
       // 断流时先补一次调试通道 release：音量开关面板退出那次 0xC0[0]
       // 是无响应写，丢了模块就停在接收态，0xD0/0xB0 全都不正常应答。
-      // 这是「进音量开关再退回首页，电池信息卡住不动」的直接修复。
       unawaited(ble.ble.ensureDebugChannelClosed());
+      unawaited(
+        ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
+      );
       _pollBms();
     }
     // ③ CAN 状态：2s 没有 0xA0 就主动查询（同样不看认证）。
     //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还能顺带把认证补上。
     if (_lastA0At == null || now.difference(_lastA0At!) > _infoStale) {
       _lastA0At = now; // 先记时间：回包丢了也不会每 500ms 轰炸模块
-      unawaited(ble.ble.queryInfoPoll().catchError((Object _) {}));
+      unawaited(ble.ble.queryInfo().catchError((Object _) {}));
     }
     // ④ 链路看门狗：12s 一个回包都没有 → 重置写队列并重连一次（60s 节流）。
     _linkWatchdog(now);
@@ -299,10 +306,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   void _pollBms() {
     if (!ble.ble.isConnected) return; // 不看认证
-    // 可弃轮询：排队超过 1s 就作废，不占队列。音量面板/电池页突发发送时，
-    // 首页这条 3s 轮询不会被压在队尾等几十秒。
+    // 严格串行发送（不用可弃轮询）：[2] 是「取一帧」，每一帧都要真发出去。
+    // 2.6.10 试过 TTL 作废，结果是作废帧被当成成功，失败计数被清零，
+    // 自愈永远不触发 —— 电池反而更死。已经撤销。
     unawaited(
-      ble.ble.sendPoll(Op.gaugeDisp, const [2]).catchError((Object _) {}),
+      ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
     );
   }
 
@@ -1080,13 +1088,15 @@ class _HomePageState extends State<HomePage> with RouteAware {
     try {
       await ble.ble.refreshGauge();
     } catch (_) {}
-    unawaited(ble.ble.queryInfoPoll().catchError((Object _) {}));
+    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
     if (!mounted) return;
-    // 常驻轮询若还没起来（刚认证）才启动，否则只补一帧，不重启定时器
+    // 常驻轮询若还没起来（刚认证）才启动，否则按「重建订阅」补一轮：
+    // 必须走 _kickBms（带 [1]），只发 [2] 救不回被别的页面关掉的订阅态。
     if (_bmsTimer == null || !_bmsTimer!.isActive) {
       _startBms();
+      _kickBms();
     } else {
-      _pollBms();
+      _kickBms();
     }
     _lastAnyRxAt = DateTime.now();
     if (mounted) setState(() {});
