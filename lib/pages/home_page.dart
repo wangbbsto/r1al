@@ -201,7 +201,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     // 官方 0xD0 只有 [2]（3s 轮询）。以前这里发 [1] 是错的用法，
     // 模块可能当非法参数忽略，甚至回一帧错误导致解析失败。
     _pollBms();
-    unawaited(ble.ble.queryInfo().catchError((Object _) {}));
+    unawaited(ble.ble.queryInfoPoll().catchError((Object _) {}));
   }
 
   /// 首页心跳（500ms）。
@@ -234,7 +234,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
       _bmsPollAt = now;
       _pollBms();
     }
-    // ② 快照订阅自愈：连续 3s 没有 0xD0 回包，重发 [1] 重建（最多 3s 一次）
+    // ② 快照订阅自愈：连续 10s 没有 0xD0 回包，重发 [2] 重建（最多 10s 一次）
     final bmsLost =
         _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
     if (bmsLost &&
@@ -243,13 +243,17 @@ class _HomePageState extends State<HomePage> with RouteAware {
       // 重建也只发 [2]：官方没有 0xD0[1] 这个请求值
       _bmsRebuildAt = now;
       _bmsPollAt = now;
+      // 断流时先补一次调试通道 release：音量开关面板退出那次 0xC0[0]
+      // 是无响应写，丢了模块就停在接收态，0xD0/0xB0 全都不正常应答。
+      // 这是「进音量开关再退回首页，电池信息卡住不动」的直接修复。
+      unawaited(ble.ble.ensureDebugChannelClosed());
       _pollBms();
     }
     // ③ CAN 状态：2s 没有 0xA0 就主动查询（同样不看认证）。
     //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还能顺带把认证补上。
     if (_lastA0At == null || now.difference(_lastA0At!) > _infoStale) {
       _lastA0At = now; // 先记时间：回包丢了也不会每 500ms 轰炸模块
-      unawaited(ble.ble.queryInfo().catchError((Object _) {}));
+      unawaited(ble.ble.queryInfoPoll().catchError((Object _) {}));
     }
     // ④ 链路看门狗：12s 一个回包都没有 → 重置写队列并重连一次（60s 节流）。
     _linkWatchdog(now);
@@ -295,8 +299,10 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   void _pollBms() {
     if (!ble.ble.isConnected) return; // 不看认证
+    // 可弃轮询：排队超过 1s 就作废，不占队列。音量面板/电池页突发发送时，
+    // 首页这条 3s 轮询不会被压在队尾等几十秒。
     unawaited(
-      ble.ble.send(Op.gaugeDisp, const [2]).catchError((Object _) {}),
+      ble.ble.sendPoll(Op.gaugeDisp, const [2]).catchError((Object _) {}),
     );
   }
 
@@ -773,6 +779,34 @@ class _HomePageState extends State<HomePage> with RouteAware {
     return t != null && DateTime.now().difference(t) < _bmsCold;
   }
 
+  /// 电池温度双源：0xD0 优先，断流时回退 0xB0。
+  /// 0xB0 的 u32@28 bit22-31 就是同一个物理量（0.5×-40），
+  /// 所以 0xD0 偶发断流时温度不必跳 --。
+  String get _tempText {
+    if (_bmsLive) {
+      final t = _bms?.temp;
+      if (t != null && t != '--') return t;
+    }
+    if (_gaugeLive) {
+      final t = ble.ble.lastGauge?.batteryTemp;
+      if (t != null && t != '--') return t;
+    }
+    return '--';
+  }
+
+  /// 剩余续航双源：0xB0 的 remainRange 与 0xD0 的 rangeKm 是同一值
+  String get _rangeText {
+    if (_gaugeLive) {
+      final r = ble.ble.lastGauge?.remainRange;
+      if (r != null && r != '--' && r.trim().isNotEmpty) return r;
+    }
+    if (_bmsLive) {
+      final r = _bms?.rangeKm;
+      if (r != null && r != '--') return r;
+    }
+    return '-';
+  }
+
   Widget _socCard() {
     // 断流就显示 --，而不是把最后一帧冻在界面上假装还在更新
     final g = _gaugeLive ? ble.ble.lastGauge : null;
@@ -820,7 +854,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
                       Text('剩余续航',
                           style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                       const SizedBox(height: 4),
-                      Text(g?.remainRange ?? '-',
+                      Text(_rangeText,
                           style: TextStyle(
                               fontSize: 28,
                               fontWeight: FontWeight.w800,
@@ -849,7 +883,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
                       const SizedBox(height: 7),
                       _bmsCell('电流', _bmsLive ? (_bms?.current ?? '--') : '--'),
                       const SizedBox(height: 7),
-                      _bmsCell('电池温度', _bmsLive ? (_bms?.temp ?? '--') : '--'),
+                      _bmsCell('电池温度', _tempText),
                     ],
                   ),
                 ),
@@ -1029,7 +1063,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   Future<void> _silentRefresh() async {
     if (!mounted) return;
-    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    // 只看连接，不看认证：0xD0/0xB0/0xA0 都是只读帧，
+    // 模块不校验认证，App 也不该拿认证当开关（否则返回首页一个字节都不发）。
+    if (!ble.ble.isConnected) return;
     // 1.5s 节流：路由返回 + tab 切换 + 认证恢复可能同时触发
     final now = DateTime.now();
     if (_lastSilentRefresh != null &&
@@ -1038,10 +1074,13 @@ class _HomePageState extends State<HomePage> with RouteAware {
       return;
     }
     _lastSilentRefresh = now;
+    // 从音量开关这类调试通道页面返回：先补一次 release（幂等，只在打开时发），
+    // 不阻塞后续补拉
+    unawaited(ble.ble.ensureDebugChannelClosed());
     try {
       await ble.ble.refreshGauge();
-      await ble.ble.queryInfo();
     } catch (_) {}
+    unawaited(ble.ble.queryInfoPoll().catchError((Object _) {}));
     if (!mounted) return;
     // 常驻轮询若还没起来（刚认证）才启动，否则只补一帧，不重启定时器
     if (_bmsTimer == null || !_bmsTimer!.isActive) {
@@ -1049,6 +1088,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     } else {
       _pollBms();
     }
+    _lastAnyRxAt = DateTime.now();
     if (mounted) setState(() {});
   }
 

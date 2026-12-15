@@ -182,6 +182,39 @@ class BleService {
   /// [canBits] 是否已由有效帧写入过（区分「从未收到」和「收到但三位都是 0」）
   bool canBitsValid = false;
 
+  /// CAN 位迟滞：变亮立即生效，变灭要连续 [kCanDownConfirm] 帧一致才认。
+  ///
+  /// 之前是整块覆盖，模块偶尔推一帧「部分位为 0」的未就绪配置帧，
+  /// 三点就会瞬间灭一两个再亮回来，看起来就是「CAN 状态变来变去」。
+  static const int kCanDownConfirm = 3;
+  int _canBitsDownSeen = 0;
+  int _canBitsDownStreak = 0;
+
+  void _applyCanBits(int raw) {
+    final bits = raw & 0x0F;
+    if (!canBitsValid) {
+      canBits = bits;
+      canBitsValid = true;
+      _canBitsDownSeen = 0;
+      _canBitsDownStreak = 0;
+      return;
+    }
+    // 新亮的位立即并入：车一通电就该亮，不能等确认
+    canBits |= bits;
+    final down = canBits & ~bits;
+    if (down == 0) {
+      _canBitsDownSeen = 0;
+      _canBitsDownStreak = 0;
+      return;
+    }
+    _canBitsDownSeen |= down;
+    if (++_canBitsDownStreak >= kCanDownConfirm) {
+      canBits &= ~_canBitsDownSeen;
+      _canBitsDownSeen = 0;
+      _canBitsDownStreak = 0;
+    }
+  }
+
   /// 最近一次 0xB0 车辆状态帧解析结果（首页电量模块/仪表盘共用缓存）
   GaugeState? lastGauge;
 
@@ -561,10 +594,7 @@ class BleService {
           if (!(tailAllZero && hasRealTail) && sameUid) {
             configBytes = Uint8List.fromList(f.data);
             // 只认带 byte23 的完整帧，短帧不得把 CAN 位清零
-            if (f.data.length >= 24) {
-              canBits = f.data[23];
-              canBitsValid = true;
-            }
+            if (f.data.length >= 24) _applyCanBits(f.data[23]);
           }
         }
         // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
@@ -1192,11 +1222,29 @@ class BleService {
   /// 运行固件保持 false，写方式与超时都不变。
   static bool otaBootMode = false;
 
+  /// 调试通道（0xC0）是否处于「接收态」。
+  ///
+  /// 音量开关面板进入时会发 `0xC0[1]` 打开接收、退出时发 `0xC0[0]` 关闭。
+  /// 关闭帧是无响应写，可能丢；一旦丢了，模块会一直停在接收全部 CAN 的
+  /// 调试态，此后 0xD0/0xB0 的请求得不到正常应答 —— 这正是「进音量开关
+  /// 再退回首页，电池信息卡住不动」的直接原因。这里记状态，供首页兜底补发。
+  bool _debugChannelOpen = false;
+
+  /// 调试通道是否还处于接收态（供页面兜底判断）
+  bool get debugChannelOpen => _debugChannelOpen;
+
   /// 蓝牙页「搜不到设备？」入口：true 时扫描不再按 FFF0 过滤，显示全部蓝牙设备。
   /// 默认 false；每次手动点「开始扫描」都会复位成默认过滤。
   static bool scanAllDevices = false;
 
-  Future<void> send(int type, List<int> data) async {
+  /// 发送一帧。
+  ///
+  /// [ttl] 为可弃帧的生存时间：入队后到这个时间还没轮到发送，就直接作废
+  /// （不写、不重试、不算失败）。只读轮询帧（0xD0/0xB0 保活）用它，
+  /// 保证写通道被前面积压拖慢时，队列里的过期请求会自动消失，
+  /// 而不是排队几十秒后把一串没用的旧值写出去。
+  /// 命令帧（快捷指令、配置写、OTA）不传 ttl，行为与原来完全一致。
+  Future<void> send(int type, List<int> data, {Duration? ttl}) async {
     if (otaBusy) {
       if (otaBootMode) {
         // BOOT 严格照抄 2.2.16（实测可刷）：只丢高频电量轮询，
@@ -1218,6 +1266,12 @@ class BleService {
     }
     final ch = _txChar;
     if (ch == null) throw Exception('未连接');
+    // 调试通道（0xC0）接收态跟踪：只在会话真正开始/结束时改。
+    // 音量面板退出时若 release 帧丢失，模块会一直停在「接收全部 CAN」态，
+    // 之后 0xD0/0xB0 的请求全部石沉大海，首页电池就永久卡住。
+    // 记下状态，首页断流时可以补一次 release 兜底。
+    final isChanCtl = type == Op.custom && data.length == 1;
+    if (isChanCtl && data[0] == 1) _debugChannelOpen = true;
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
     final parts = TslFrame.split(frame, otaBootMode ? _chunkNegotiated : _chunkSize);
@@ -1231,14 +1285,22 @@ class BleService {
     }
     final my = ++_txSeq;
     final previous = _writeChain;
-    final task = previous.then((_) => _writeParts(ch, parts)).then<void>((_) {
+    final enqueuedAt = DateTime.now();
+    final task = previous.then((_) async {
+      // 过期作废：排到这个帧时它已经没意义了（数据早被新请求取代），
+      // 直接跳过，既不写也不重试，让后面的新帧尽快轮到。
+      if (ttl != null && DateTime.now().difference(enqueuedAt) > ttl) return;
+      await _writeParts(ch, parts);
+    }).then<void>((_) {
       if (my > _txDone) _txDone = my;
       _txFailStreak = 0;
+      // 真正写成功后才认为调试通道已关闭；丢了就保持 true 等兜底补发。
+      if (isChanCtl && data[0] == 0) _debugChannelOpen = false;
     }, onError: (Object e, StackTrace st) {
       if (my > _txDone) _txDone = my;
       if (!otaBusy) {
         // 连续写不出去 = GATT 通道失效，必须重建连接（不是「没收到回包」）
-        if (++_txFailStreak >= 3) {
+        if (++_txFailStreak >= 2) {
           _txFailStreak = 0;
           _requestGattRecover();
         }
@@ -1287,7 +1349,7 @@ class BleService {
     // ⚠️ 刷写路径（otaBusy）保持 2.2.16 原口径：10 次重试、不加超时，一行不改。
     //    业务帧才加超时：无响应写可能永不回调，不设上限就会把整条写链挂死。
     final isOta = otaBusy;
-    final maxAttempts = isOta ? 10 : 3;
+    final maxAttempts = isOta ? 10 : 2;
     const txTimeout = Duration(milliseconds: 1200);
     for (var pi = 0; pi < parts.length; pi++) {
       final part = parts[pi];
@@ -1322,6 +1384,14 @@ class BleService {
 
   /// 查询设备信息（0xA0）
   Future<void> queryInfo() => send(Op.queryInfo, const []);
+
+  /// 可弃的设备信息查询：首页 2s 轮询专用。
+  ///
+  /// 只改「排队太久就作废」，不改发送频率——频率一提，模块会回更多
+  /// 未就绪配置帧，VIN 和 CAN 位反而被覆盖（2.7.0 踩过这个坑）。
+  /// 握手/认证探针仍走 [queryInfo]，必须真发出去。
+  Future<void> queryInfoPoll() =>
+      send(Op.queryInfo, const [], ttl: const Duration(seconds: 1));
 
   /// 发一帧 0xAF 并等回包（null = 超时/未连接）
   Future<int?> sendActivation(List<int> payload,
@@ -1430,6 +1500,33 @@ class BleService {
   /// 关闭调试通道（0xC0 [0]，官方 canHub.release）
   Future<void> closeDebugChannel() => send(Op.custom, const [0]);
 
+  /// 兜底关闭调试通道（幂等）：只有确实处于接收态才发一次 `0xC0[0]`。
+  ///
+  /// 音量面板退出时那次 release 是无响应写，丢了模块就停在接收态，
+  /// 之后所有 0xD0/0xB0 请求都不正常应答。首页发现电池断流时调一次这个，
+  /// 不需要知道是哪个页面漏关的。
+  Future<void> ensureDebugChannelClosed() async {
+    if (!_debugChannelOpen || !connected.value || otaBusy) return;
+    try {
+      await send(Op.custom, const [0]);
+      _debugChannelOpen = false;
+    } catch (_) {
+      // 发不出去就保持 true，下一轮断流检查会再补
+    }
+  }
+
+  /// 可弃的只读轮询帧（0xD0 总览 / 0xB0 订阅保活）。
+  ///
+  /// 语义是「取最新值」，天然幂等：队里排着的旧请求毫无价值。
+  /// 排队超过 [maxWait] 就作废，保证音量面板、电池页这类突发发送
+  /// 不会把首页轮询卡在队列尾部几十秒。
+  Future<void> sendPoll(
+    int type,
+    List<int> data, {
+    Duration maxWait = const Duration(seconds: 1),
+  }) =>
+      send(type, data, ttl: maxWait);
+
   /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
   /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。
   Future<void> sendD933(int sub, int a, int b) async {
@@ -1510,9 +1607,12 @@ class BleService {
     _gaugeKeepAlive?.cancel();
     _gaugeKeepAlive = Timer.periodic(const Duration(milliseconds: 1500), (_) {
       if (_gaugeSuspended || _gaugeRefs <= 0 || !connected.value) return;
-      _gaugeTx(1).catchError((_) {});
+      // 保活帧可弃：1.5s 后还有下一发，排队太久就没必要写了，
+      // 免得把积压越堆越长（首页轮询也是同样处理）。
+      sendPoll(Op.gaugeSub, const [1]).catchError((_) {});
     });
-    _gaugeTx(1).catchError((_) {}); // 立即补发订阅
+    // 首次订阅必须真发出去：走严格串行，不用可弃语义
+    _gaugeTx(1).catchError((_) {});
   }
 
   /// 手动刷新：已订阅状态下立即补发 0xB0[1] 并重启保活计时（不改引用计数）
@@ -1552,6 +1652,12 @@ class BleService {
     _pendingPassword = null;
     authTimedOut.value = false;
     uid = null;
+    // CAN 位迟滞计数跨连接清零（canBits 本身故意保留，断开不清零）
+    _canBitsDownSeen = 0;
+    _canBitsDownStreak = 0;
+    // 断链后模块侧的调试通道随连接一起复位了，本地状态同步清掉，
+// 避免重连后误发一次无意义的 0xC0[0]
+    _debugChannelOpen = false;
     // deviceInfoFrame 故意保留：这是「上次看到的设备信息」，
     // 断开/重开后仍要能显示（落盘缓存由 restoreCachedDeviceInfo 回填）。
     configBytes = null;
