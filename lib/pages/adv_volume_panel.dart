@@ -102,7 +102,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _rxSub?.cancel();
     _rawSub?.cancel();
     if (ble.ble.isConnected) {
-      unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
+      // 不能只发 0xC0[0] 就走：这次是无响应写，丢了模块就停在
+      // 「接收全部 CAN」态，回到首页 0xD0 请求全部石沉大海、电池卡死。
+      // 用完整重建序列（0xC0[0] → 间隔 → 0xD0[1] → 0xD0[2]），退出即恢复。
+      unawaited(ble.ble.rebuildBatterySub());
     }
     super.dispose();
   }

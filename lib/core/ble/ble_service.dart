@@ -1519,6 +1519,37 @@ class BleService {
   }) =>
       send(type, data);
 
+  /// 完整重建 0xD0 电池快照订阅：`0xC0[0]` 退出调试接收态 → 300ms
+  /// → `0xD0[1]` 开订阅 → 120ms → `0xD0[2]` 取一帧。
+  ///
+  /// 为什么必须先发 `0xC0[0]`：音量开关面板会经 `0xC0` 发 CAN 调试帧，
+  /// 模块进入「接收全部 CAN」态后，`0xD0[1]` 会被忽略 —— 只重发 `[1]`
+  /// 怎么都开不起来，这就是「进音量开关再退回来，电池卡住不动」。
+  ///
+  /// 为什么要间隔：三帧挤在同一批 GATT 写里，模块可能只处理最后一帧。
+  ///
+  /// 并发保护：多次触发（回首页 + 断流自愈）只让最后一次跑完，用序号丢弃旧的。
+  int _bmsRebuildSeq = 0;
+
+  Future<void> rebuildBatterySub() async {
+    if (!connected.value || otaBusy) return;
+    final seq = ++_bmsRebuildSeq;
+    try {
+      await send(Op.custom, const [0]);
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (seq != _bmsRebuildSeq || !connected.value || otaBusy) return;
+    _debugChannelOpen = false;
+    try {
+      await send(Op.gaugeDisp, const [1]);
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (seq != _bmsRebuildSeq || !connected.value || otaBusy) return;
+    try {
+      await send(Op.gaugeDisp, const [2]);
+    } catch (_) {}
+  }
+
   /// D933 扩展命令：走调试通道下发（无回执：发出即生效），再关闭调试通道。
   /// 帧 = D9 33 | 01 sub a b 00 XOR，其中 D9 33 是 CAN ID，后面 6B 是数据。
   Future<void> sendD933(int sub, int a, int b) async {

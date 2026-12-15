@@ -48,6 +48,15 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 0xD0 最近一次收到总览帧的时间：超过 [_bmsStale] 说明模块侧快照订阅掉了
   DateTime? _lastBmsAt;
 
+  /// 最近一帧 0xD0 的原始字节签名 + 它发生变化的时间。
+  ///
+  /// 只判「有没有收到帧」是不够的：模块快照停下来之后，仍然会按请求把
+  /// **同一份缓存**回过来，帧一直在，值永远是旧的。收包时间戳被这种
+  /// 「僵尸帧」一直刷新，断流自愈永远不触发 —— 这就是「进去一圈回来
+  /// 电池卡着不动，但连接一切正常」的机制。所以必须判「值有没有变」。
+  String? _bmsSig;
+  DateTime _bmsSigAt = DateTime.now();
+
   /// 0xA0 最近一次收到设备信息帧的时间：CAN1/2/3 位只在 0xA0 里更新
   DateTime? _lastA0At;
 
@@ -239,22 +248,24 @@ class _HomePageState extends State<HomePage> with RouteAware {
       _bmsPollAt = now;
       _pollBms();
     }
-    // ② 快照订阅自愈：连续 5s 没有 0xD0 回包，重发 [1] 重建订阅。
-    //    重发的是 [1]（开订阅）不是 [2]（取一帧）——[2] 救不回丢掉的订阅态。
+    // ② 订阅自愈：两个判据取「或」——
+    //    lost  = 5s 没收到 0xD0 帧（真断流）；
+    //    frozen= 10s 收到帧但**值一个字节都没变**（僵尸帧，模块只回缓存）。
+    //    后者是「进去一圈回来电池卡住」的真机制，光看收包时间永远发现不了。
     final bmsLost =
         _lastBmsAt == null || now.difference(_lastBmsAt!) > _bmsStale;
-    if (bmsLost &&
+    final bmsFrozen =
+        now.difference(_bmsSigAt) > const Duration(seconds: 10);
+    if ((bmsLost || bmsFrozen) &&
         (_bmsRebuildAt == null ||
             now.difference(_bmsRebuildAt!) > const Duration(seconds: 5))) {
       _bmsRebuildAt = now;
       _bmsPollAt = now;
-      // 断流时先补一次调试通道 release：音量开关面板退出那次 0xC0[0]
-      // 是无响应写，丢了模块就停在接收态，0xD0/0xB0 全都不正常应答。
-      unawaited(ble.ble.ensureDebugChannelClosed());
-      unawaited(
-        ble.ble.send(Op.gaugeDisp, const [1]).catchError((Object _) {}),
-      );
-      _pollBms();
+      _bmsSigAt = now;
+      // 完整重建：先 0xC0[0] 退出调试接收态 → 隔 300ms → 0xD0[1] 重开订阅
+      // → 0xD0[2] 取一帧。音量开关面板发过 0xC0 CAN 帧，若不先退出接收态，
+      // 后面 [1] 会被模块忽略，订阅怎么重开都不生效。
+      unawaited(ble.ble.rebuildBatterySub());
     }
     // ③ CAN 状态：2s 没有 0xA0 就主动查询（同样不看认证）。
     //    CAN1/2/3 位只在 0xA0 帧里；这帧回来还能顺带把认证补上。
@@ -340,6 +351,13 @@ class _HomePageState extends State<HomePage> with RouteAware {
     } else if (f.type == Op.gaugeSub && f.data.length >= 4) {
       if (mounted) setState(() {});
     } else if (f.type == Op.gaugeDisp && f.data.length >= 4) {
+      // 值指纹：字节完全一致说明模块回的是同一份缓存（僵尸帧），
+      // 只有真刷新才会改变至少一个字节。_bmsSigAt 供自愈判定用。
+      final sig = String.fromCharCodes(f.data);
+      if (sig != _bmsSig) {
+        _bmsSig = sig;
+        _bmsSigAt = DateTime.now();
+      }
       final o = BatteryCodec.parse(f.data);
       if (o != null) {
         _bms = o;
@@ -1082,22 +1100,17 @@ class _HomePageState extends State<HomePage> with RouteAware {
       return;
     }
     _lastSilentRefresh = now;
-    // 从音量开关这类调试通道页面返回：先补一次 release（幂等，只在打开时发），
-    // 不阻塞后续补拉
-    unawaited(ble.ble.ensureDebugChannelClosed());
     try {
       await ble.ble.refreshGauge();
     } catch (_) {}
     unawaited(ble.ble.queryInfo().catchError((Object _) {}));
     if (!mounted) return;
-    // 常驻轮询若还没起来（刚认证）才启动，否则按「重建订阅」补一轮：
-    // 必须走 _kickBms（带 [1]），只发 [2] 救不回被别的页面关掉的订阅态。
-    if (_bmsTimer == null || !_bmsTimer!.isActive) {
-      _startBms();
-      _kickBms();
-    } else {
-      _kickBms();
-    }
+    // 从任何页面回来都做一次完整重建（0xC0[0] → 0xD0[1] → 0xD0[2]）。
+    // 音量开关面板退出会发 0xC0[0]，但那次是无响应写、可能丢；
+    // 这里补一次带间隔的完整序列，订阅态一定被重新打开。
+    unawaited(ble.ble.rebuildBatterySub());
+    if (_bmsTimer == null || !_bmsTimer!.isActive) _startBms();
+    _bmsSigAt = DateTime.now();
     _lastAnyRxAt = DateTime.now();
     if (mounted) setState(() {});
   }
