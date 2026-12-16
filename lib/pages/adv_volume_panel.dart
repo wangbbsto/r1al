@@ -76,6 +76,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   Timer? _writeTimer;
   Timer? _d9Timeout;
   Timer? _closeTimer;
+  /// C0 占用硬上限看门狗：无论上层逻辑怎么走，开满 [_c0MaxHold] 一律强制关。
+  /// 实测模块停在「数据调试模式」超过约 1.9s 必引发车机复位，开关页不能靠
+  /// 各条分支自觉关闭。
+  Timer? _c0Watchdog;
 
   /// 最近一次真正发出 C0[0]（关调试通道）的时刻。
   /// 3.0.12：模块退出 CAN 透传后有恢复窗口，窗口内写 76B 参数表(A3)会撞上
@@ -91,6 +95,9 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   late FixedExtentScrollController _wheelCtrl =
       FixedExtentScrollController(initialItem: _volume ~/ 5);
+
+  /// C0 调试接收态最长占用时长（硬上限）。
+  static const Duration _c0MaxHold = Duration(milliseconds: 700);
 
   static const _icons = [
     Icons.traffic,
@@ -120,6 +127,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     ble.ble.authenticated.removeListener(_onAuthChanged);
     _writeTimer?.cancel();
     _d0RecoverTimer?.cancel();
+    _c0Watchdog?.cancel();
     // 仅当手动 D9 查询仍持有 C0 时发一次 C0[0]；没开过就不发。
     _invalidateD9Query();
     _wheelCtrl.dispose();
@@ -283,6 +291,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     DiagLog.instance.log('VOL_D9_QUERY session=$session');
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
+    _c0Watchdog?.cancel();
     _d9Stream.reset();
     _queryGen = _opGen;
     _d9QueryActive = true;
@@ -292,30 +301,40 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         _d9Failed = false;
       });
     }
-    _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
+    _d9Timeout = Timer(const Duration(milliseconds: 1500), () {
       if (session != _querySession) return;
       _finishD9Query(false);
     });
     try {
-      // 恢复 2.3.3 的 C0 [1] 接收态；一次查询会话只开一次通道。
-      // 300ms 后首发，之后每 800ms 无有效 D9 3B 就补发，最多 3 条。
+      // 单发短窗口：C0[1] → 120ms → 1 条 D93 → 最多再等 320ms 收包。
+      // 全程约 0.5s，是实测既拿得到回包、又不触发车机复位的长度。
       await runAdvD9Query(
         openChannel: () async {
           await ble.ble.custom(const [1]);
           // 仅在 C0[1] 真正写入成功后标记持有，失败则无需发 C0[0]。
           _c0Held = true;
+          // 硬上限：从真正开通道起算，到点无条件收尾。
+          _c0Watchdog?.cancel();
+          _c0Watchdog = Timer(_c0MaxHold, () {
+            if (!_c0Held) return;
+            DiagLog.instance
+                .log('VOL_C0_WATCHDOG', 'held=${_c0MaxHold.inMilliseconds}ms');
+            _finishD9Query(false);
+          });
         },
         sendQuery: () => ble.ble.sendDebugCan(advD9QueryId, advD9QueryData),
         shouldContinue: () => _canContinueD9Query(session),
       );
+      // 查询帧已发完，留一小段收包窗口；有效回包会经 _applyD9Status 提前收尾。
+      if (_canContinueD9Query(session)) {
+        await Future<void>.delayed(const Duration(milliseconds: 320));
+      }
     } catch (_) {
       if (session != _querySession) return;
       _finishD9Query(false);
       return;
     }
     if (session != _querySession) return;
-    // 查询帧已全部发完仍无有效回包：成功回调会把 _d9QueryActive 置 false；
-    // 仍为 true 即视为失败，立即展示「点击重试」并关闭 C0，不必等满 3s。
     if (_d9QueryActive) _finishD9Query(false);
   }
 
@@ -343,6 +362,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       return;
     }
     _c0Held = false;
+    _c0Watchdog?.cancel();
+    _c0Watchdog = null;
     final connected = ble.ble.isConnected;
     DiagLog.instance
         .log('VOL_C0_CLOSE ${why.isEmpty ? 'manual' : why} conn=$connected');

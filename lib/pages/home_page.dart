@@ -246,7 +246,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 进任何页面再退出都不会变，只有长按车型才会重算。
   void _tryLockModel(DateTime now) {
     if (_manualLocking) return; // 长按主动刷新进行中，等 queryInfo 回包后强制锁
-    if (_lockModel != null && _lockCanBits != null) return;
+    if (_lockModel != null && _lockCanBits != null) {
+      // 已锁定：只允许「车型补全」，CAN 位不动。
+      _maybeUpgradeModel(ble.ble.configBytes);
+      return;
+    }
     if (!ble.ble.isConnected) return;
     _connAt ??= now;
 
@@ -296,6 +300,25 @@ class _HomePageState extends State<HomePage> with RouteAware {
         'valid=$valid sinceReady=${sinceReadyMs}ms canAge=$canAgeMs '
         'stableFor=$stableForMs canReady=$canReady modelFirst=$modelFirst '
         'timeout=$timeout raw=$_canStable model="$_lockModel"');
+    if (mounted) setState(() {});
+  }
+
+  /// 已锁定后的车型补全。
+  /// 冷启动时 0xA0 的 VIN 段可能还没到（len<58 或 cfg[40]!=1），`_parseModel`
+  /// 只能退到硬件表拿到裸品牌「特斯拉」；等 VIN 补齐后就地换成
+  /// 「特斯拉 Model Y」，避免首页一直停在品牌名。
+  void _maybeUpgradeModel(Uint8List? cfg) {
+    final cur = _lockModel;
+    if (cur == null || cur.isEmpty) return;
+    final next = _parseModel(cfg);
+    if (next.isEmpty || next == cur) return;
+    // 只接受更具体的名字：要么是当前名的扩展（前缀相同），要么当前只是
+    // 短品牌名（<=4 字，如「特斯拉」「小鹏」）而现在拿到了带型号的更长名字。
+    final moreSpecific = next.startsWith(cur) ||
+        (cur.length <= 4 && next.length > cur.length);
+    if (!moreSpecific) return;
+    _lockModel = next;
+    DiagLog.instance.log('CAN_MODEL_UPGRADE', '"$cur" -> "$next"');
     if (mounted) setState(() {});
   }
 
