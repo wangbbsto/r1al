@@ -52,9 +52,12 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   double _wheelRight = 16;
 
   /// 本面板是否真的打开过 C0 调试接收态且尚未关闭。
-  /// 只有手动「读取开关状态」会开 C0；调音量走 A3 业务帧，不碰 C0。
-  /// 用本地标志保证关闭帧最多发一次，且不会去关 D933 主功能/其他会话的通道。
+  /// 进页面自动 D9 查询会开 C0；查询结束（成功/失败/超时/离开/写操作）
+  /// 经 [_closeChannel] 恰好关闭一次。调音量走 A3 业务帧，不经过 C0。
   bool _c0Held = false;
+
+  /// 本次进入页面是否已自动发起过 D9 查询（认证回调可能触发多次）。
+  bool _autoQueried = false;
 
   /// 拨动代次：每次用户改开关/滚轮都 +1。
   /// 查询发出时记录快照，回包到达时若代次已变，说明这是上一次操作的旧回包，
@@ -92,11 +95,11 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     // 裸 D9 3B 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
     _rawSub = ble.ble.rawFrames.listen(_onRawFrame);
-    // 先用上次读到的音量值渲染；音量主值走 A3 配置（queryInfo），不经过 C0。
-    // D9 四个开关不再进入页面自动查询：该 C0/D93B 会话在实车上会引起 CAN
-    // 状态抖动甚至车机重启，改为用户点「读取」时才手动发起。
+    // 先用上次读到的音量值渲染，再读 A3 配置并自动发起一次 D93(D9 3B)
+    // 开关查询；D9 查询结束会立即关闭 C0 调试发送通道（见 _finishD9Query）。
     unawaited(_restoreCachedState().then((_) {
       _readConfig();
+      _autoQueryOnce();
     }));
   }
 
@@ -152,10 +155,19 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void _onAuthChanged() {
     if (!mounted) return;
     if (ble.ble.isConnected && ble.ble.authenticated.value) {
-      // 认证通过后补读音量配置（A0/A3 业务帧，非 C0）。
-      // D9 开关仍需用户手动点读取，不在认证后自动开调试通道。
+      // 认证通过后补读音量配置；若进入时还没认证，D9 自动查询也在此补一次。
       _readConfig();
+      _autoQueryOnce();
     }
+  }
+
+  /// 本次进入页面自动查询一次 D93 开关状态。查询结束（成功/失败/超时/
+  /// 离开页面/用户开始写操作）都会经 [_closeChannel] 关闭 C0 通道。
+  void _autoQueryOnce() {
+    if (_autoQueried) return;
+    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
+    _autoQueried = true;
+    _queryD9();
   }
 
   void _onFrame(({int type, Uint8List data}) f) {

@@ -1500,6 +1500,10 @@ class BleService {
   // 冷启动没开过就不再无脑发 C0[0]（小王 canHub 只在真有 holder 时才发）。
   bool _c0UsedThisConn = false;
 
+  // 最近一次 C0[0] 真正写成功的时刻。模块退出 CAN 透传后有数百 ms 的
+  // CAN 位抖动/聚合恢复窗口，紧贴其后的 D0[1] 起始帧可能被吞，重建前补足。
+  DateTime? _lastC0CloseAt;
+
   /// 握手让路闸门（3.0.1）。
   ///
   /// 3.0.0 在 connect 成功的同一拍就以 500ms 高频发 0xD0[1/2/3/4]+0xB0，
@@ -1666,6 +1670,20 @@ class BleService {
         await Future<void>.delayed(const Duration(milliseconds: 120));
       }
       if (token != _rebuildToken || !connected.value) return;
+
+      // C0 关闭保护窗口：距最后一次 C0[0] 写成功不足 450ms 时补足等待，
+      // 避免 D0[1] 落在模块退出 CAN 透传的抖动/聚合恢复期而被忽略——
+      // 实测该窗口内发起的 D0 会话会让模块长期只回旧缓存。
+      final closedAt = _lastC0CloseAt;
+      if (closedAt != null) {
+        final waitMs =
+            450 - DateTime.now().difference(closedAt).inMilliseconds;
+        if (waitMs > 0) {
+          diag('REBUILD_C0_GRACE', 'wait=${waitMs}ms reason=$reason');
+          await Future<void>.delayed(Duration(milliseconds: waitMs));
+          if (token != _rebuildToken || !connected.value) return;
+        }
+      }
 
       try {
         await send(Op.gaugeDisp, const [1]);
@@ -1901,6 +1919,7 @@ class BleService {
       if (isChanCtl && data[0] == 0) {
         _debugChannelOpen = false;
         _c0UsedThisConn = false;
+        _lastC0CloseAt = DateTime.now();
       }
     }, onError: (Object e, StackTrace st) {
       if (my > _txDone) _txDone = my;
