@@ -1971,6 +1971,13 @@ class BleService {
         _debugChannelOpen = false;
         _c0UsedThisConn = false;
         _lastC0CloseAt = DateTime.now();
+        // 3.0.12：C0 关闭后模块 CAN 控制器要重新枚举（实测 raw 7→1/0→5→7，
+        // 中断 1~3.4s，车机侧表现为闪断/重启）。这里立刻打一轮 A0 短 burst，
+        // 主动把模块问起来加速枚举，缩短中断窗口。
+        _infoBoostUntil = DateTime.now().add(const Duration(seconds: 5));
+        _infoBurstLeft = 8;
+        _nextInfoAt = null;
+        diag('INFO_BURST_KICK', 'reason=c0-close');
       }
     }, onError: (Object e, StackTrace st) {
       if (my > _txDone) _txDone = my;

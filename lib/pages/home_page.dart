@@ -928,12 +928,26 @@ class _HomePageState extends State<HomePage> with RouteAware {
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
-                          child: Text(_rangeText,
-                              maxLines: 1,
-                              style: TextStyle(
-                                  fontSize: 28,
-                                  fontWeight: FontWeight.w800,
-                                  color: R1Theme.main)),
+                          // 单位用小字号跟在数字后（早期把 "404.11 KM" 整串按
+                          // 28pt 渲染会在窄列里折成两行巨字），并禁止换行。
+                          child: Text.rich(
+                            TextSpan(children: [
+                              TextSpan(
+                                  text: _rangeText,
+                                  style: TextStyle(
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w800,
+                                      color: R1Theme.main)),
+                              if (_rangeText != '-')
+                                TextSpan(
+                                    text: ' KM',
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        color: R1Theme.main.withAlpha(150))),
+                            ]),
+                            maxLines: 1,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 6),

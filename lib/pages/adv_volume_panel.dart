@@ -349,14 +349,25 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (!connected) return;
     // 记下关闭时刻：紧接着的 A3 写入要避开模块退出 CAN 透传的恢复窗口。
     _c0ClosedAt = DateTime.now();
-    // 音量页停留期间电池总览会一直停在旧缓存（C0 透传后模块不再刷新 D0），
-    // 关闭通道后延迟补一次纯 D0 重建（此时 _c0UsedThisConn 已清，不会再发 C0）。
+    // 音量页停留期间电池总览会一直停在旧缓存（C0 透传后模块不再刷新 D0）。
+    // 关闭通道后补一次纯 D0 重建（此时 _c0UsedThisConn 已清，不会再发 C0），
+    // 但必须等模块 CAN 重枚举完成再发：实测 rebuild 插在 raw=1/0 中间会把
+    // 中断窗口从 3.4s 拉到 6s，所以先等 CAN 位回到 7（3.5s 兜底）。
     final gen = ++_recoverGen;
     _d0RecoverTimer?.cancel();
-    _d0RecoverTimer = Timer(const Duration(milliseconds: 1000), () {
-      if (!mounted || gen != _recoverGen) return;
+    var ticks = 0;
+    _d0RecoverTimer = Timer.periodic(const Duration(milliseconds: 250), (t) {
+      ticks++;
+      if (!mounted || gen != _recoverGen) {
+        t.cancel();
+        return;
+      }
+      final canBack = ble.ble.canBits == 7;
+      if (!canBack && ticks < 14) return;
+      t.cancel();
       if (!ble.ble.isConnected) return;
-      DiagLog.instance.log('VOL_D0_RECOVER', 'after-c0-close');
+      DiagLog.instance.log('VOL_D0_RECOVER',
+          'after-c0-close can=${ble.ble.canBits} ticks=$ticks');
       unawaited(ble.ble
           .rebuildGaugeSession('vol-c0-closed')
           .catchError((Object _) {}));
