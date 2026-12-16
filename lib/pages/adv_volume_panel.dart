@@ -77,6 +77,18 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   Timer? _d9Timeout;
   Timer? _closeTimer;
 
+  /// 最近一次真正发出 C0[0]（关调试通道）的时刻。
+  /// 3.0.12：模块退出 CAN 透传后有恢复窗口，窗口内写 76B 参数表(A3)会撞上
+  /// CAN 重新枚举（实测 CAN 位 7→1→5→7 并诱发车机重启），[A3_WAIT_C0] 用。
+  DateTime? _c0ClosedAt;
+
+  /// 最近一次 A3 写入完成的时刻（最小写入间隔节流用）。
+  DateTime? _lastBeepWriteAt;
+
+  /// C0 关闭后延迟补一次 D0 重建，避免在音量页停留期间电池总览一直冻在旧值。
+  Timer? _d0RecoverTimer;
+  int _recoverGen = 0;
+
   late FixedExtentScrollController _wheelCtrl =
       FixedExtentScrollController(initialItem: _volume ~/ 5);
 
@@ -107,6 +119,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void dispose() {
     ble.ble.authenticated.removeListener(_onAuthChanged);
     _writeTimer?.cancel();
+    _d0RecoverTimer?.cancel();
     // 仅当手动 D9 查询仍持有 C0 时发一次 C0[0]；没开过就不发。
     _invalidateD9Query();
     _wheelCtrl.dispose();
@@ -334,7 +347,46 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     DiagLog.instance
         .log('VOL_C0_CLOSE ${why.isEmpty ? 'manual' : why} conn=$connected');
     if (!connected) return;
+    // 记下关闭时刻：紧接着的 A3 写入要避开模块退出 CAN 透传的恢复窗口。
+    _c0ClosedAt = DateTime.now();
+    // 音量页停留期间电池总览会一直停在旧缓存（C0 透传后模块不再刷新 D0），
+    // 关闭通道后延迟补一次纯 D0 重建（此时 _c0UsedThisConn 已清，不会再发 C0）。
+    final gen = ++_recoverGen;
+    _d0RecoverTimer?.cancel();
+    _d0RecoverTimer = Timer(const Duration(milliseconds: 1000), () {
+      if (!mounted || gen != _recoverGen) return;
+      if (!ble.ble.isConnected) return;
+      DiagLog.instance.log('VOL_D0_RECOVER', 'after-c0-close');
+      unawaited(ble.ble
+          .rebuildGaugeSession('vol-c0-closed')
+          .catchError((Object _) {}));
+    });
     unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
+  }
+
+  /// 写入前的两道门（3.0.12）：
+  /// 1) C0 关闭保护窗：距最后一次 C0[0] 不足 450ms 时等满再做，避开模块
+  ///    退出 CAN 透传后的恢复期（实测该窗口内写 A3 会把 CAN 打成 1/5 并诱发重启）；
+  /// 2) 最小写入间隔 300ms：连续拨动时不密集下发整张 76B 参数表。
+  Future<void> _waitWriteSlot() async {
+    final closed = _c0ClosedAt;
+    if (closed != null) {
+      final wait =
+          450 - DateTime.now().difference(closed).inMilliseconds;
+      if (wait > 0) {
+        DiagLog.instance.log('A3_WAIT_C0', 'wait=${wait}ms');
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
+    final last = _lastBeepWriteAt;
+    if (last != null) {
+      final wait =
+          300 - DateTime.now().difference(last).inMilliseconds;
+      if (wait > 0) {
+        DiagLog.instance.log('A3_WAIT_GAP', 'wait=${wait}ms');
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
   }
 
   Future<bool> _writeBeep(int percent) async {
@@ -355,10 +407,13 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     }
     final raw = advBeepRaw(percent);
     final out = A3Settings.merge(base, {'beep': raw});
+    await _waitWriteSlot();
+    if (!mounted || !ble.ble.isConnected) return false;
     final sw = Stopwatch()..start();
     try {
       await ble.ble.writeParams(out);
       sw.stop();
+      _lastBeepWriteAt = DateTime.now();
       // 3.0.11：写入埋点，对齐「调节音量时车机重启」悬案：记录映射值/表长/
       // 耗时/当时是否仍持有 C0；BLE 不断连不代表车机 CAN 侧没重启，需靠时序比对。
       DiagLog.instance.log('VOL_WRITE_OK',

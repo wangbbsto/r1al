@@ -850,17 +850,30 @@ class _HomePageState extends State<HomePage> with RouteAware {
     return '--';
   }
 
-  /// 剩余续航双源：0xB0 的 remainRange 与 0xD0 的 rangeKm 是同一值
+  /// 剩余续航双源：0xB0 的 remainRange 是整数，0xD0 的 rangeKm 带两位小数和
+  /// 单位（如 "404.11 KM"）。两路不归一时，冷启动先显示 5~6 个字符、B0 到了
+  /// 又变 3 个字符，28pt 下宽度差异极大（旧版会折行成 "404.11 / KM" 两行巨字）。
+  /// 这里统一抽数字取整后显示，两路结果一致，字号观感不再跳变。
   String get _rangeText {
     if (_gaugeLive) {
       final r = ble.ble.lastGauge?.remainRange;
-      if (r != null && r != '--' && r.trim().isNotEmpty) return r;
+      if (r != null && r != '--' && r.trim().isNotEmpty) return _rangeDigits(r);
     }
     if (_bmsLive) {
       final r = _bms?.rangeKm;
-      if (r != null && r != '--') return r;
+      if (r != null && r != '--') return _rangeDigits(r);
     }
     return '-';
+  }
+
+  /// 从 "404.11 KM" / "404 km" / "404" 抽出数值并取整；解析失败保留原串。
+  static String _rangeDigits(String raw) {
+    final m = RegExp(r'-?\d+(?:\.\d+)?')
+        .firstMatch(raw.replaceAll(',', '').trim());
+    if (m == null) return raw;
+    final v = double.tryParse(m.group(0)!);
+    if (v == null) return raw;
+    return v.round().toString();
   }
 
   Widget _socCard() {
@@ -910,11 +923,19 @@ class _HomePageState extends State<HomePage> with RouteAware {
                       Text('剩余续航',
                           style: TextStyle(fontSize: 12, color: R1Theme.sub)),
                       const SizedBox(height: 4),
-                      Text(_rangeText,
-                          style: TextStyle(
-                              fontSize: 28,
-                              fontWeight: FontWeight.w800,
-                              color: R1Theme.main)),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(_rangeText,
+                              maxLines: 1,
+                              style: TextStyle(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w800,
+                                  color: R1Theme.main)),
+                        ),
+                      ),
                       const SizedBox(height: 6),
                       FittedBox(
                         fit: BoxFit.scaleDown,
