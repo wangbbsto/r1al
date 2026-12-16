@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
+import '../core/diag_log.dart';
 import '../core/proto/adv_volume.dart';
 import '../core/proto/opcodes.dart';
 import '../core/proto/settings.dart';
@@ -41,13 +42,21 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   int _volume = 25;
   bool _d9Ok = false;
+
+  /// 最近一次 D9 查询是否已明确失败（超时/无应答/异常）。
+  /// 与「读取中」区分：失败时展示「点击重试」，而不是一直转圈文案。
+  bool _d9Failed = false;
   final AdvD9StreamParser _d9Stream = AdvD9StreamParser();
   bool _wheelOpen = false;
   double _wheelTop = 240;
   double _wheelRight = 16;
 
-  /// 本次进入页面是否已经自动查过一次 D9。
-  /// 进入即认证通过 → initState 查；进入时未认证 → 认证回调补一次。
+  /// 本面板是否真的打开过 C0 调试接收态且尚未关闭。
+  /// 进页面自动 D9 查询会开 C0；查询结束（成功/失败/超时/离开/写操作）
+  /// 经 [_closeChannel] 恰好关闭一次。调音量走 A3 业务帧，不经过 C0。
+  bool _c0Held = false;
+
+  /// 本次进入页面是否已自动发起过 D9 查询（认证回调可能触发多次）。
   bool _autoQueried = false;
 
   /// 拨动代次：每次用户改开关/滚轮都 +1。
@@ -67,9 +76,28 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   Timer? _writeTimer;
   Timer? _d9Timeout;
   Timer? _closeTimer;
+  /// C0 占用硬上限看门狗：无论上层逻辑怎么走，开满 [_c0MaxHold] 一律强制关。
+  /// 实测模块停在「数据调试模式」超过约 1.9s 必引发车机复位，开关页不能靠
+  /// 各条分支自觉关闭。
+  Timer? _c0Watchdog;
+
+  /// 最近一次真正发出 C0[0]（关调试通道）的时刻。
+  /// 3.0.12：模块退出 CAN 透传后有恢复窗口，窗口内写 76B 参数表(A3)会撞上
+  /// CAN 重新枚举（实测 CAN 位 7→1→5→7 并诱发车机重启），[A3_WAIT_C0] 用。
+  DateTime? _c0ClosedAt;
+
+  /// 最近一次 A3 写入完成的时刻（最小写入间隔节流用）。
+  DateTime? _lastBeepWriteAt;
+
+  /// C0 关闭后延迟补一次 D0 重建，避免在音量页停留期间电池总览一直冻在旧值。
+  Timer? _d0RecoverTimer;
+  int _recoverGen = 0;
 
   late FixedExtentScrollController _wheelCtrl =
       FixedExtentScrollController(initialItem: _volume ~/ 5);
+
+  /// C0 调试接收态最长占用时长（硬上限）。
+  static const Duration _c0MaxHold = Duration(milliseconds: 700);
 
   static const _icons = [
     Icons.traffic,
@@ -81,12 +109,13 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   @override
   void initState() {
     super.initState();
+    DiagLog.instance.log('PAGE_VOLUME_OPEN');
     ble.ble.authenticated.addListener(_onAuthChanged);
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     // 裸 D9 3B 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
     _rawSub = ble.ble.rawFrames.listen(_onRawFrame);
-    // 先用上次读到的状态渲染，避免每次进来开关都跳回全关；
-    // 随后 _readConfig/_queryD9 读回真实值，不一样才覆盖（一样不动）。
+    // 先用上次读到的音量值渲染，再读 A3 配置并自动发起一次 D93(D9 3B)
+    // 开关查询；D9 查询结束会立即关闭 C0 调试发送通道（见 _finishD9Query）。
     unawaited(_restoreCachedState().then((_) {
       _readConfig();
       _autoQueryOnce();
@@ -97,18 +126,16 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void dispose() {
     ble.ble.authenticated.removeListener(_onAuthChanged);
     _writeTimer?.cancel();
+    _d0RecoverTimer?.cancel();
+    _c0Watchdog?.cancel();
+    // 仅当手动 D9 查询仍持有 C0 时发一次 C0[0]；没开过就不发。
     _invalidateD9Query();
     _wheelCtrl.dispose();
     _rxSub?.cancel();
     _rawSub?.cancel();
-    if (ble.ble.isConnected) {
-      // 3.0.1：统一走重建序列（0xC0[0]×2 → 0xD0[1] → [2]），
-      // 既把模块拉出「接收全部 CAN」态，又立刻重建电池快照订阅，
-      // 不再只发 release 后干等首页节拍。
-      unawaited(ble.ble
-          .rebuildGaugeSession('volume-close')
-          .catchError((Object _) {}));
-    }
+    // 不再在退出时强制 C0[0]×2 + D0 重建：实测 C0 关闭后的 CAN 切换窗口会
+    // 吞掉紧跟的 D0[1]/[2]，反而让首页总览长时间停在旧缓存。首页返回由
+    // HomePage.didPopNext 的纯 D0 恢复（不发 C0）负责，且已验证有效。
     super.dispose();
   }
 
@@ -149,14 +176,14 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void _onAuthChanged() {
     if (!mounted) return;
     if (ble.ble.isConnected && ble.ble.authenticated.value) {
-      // 页面可能在连接/认证完成前就打开；认证通过后补读一次配置，
-      // D9 只在「本次进入还没查过」时补一次，避免重复下发查询。
+      // 认证通过后补读音量配置；若进入时还没认证，D9 自动查询也在此补一次。
       _readConfig();
       _autoQueryOnce();
     }
   }
 
-  /// 本次进入页面的唯一一次自动状态查询。
+  /// 本次进入页面自动查询一次 D93 开关状态。查询结束（成功/失败/超时/
+  /// 离开页面/用户开始写操作）都会经 [_closeChannel] 关闭 C0 通道。
   void _autoQueryOnce() {
     if (_autoQueried) return;
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
@@ -184,9 +211,11 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (_opGen != _queryGen) return;
     // 任一有效回包立即结束本次会话，后续补发不再执行。
     _d9QueryActive = false;
+    _d9Failed = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
-    _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
+    _closeTimer = Timer(const Duration(milliseconds: 80),
+        () => _closeChannel('d9-ok'));
     if (!mounted) return;
     var changed = !_d9Ok;
     for (var i = 0; i < 4; i++) {
@@ -242,6 +271,9 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _d9QueryActive = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
+    // 写操作接管/离开：立即关闭 C0 调试接收态。通道常开可能导致车机/CAN
+    // 侧异常重启；dispose 还会再走一次带 D0 重建的强制关闭，多发 C0[0] 幂等。
+    _closeChannel('invalidate');
   }
 
   bool _canContinueD9Query(int session) {
@@ -256,56 +288,175 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   Future<void> _queryD9() async {
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     final session = ++_querySession;
+    DiagLog.instance.log('VOL_D9_QUERY session=$session');
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
+    _c0Watchdog?.cancel();
     _d9Stream.reset();
     _queryGen = _opGen;
     _d9QueryActive = true;
-    _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
+    if (mounted) {
+      setState(() {
+        _d9Ok = false;
+        _d9Failed = false;
+      });
+    }
+    _d9Timeout = Timer(const Duration(milliseconds: 1500), () {
       if (session != _querySession) return;
-      _d9QueryActive = false;
-      if (mounted) setState(() => _d9Ok = false);
-      _closeChannel();
+      _finishD9Query(false);
     });
     try {
-      // 恢复 2.3.3 的 C0 [1] 接收态；一次查询会话只开一次通道。
-      // 300ms 后首发，之后每 800ms 无有效 D9 3B 就补发，最多 3 条。
+      // 单发短窗口：C0[1] → 120ms → 1 条 D93 → 最多再等 320ms 收包。
+      // 全程约 0.5s，是实测既拿得到回包、又不触发车机复位的长度。
       await runAdvD9Query(
-        openChannel: () => ble.ble.custom(const [1]),
+        openChannel: () async {
+          await ble.ble.custom(const [1]);
+          // 仅在 C0[1] 真正写入成功后标记持有，失败则无需发 C0[0]。
+          _c0Held = true;
+          // 硬上限：从真正开通道起算，到点无条件收尾。
+          _c0Watchdog?.cancel();
+          _c0Watchdog = Timer(_c0MaxHold, () {
+            if (!_c0Held) return;
+            DiagLog.instance
+                .log('VOL_C0_WATCHDOG', 'held=${_c0MaxHold.inMilliseconds}ms');
+            _finishD9Query(false);
+          });
+        },
         sendQuery: () => ble.ble.sendDebugCan(advD9QueryId, advD9QueryData),
         shouldContinue: () => _canContinueD9Query(session),
       );
+      // 查询帧已发完，留一小段收包窗口；有效回包会经 _applyD9Status 提前收尾。
+      if (_canContinueD9Query(session)) {
+        await Future<void>.delayed(const Duration(milliseconds: 320));
+      }
     } catch (_) {
       if (session != _querySession) return;
-      _d9QueryActive = false;
-      _d9Timeout?.cancel();
-      _closeChannel();
+      _finishD9Query(false);
+      return;
     }
+    if (session != _querySession) return;
+    if (_d9QueryActive) _finishD9Query(false);
   }
 
-  void _closeChannel() {
-    if (!ble.ble.isConnected) return;
+  /// 统一收尾一次 D9 查询。失败立即关闭 C0 调试接收态；成功由
+  /// [_applyD9Status] 延迟 80ms 关闭（等最后一帧取走），不走这里。
+  void _finishD9Query(bool ok) {
+    _d9QueryActive = false;
+    _d9Timeout?.cancel();
+    _closeTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _d9Ok = ok;
+        _d9Failed = !ok;
+      });
+    }
+    _closeChannel(ok ? 'finish-ok' : 'finish-fail');
+  }
+
+  void _closeChannel([String why = '']) {
+    // 没真正开过 C0（例如只调了音量、或关闭帧已发过）就不再发 C0[0]。
+    // 多余的 C0 开关在该固件上会引起 CAN 位抖动，甚至诱发车机重启。
+    if (!_c0Held) {
+      DiagLog.instance
+          .log('VOL_C0_SKIP ${why.isEmpty ? 'manual' : why}');
+      return;
+    }
+    _c0Held = false;
+    _c0Watchdog?.cancel();
+    _c0Watchdog = null;
+    final connected = ble.ble.isConnected;
+    DiagLog.instance
+        .log('VOL_C0_CLOSE ${why.isEmpty ? 'manual' : why} conn=$connected');
+    if (!connected) return;
+    // 记下关闭时刻：紧接着的 A3 写入要避开模块退出 CAN 透传的恢复窗口。
+    _c0ClosedAt = DateTime.now();
+    // 音量页停留期间电池总览会一直停在旧缓存（C0 透传后模块不再刷新 D0）。
+    // 关闭通道后补一次纯 D0 重建（此时 _c0UsedThisConn 已清，不会再发 C0），
+    // 但必须等模块 CAN 重枚举完成再发：实测 rebuild 插在 raw=1/0 中间会把
+    // 中断窗口从 3.4s 拉到 6s，所以先等 CAN 位回到 7（3.5s 兜底）。
+    final gen = ++_recoverGen;
+    _d0RecoverTimer?.cancel();
+    var ticks = 0;
+    _d0RecoverTimer = Timer.periodic(const Duration(milliseconds: 250), (t) {
+      ticks++;
+      if (!mounted || gen != _recoverGen) {
+        t.cancel();
+        return;
+      }
+      final canBack = ble.ble.canBits == 7;
+      if (!canBack && ticks < 14) return;
+      t.cancel();
+      if (!ble.ble.isConnected) return;
+      DiagLog.instance.log('VOL_D0_RECOVER',
+          'after-c0-close can=${ble.ble.canBits} ticks=$ticks');
+      unawaited(ble.ble
+          .rebuildGaugeSession('vol-c0-closed')
+          .catchError((Object _) {}));
+    });
     unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
+  }
+
+  /// 写入前的两道门（3.0.12）：
+  /// 1) C0 关闭保护窗：距最后一次 C0[0] 不足 450ms 时等满再做，避开模块
+  ///    退出 CAN 透传后的恢复期（实测该窗口内写 A3 会把 CAN 打成 1/5 并诱发重启）；
+  /// 2) 最小写入间隔 300ms：连续拨动时不密集下发整张 76B 参数表。
+  Future<void> _waitWriteSlot() async {
+    final closed = _c0ClosedAt;
+    if (closed != null) {
+      final wait =
+          450 - DateTime.now().difference(closed).inMilliseconds;
+      if (wait > 0) {
+        DiagLog.instance.log('A3_WAIT_C0', 'wait=${wait}ms');
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
+    final last = _lastBeepWriteAt;
+    if (last != null) {
+      final wait =
+          300 - DateTime.now().difference(last).inMilliseconds;
+      if (wait > 0) {
+        DiagLog.instance.log('A3_WAIT_GAP', 'wait=${wait}ms');
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
   }
 
   Future<bool> _writeBeep(int percent) async {
     if (!ble.ble.isConnected) {
+      DiagLog.instance.log('VOL_WRITE_SKIP', 'pct=$percent reason=disconnected');
       _toast('先连接蓝牙', err: true);
       return false;
     }
     final base = ble.ble.configBytes;
     if (base == null || base.length <= 26) {
+      DiagLog.instance.log('VOL_WRITE_SKIP',
+          'pct=$percent reason=cfg len=${base?.length ?? -1}');
       _toast('正在等待模块同步设置');
       try {
         await ble.ble.queryInfo();
       } catch (_) {}
       return false;
     }
-    final out = A3Settings.merge(base, {'beep': advBeepRaw(percent)});
+    final raw = advBeepRaw(percent);
+    final out = A3Settings.merge(base, {'beep': raw});
+    await _waitWriteSlot();
+    if (!mounted || !ble.ble.isConnected) return false;
+    final sw = Stopwatch()..start();
     try {
       await ble.ble.writeParams(out);
+      sw.stop();
+      _lastBeepWriteAt = DateTime.now();
+      // 3.0.11：写入埋点，对齐「调节音量时车机重启」悬案：记录映射值/表长/
+      // 耗时/当时是否仍持有 C0；BLE 不断连不代表车机 CAN 侧没重启，需靠时序比对。
+      DiagLog.instance.log('VOL_WRITE_OK',
+          'pct=$percent raw=$raw cfgLen=${base.length} outLen=${out.length} '
+          '${sw.elapsedMilliseconds}ms c0=${_c0Held ? 1 : 0}');
       return true;
     } catch (e) {
+      sw.stop();
+      DiagLog.instance.log('VOL_WRITE_FAIL',
+          'pct=$percent raw=$raw ${sw.elapsedMilliseconds}ms '
+          'c0=${_c0Held ? 1 : 0} err=$e');
       _toast('设置失败：$e', err: true);
       return false;
     }
@@ -370,6 +521,17 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _toast('先连接蓝牙', err: true);
       return;
     }
+    if (!ble.ble.authenticated.value) {
+      _toast('认证未完成，稍后自动读取', err: true);
+      return;
+    }
+    DiagLog.instance.log('VOL_REREAD');
+    if (mounted) {
+      setState(() {
+        _d9Ok = false;
+        _d9Failed = false;
+      });
+    }
     await _readConfig();
     await _queryD9();
     if (mounted) _toast('正在重新读取');
@@ -425,6 +587,9 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
               ],
               _syncLine(),
               const SizedBox(height: 9),
+              // 3.0.11：取消 3.0.9 的「仅显示」只读，提示音量卡恢复可调节；
+              // 四路开关同样可拨动。任何写操作都只发 A3，不触发 D9 查询，
+              // C0 调试通道由进入/手动查询会话在成功/失败/离开时自行关闭。
               _volumeCard(),
               const SizedBox(height: 12),
               _switchCard(),
@@ -482,8 +647,22 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   Widget _syncLine() {
     final connected = ble.ble.isConnected;
-    final color = _d9Ok ? R1Theme.green : R1Theme.sub;
-    return Row(
+    final bool idleOrFail =
+        connected && !_d9Ok && !_d9QueryActive; // 未读取 或 失败：可点
+    final Color color = !connected
+        ? R1Theme.sub
+        : (_d9Ok
+            ? R1Theme.green
+            : (_d9Failed ? R1Theme.danger : R1Theme.sub));
+    final String text = !connected
+        ? '未连接'
+        : _d9Ok
+            ? '已获取开关状态'
+            : _d9QueryActive
+                ? '读取中…'
+                : (_d9Failed ? '读取失败，点击重试' : '点击读取开关状态');
+    final line = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 7,
@@ -492,11 +671,30 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         ),
         const SizedBox(width: 7),
         Text(
-          !connected ? '未连接' : (_d9Ok ? '已获取开关状态' : '读取中…'),
-          style: TextStyle(fontSize: 11, color: R1Theme.sub, height: 1.2),
+          text,
+          style: TextStyle(
+            fontSize: 11,
+            color: !connected
+                ? R1Theme.sub
+                : (_d9Failed
+                    ? R1Theme.danger
+                    : (!_d9Ok && !_d9QueryActive
+                        ? R1Theme.pri
+                        : R1Theme.sub)),
+            height: 1.2,
+          ),
         ),
       ],
     );
+    // 未读取 / 读取失败时点整行即可（重新）获取；读取中/已获取不响应。
+    if (idleOrFail) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _reread,
+        child: line,
+      );
+    }
+    return line;
   }
 
   Widget _volumeCard() {

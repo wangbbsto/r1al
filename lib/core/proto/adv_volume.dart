@@ -65,9 +65,14 @@ const int advD9QueryId = 0xD93B;
 const List<int> advD9QueryData = [0x01, 0x00, 0x00, 0x00, 0x00, 0xE3];
 
 /// 2.3.5 真机口径：先打开接收态，再给模块 300ms 稳定时间。
-const Duration advD9OpenDelay = Duration(milliseconds: 300);
+/// C0 调试接收态打开后到首发查询的间隔。
+/// 3.0.14：模块在「数据调试模式」里停留越久越容易触发车机侧复位（实测 1.9s
+/// 的 3 发窗口必掉 CAN，单发约 0.5s 窗口不复位）。这里压到 120ms，够模块进态。
+const Duration advD9OpenDelay = Duration(milliseconds: 120);
 const Duration advD9RetryDelay = Duration(milliseconds: 800);
-const int advD9MaxAttempts = 3;
+
+/// 只发 1 条，不再 800ms×3 重发：多发不提高命中率，只拉长 C0 占用时长。
+const int advD9MaxAttempts = 1;
 
 Future<void> _advD9Delay(Duration duration) => Future<void>.delayed(duration);
 

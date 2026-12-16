@@ -10,6 +10,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../diag_log.dart';
 import '../proto/adv_volume.dart';
 import '../proto/battery.dart';
 import '../proto/battery_cell.dart';
@@ -135,31 +136,16 @@ class BleService {
     if (_debugLog.length > 16) _debugLog.removeAt(0);
   }
 
-  // ===================== 遥测诊断（3.0.1） =====================
+  // ===================== 遥测诊断（3.0.1/3.0.2） =====================
   //
-  // 16 条原始 hex 不够定位「冷启到底有没有发 0xD0 / 模块有没有回」。
-  // 这里单独维护一条带时间戳的环形事件日志（不逐帧记 hex，避免 500ms
-  // 一帧把关键事件冲掉），并对各类帧做计数。诊断页可一键复制。
-
-  final List<String> _diagLines = [];
-  static const int _diagMax = 1200;
+  // 事件时间线统一走全局 [DiagLog]（内存 + 文件，杀进程不丢）；
+  // 本类只保留按「方向:帧类型[:子命令]」的计数与状态头。
 
   /// 按「方向:帧类型[:子命令]」计数，如 TX:D0:2 / RX:D0 / TX:A8
   final Map<String, int> frameCounters = {};
 
-  DateTime? _diagStartedAt;
-
-  void diag(String event, [String? detail]) {
-    final now = DateTime.now();
-    _diagStartedAt ??= now;
-    final ts =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${now.millisecond.toString().padLeft(3, '0')}';
-    final line = '$ts $event${detail == null || detail.isEmpty ? '' : ' $detail'}';
-    _diagLines.add(line);
-    if (_diagLines.length > _diagMax) {
-      _diagLines.removeRange(0, _diagLines.length - _diagMax);
-    }
-  }
+  void diag(String event, [String? detail]) =>
+      DiagLog.instance.log(event, detail);
 
   void _countFrame(String dir, int type, List<int> data) {
     String name;
@@ -218,14 +204,70 @@ class BleService {
     for (final k in keys) {
       buf.writeln('$k=${frameCounters[k]}');
     }
-    buf.writeln('---- 事件日志 ----');
-    buf.write(_diagLines.join('\n'));
+    buf.writeln('---- 事件日志（本次进程） ----');
+    buf.write(DiagLog.instance.text);
     return buf.toString();
   }
 
   String _hex(List<int> bytes) => bytes
       .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
       .join(' ');
+
+  /// 诊断用：提取主动断开（disconnect）的业务调用链。
+  /// 冷启动「首次连接被拆」时，靠它区分是 verifyPassword 重连还是某个页面。
+  String _callerTag() {
+    try {
+      final frames = <String>[];
+      for (final l in StackTrace.current.toString().split('\n')) {
+        final m =
+            RegExp(r'([A-Za-z0-9_]+\.dart):(\d+)(?::\d+)?').firstMatch(l);
+        if (m == null) continue;
+        final fn =
+            RegExp(r'\s([A-Za-z_$<>][A-Za-z0-9_$<>]*)\s*\(').firstMatch(l)?.group(1);
+        frames.add(
+            '${m.group(1)}:${m.group(2)}${fn == null ? "" : " $fn"}');
+        if (frames.length >= 7) break;
+      }
+      return frames.isEmpty ? 'unknown' : frames.join(' <- ');
+    } catch (_) {
+      return 'stack-parse-fail';
+    }
+  }
+
+  /// B0/D0 数值限频日志的上一条签名与时间（值不变时每 3s 也留一条心跳）。
+  String? _lastB0ValSig;
+  DateTime? _lastB0ValAt;
+  String? _lastD0ValSig;
+  DateTime? _lastD0ValAt;
+
+  void _logB0Val(int sub, GaugeState g) {
+    final now = DateTime.now();
+    final sig = 'sub=$sub full=${g.hasFullFrame} soc=${g.batteryPercent} '
+        'v=${g.cellVoltage} range=${g.remainRange} t=${g.batteryTemp} '
+        'spd=${g.speed} gear=${g.gearLabel}';
+    final changed = sig != _lastB0ValSig;
+    if (changed ||
+        _lastB0ValAt == null ||
+        now.difference(_lastB0ValAt!) > const Duration(seconds: 3)) {
+      diag('B0_VAL', '${changed ? "CHG" : "keep"} $sig');
+      _lastB0ValSig = sig;
+      _lastB0ValAt = now;
+    }
+  }
+
+  void _logD0Val(int sub, BatteryOverview o) {
+    final now = DateTime.now();
+    final sig = 'sub=$sub soc=${o.soc} v=${o.voltage} a=${o.current} '
+        't=${o.temp} range=${o.rangeKm}';
+    final changed = sig != _lastD0ValSig;
+    if (changed ||
+        _lastD0ValAt == null ||
+        now.difference(_lastD0ValAt!) > const Duration(seconds: 3)) {
+      diag('D0_VAL', '${changed ? "CHG" : "keep"} $sig');
+      _lastD0ValSig = sig;
+      _lastD0ValAt = now;
+    }
+  }
 
   BluetoothDevice? _device;
   BluetoothCharacteristic? _txChar;
@@ -272,6 +314,10 @@ class BleService {
   /// [canBits] 是否已由有效帧写入过（区分「从未收到」和「收到但三位都是 0」）
   bool canBitsValid = false;
 
+  /// 迟滞输出 [canBits] 最近一次**实际变化**时刻（3.0.10 首页首锁判稳用）。
+  /// 原始 byte23 会周期抖动，但只要迟滞输出没变就不刷新该时间。
+  DateTime? canBitsChangedAt;
+
   /// CAN 位迟滞：变亮立即生效，变灭要连续 [kCanDownConfirm] 帧一致才认。
   ///
   /// 之前是整块覆盖，模块偶尔推一帧「部分位为 0」的未就绪配置帧，
@@ -287,22 +333,27 @@ class BleService {
       canBitsValid = true;
       _canBitsDownSeen = 0;
       _canBitsDownStreak = 0;
+      canBitsChangedAt = DateTime.now();
       return;
     }
+    final before = canBits;
     // 新亮的位立即并入：车一通电就该亮，不能等确认
     canBits |= bits;
     final down = canBits & ~bits;
     if (down == 0) {
       _canBitsDownSeen = 0;
       _canBitsDownStreak = 0;
-      return;
+    } else {
+      _canBitsDownSeen |= down;
+      if (++_canBitsDownStreak >= kCanDownConfirm) {
+        canBits &= ~_canBitsDownSeen;
+        _canBitsDownSeen = 0;
+        _canBitsDownStreak = 0;
+      }
     }
-    _canBitsDownSeen |= down;
-    if (++_canBitsDownStreak >= kCanDownConfirm) {
-      canBits &= ~_canBitsDownSeen;
-      _canBitsDownSeen = 0;
-      _canBitsDownStreak = 0;
-    }
+    // 仅在迟滞输出真正改变（新亮并入 / 灭确认清除）时打点；
+    // 偶发缺帧但未达灭确认时 canBits 不变，时间也不变。
+    if (canBits != before) canBitsChangedAt = DateTime.now();
   }
 
   /// 最近一次 0xB0 车辆状态帧解析结果（首页电量模块/仪表盘共用缓存）
@@ -473,6 +524,7 @@ class BleService {
   /// 连接指定设备（connect 自带 mtu 参数）
   Future<void> connect(BleDeviceInfo info) async {
     _lastInfo = info;
+    diag('CONN_START', '${info.name} ${info.address}');
     _handshakeRetried = false; // 每次连接都允许 2s 后补发握手
     _authKeySentThisConnection = false;
     _authRejected = false;
@@ -493,6 +545,7 @@ class BleService {
         // iOS：系统可能缓存「已连接」但链路实际已失效（App 重开/自动重连场景），
         // 直接 connect 会秒连秒断。先强制断开，让链路从干净状态重建。
         if (already.isConnected) {
+          diag('CONN_PRE_CLEANUP', '系统缓存仍显示已连接，先底层断开');
           try {
             await already.disconnect();
           } catch (_) {}
@@ -578,6 +631,7 @@ class BleService {
       unawaited(_sendHandshake());
       _startAuthWindow();
     } catch (e) {
+      diag('CONN_FAIL', '$e');
       authenticated.value = false;
       connected.value = false;
       state.value = BleState.disconnected;
@@ -689,6 +743,13 @@ class BleService {
             // 只认带 byte23 的完整帧，短帧不得把 CAN 位清零
             if (f.data.length >= 24) _applyCanBits(f.data[23]);
           }
+          // 3.0.2：CAN 判定全链路（仅完整帧），定位「未插线束却亮」。
+          if (f.data.length >= 24) {
+            diag('A0_CAN',
+                'len=${f.data.length} raw=${f.data[23] & 0x0F} '
+                'can=$canBits valid=$canBitsValid uid=$sameUid '
+                'tailBlock=${tailAllZero && hasRealTail}');
+          }
         }
         // 设备信息帧：byte4..17 = 14B UID（官方 getUid = buf.slice(4,18)）
         if (f.data.length >= 18) {
@@ -720,8 +781,17 @@ class BleService {
       } else if (f.type == Op.gaugeSub) {
         // 0xB0 车辆状态：全局缓存一份，首页电量模块直接读（仪表盘页独立解析）
         if (f.data.length >= 4) {
-          lastGauge = GaugeCodec.parse(f.data);
+          final g = GaugeCodec.parse(f.data);
+          lastGauge = g;
           lastGaugeAt = DateTime.now();
+          // g.speed 是带格式的字符串，提取数值用于「是否在行驶」判定。
+          final speedMatch =
+              RegExp(r'-?\d+(?:\.\d+)?').firstMatch(g.speed.toString());
+          final spd = double.tryParse(speedMatch?.group(0) ?? '') ?? 0;
+          if (spd > 5) {
+            _lastB0MotionAt = DateTime.now();
+          }
+          _logB0Val(f.data.isNotEmpty ? f.data[0] : -1, g);
         }
       } else if (f.type == Op.gaugeDisp) {
         // 0xD0 电池总览：全局唯一解析点（首页/电池页都只读 bms）
@@ -730,6 +800,8 @@ class BleService {
           bms = ov;
           bmsAt = DateTime.now();
           bmsTick.value++;
+          _noteD0Core(ov, bmsAt!);
+          _logD0Val(f.data.isNotEmpty ? f.data[0] : -1, ov);
         } else {
           final n = (frameCounters['PARSE_NULL_D0'] =
               (frameCounters['PARSE_NULL_D0'] ?? 0) + 1);
@@ -1407,8 +1479,46 @@ class BleService {
   DateTime? _nextGaugeAt;
   DateTime? _lastTeleTxAt;
 
+  // 3.0.10 冷启首显 A0 短 burst：仅每次连接放行后的一小段窗口内把 A0 提到
+  // ~500ms 一拍（优先级介于 D0 与 B0 之间），快速凑齐完整帧 / CAN 灭确认；
+  // 窗口或帧数耗尽即恢复 2s 稳态周期。仅本连接首次 rebuild 启动，
+  // 进出页面触发的后续 rebuild 不再重复 burst，避免无谓增加写负载。
+  DateTime? _infoBoostUntil;
+  int _infoBurstLeft = 0;
+
   /// 连续多少拍 0xD0 没回来（自愈判据，唯一的一条）
   DateTime? _bmsRescueAt;
+
+  // ---- 0xD0 订阅选举（3.0.4 诊断：对齐小王 batteryHub）----
+  // 首页 index=3000ms 一次 [2]；电池页 battery=500ms；多 holder 取最小间隔。
+  // 首页不再周期发 [3]/[4]，它们只在电池页对应标签可见时附加，避免子命令
+  // 来回切换让这版固件的总览一直返回缓存快照。
+  final Map<String, int> _d0Holders = {};
+  int _d0IntervalMs = 3000;
+  bool _batteryVisible = false;
+  int _batteryTab = 0;
+  DateTime? _lastD0StartAt;
+
+  // D0 冻结探针：电压/电流/SOC/续航主值签名与最近变化时刻。
+  String? _lastD0CoreSig;
+  DateTime? _lastD0CoreChangeAt;
+  // B0 近期是否在行驶（速度>5），用于区分「停车静止」与「行驶中 D0 被冻」。
+  DateTime? _lastB0MotionAt;
+  DateTime? _lastD0KickAt;
+  bool _d0KickPending = false;
+  DateTime? _d0KickAt;
+  Timer? _d0KickTimer;
+  // kick 后进入短时高频 burst（500ms [2]），模拟电池页连续请求，
+  // 因为实测单次 D0[1] 后若回到 1s/3s 慢节拍，模块仍可能停在旧缓存。
+  DateTime? _d0BurstUntil;
+
+  // 本连接是否真的用过 0xC0 通道（发过 [1] 或具体 CAN 帧）。
+  // 冷启动没开过就不再无脑发 C0[0]（小王 canHub 只在真有 holder 时才发）。
+  bool _c0UsedThisConn = false;
+
+  // 最近一次 C0[0] 真正写成功的时刻。模块退出 CAN 透传后有数百 ms 的
+  // CAN 位抖动/聚合恢复窗口，紧贴其后的 D0[1] 起始帧可能被吞，重建前补足。
+  DateTime? _lastC0CloseAt;
 
   /// 握手让路闸门（3.0.1）。
   ///
@@ -1423,12 +1533,23 @@ class BleService {
   bool _telemetryArmed = false;
   Timer? _armFallback;
 
+  /// 遥测让路放行（认证通过 / BOOT 免密 / 3s 兜底）的时刻；
+  /// 首页车型/CAN 首锁以它为业务就绪基准，避免把认证握手耗时算进稳定窗。
+  DateTime? telemetryArmedAt;
+
   /// 重建订阅序列进行中（0xC0[0]→等→[1]→等→[2]），期间 pump 不抢发。
   bool _rebuilding = false;
   int _rebuildToken = 0;
 
   /// pump 被闸门挡住的原因（只在变化时记日志，避免 250ms 刷一条）
   String? _lastPumpBlock;
+
+  /// 5s 周期心跳日志时间（即使被闸门挡住也记录，便于看卡死时长）
+  DateTime? _lastHbAt;
+
+  int _sumCounters(String prefix) => frameCounters.entries
+      .where((e) => e.key.startsWith(prefix))
+      .fold<int>(0, (a, e) => a + e.value);
 
   /// 闸门：独占期间调度器完全静默（刷写、256B 读写、认证握手）
   bool _exclusive = false;
@@ -1450,6 +1571,7 @@ class BleService {
   Future<void> beginExclusive(String tag, {int quiet = 400}) async {
     holdPage();
     _debugLog.add('独占开始：$tag');
+    diag('EXCL_BEGIN', tag);
     _exclusive = true;
     try {
       await _writeChain;
@@ -1462,7 +1584,14 @@ class BleService {
     if (!_exclusive) return;
     _exclusive = false;
     _debugLog.add('独占结束');
+    diag('EXCL_END');
     releasePage();
+    // 快捷指令/备份等大帧独占结束：把 D0 节拍拉回，并在节流允许时补一次
+    // D0[1] 起始，避免返回首页后模块总览仍停在独占前的旧缓存。
+    if (_d0Holders.isNotEmpty && _telemetryArmed && connected.value) {
+      _nextBmsAt = null;
+      _maybeStartD0('excl-end');
+    }
     // 立刻补一拍，页面退出后不用等满 250ms
     _telemetryPump();
   }
@@ -1480,6 +1609,13 @@ class BleService {
     _telemetryArmed = false;
     _rebuilding = false;
     _lastPumpBlock = null;
+    _lastD0StartAt = null;
+    _c0UsedThisConn = false;
+    telemetryArmedAt = null;
+    _infoBoostUntil = null;
+    _infoBurstLeft = 5;
+    _resetD0FreezeProbe();
+    _electD0Interval();
     _rebuildToken++;
     diag('TELE_START');
     _telemetry = Timer.periodic(
@@ -1498,6 +1634,7 @@ class BleService {
     _telemetryArmed = true;
     _armFallback?.cancel();
     _armFallback = null;
+    telemetryArmedAt = DateTime.now();
     diag('TELE_ARM', reason);
     unawaited(rebuildGaugeSession(reason).catchError((Object _) {}));
   }
@@ -1522,7 +1659,8 @@ class BleService {
   /// 触发时机：握手放行（冷启/重连）、音量面板退出、连续 4s 收不到 0xD0
   /// 的自愈。用 [_rebuildToken] 让旧序列在断开/新连接后自动作废，
   /// [_rebuilding] 让周期 pump 在序列期间不抢写链。
-  Future<void> rebuildGaugeSession(String reason) async {
+  Future<void> rebuildGaugeSession(String reason,
+      {bool? forceCloseC0}) async {
     if (!connected.value || otaBusy) {
       diag('REBUILD_SKIP', '$reason（未连接/OTA）');
       return;
@@ -1534,20 +1672,42 @@ class BleService {
     }
     final token = ++_rebuildToken;
     _rebuilding = true;
-    diag('REBUILD_BEGIN', reason);
+    // 3.0.4：只有本连接真的用过 0xC0（或调用方强制：音量退出/rescue/手动）
+    // 才发 C0[0]。冷启动认证放行时没开过调试通道，小王 canHub 也不会发 [0]。
+    final closeC0 = forceCloseC0 ?? _c0UsedThisConn;
+    diag('REBUILD_BEGIN', '$reason c0=$closeC0');
     var ok = false;
     try {
-      for (var i = 0; i < 2; i++) {
-        try {
-          await send(Op.custom, const [0]);
-        } catch (e) {
-          diag('REBUILD_ERR', 'C0#$i $e');
+      if (closeC0) {
+        for (var i = 0; i < 2; i++) {
+          try {
+            await send(Op.custom, const [0]);
+          } catch (e) {
+            diag('REBUILD_ERR', 'C0#$i $e');
+          }
+          if (token != _rebuildToken || !connected.value) return;
+          await Future<void>.delayed(const Duration(milliseconds: 80));
         }
-        if (token != _rebuildToken || !connected.value) return;
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+      } else {
+        // 未进调试接收态：不发 C0[0]，仅给写链/模块一个短间隔再开 D0 快照。
+        await Future<void>.delayed(const Duration(milliseconds: 120));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 180));
       if (token != _rebuildToken || !connected.value) return;
+
+      // C0 关闭保护窗口：距最后一次 C0[0] 写成功不足 450ms 时补足等待，
+      // 避免 D0[1] 落在模块退出 CAN 透传的抖动/聚合恢复期而被忽略——
+      // 实测该窗口内发起的 D0 会话会让模块长期只回旧缓存。
+      final closedAt = _lastC0CloseAt;
+      if (closedAt != null) {
+        final waitMs =
+            450 - DateTime.now().difference(closedAt).inMilliseconds;
+        if (waitMs > 0) {
+          diag('REBUILD_C0_GRACE', 'wait=${waitMs}ms reason=$reason');
+          await Future<void>.delayed(Duration(milliseconds: waitMs));
+          if (token != _rebuildToken || !connected.value) return;
+        }
+      }
 
       try {
         await send(Op.gaugeDisp, const [1]);
@@ -1568,21 +1728,55 @@ class BleService {
 
       final now = DateTime.now();
       _lastTeleTxAt = now;
-      _nextBmsAt = now.add(const Duration(milliseconds: 500));
+      final d0Iv = _d0Holders.isEmpty ? 3000 : _d0IntervalMs;
+      _nextBmsAt = now.add(Duration(milliseconds: d0Iv));
       _nextCellAt = now.add(const Duration(milliseconds: 1200));
       _nextDcdcAt = now.add(const Duration(milliseconds: 2000));
-      _nextInfoAt = now.add(const Duration(milliseconds: 2000));
-      _nextGaugeAt = now.add(const Duration(milliseconds: 1500));
+      // 3.0.10：仅本连接首次重建启动一次性 A0 快速窗口（首拍 450ms），
+      // 让车型/CAN 完整帧与「灭 3 连」在 1~2s 内收敛；之后 pop/excl/rescue
+      // 触发的重建窗口已过期，回到 2s 稳态，不重复增加写负载。
+      if (_infoBurstLeft > 0 && _infoBoostUntil == null) {
+        _infoBoostUntil = now.add(const Duration(seconds: 5));
+        diag('INFO_BOOST_BEGIN', 'left=$_infoBurstLeft');
+      }
+      final inInfoBoost = _infoBurstLeft > 0 &&
+          _infoBoostUntil != null &&
+          now.isBefore(_infoBoostUntil!);
+      _nextInfoAt =
+          now.add(Duration(milliseconds: inInfoBoost ? 450 : 2000));
+      // B0 首拍 1500ms → 700ms，加快首页 SOC/速度首显；稳态 1500ms 周期不变。
+      _nextGaugeAt = now.add(const Duration(milliseconds: 700));
       _bmsRescueAt = now;
-      diag('REBUILD_DONE', '$reason ok=$ok');
+      _lastD0StartAt = now;
+      diag('REBUILD_DONE', '$reason ok=$ok iv=${d0Iv}ms');
     } finally {
       if (token == _rebuildToken) _rebuilding = false;
     }
   }
 
   /// 一拍：最多发一帧。四个时钟各走各的，谁到点发谁，永不并发。
+  void _emitHb(DateTime now, String? block) {
+    if (_lastHbAt != null &&
+        now.difference(_lastHbAt!) < const Duration(seconds: 5)) {
+      return;
+    }
+    _lastHbAt = now;
+    final bmsAge = bmsAt == null
+        ? '-'
+        : '${now.difference(bmsAt!).inMilliseconds}';
+    final rxAge = lastAnyRxAt == null
+        ? '-'
+        : '${now.difference(lastAnyRxAt!).inMilliseconds}';
+    diag('HB',
+        'block=${block ?? "-"} armed=$_telemetryArmed bmsAge=${bmsAge}ms '
+        'rxAge=${rxAge}ms txD0=${_sumCounters("TX:D0")} '
+        'rxD0=${_sumCounters("RX:D0")} rxB0=${_sumCounters("RX:B0")} '
+        'rxA0=${_sumCounters("RX:A0")}');
+  }
+
   void _telemetryPump() {
     if (!connected.value) return;
+    final now = DateTime.now();
     // 闸门状态机：只在「挡住原因」变化时记一条日志，诊断页能看出卡在哪。
     String? block;
     if (otaBusy) {
@@ -1596,6 +1790,7 @@ class BleService {
     } else if (_rebuilding) {
       block = 'rebuild';
     }
+    _emitHb(now, block);
     if (block != null) {
       if (_lastPumpBlock != block) {
         _lastPumpBlock = block;
@@ -1607,33 +1802,63 @@ class BleService {
       diag('PUMP_RESUME', _lastPumpBlock!);
       _lastPumpBlock = null;
     }
-    final now = DateTime.now();
     // 帧间静默：一帧 20B 拆包 + 模块消化，220ms 足够，也留出回包窗口
     if (_lastTeleTxAt != null &&
         now.difference(_lastTeleTxAt!) <
             const Duration(milliseconds: 220)) {
       return;
     }
-    // 自愈：连续 4 秒没收到 0xD0 → 走完整重建（含 0xC0 退出残留接收态），
-    // 而不是只补发 [1]——模块停在调试态时单发 [1] 会被直接忽略。
-    if ((bmsAt == null ||
+    final d0Active = _d0Holders.isNotEmpty;
+    // 冻结探针：帧一直在回、但行驶中总览主值长期不变时，补发一次 D0[1]
+    // 验证「[1] 触发刷新」假设；本拍不再发其他帧。
+    if (d0Active && _maybeKickFrozenD0(now)) return;
+    // 自愈：有 D0 订阅者且连续 4 秒完全收不到 0xD0 → 完整重建。
+    // rescue 强制带 C0[0]：模块可能残留在音量/调试接收态，单发 [1] 会被忽略。
+    if (d0Active &&
+        (bmsAt == null ||
             now.difference(bmsAt!) > const Duration(seconds: 4)) &&
         (_bmsRescueAt == null ||
             now.difference(_bmsRescueAt!) > const Duration(seconds: 4))) {
       _bmsRescueAt = now;
+      // 是否发 C0[0] 由本连接是否真用过调试通道决定（_c0UsedThisConn）：
+      // 快捷指令等大帧独占并不会打开 C0，不应误发调试关闭帧。
       unawaited(rebuildGaugeSession('rescue').catchError((Object _) {}));
       return;
     }
     List<int>? sub;
-    if (_nextDcdcAt == null || now.isAfter(_nextDcdcAt!)) {
+    // A0 是否到点 / 是否处于冷启首显快速窗口（3.0.10）。
+    final infoDue =
+        _nextInfoAt == null || now.isAfter(_nextInfoAt!);
+    final infoFast = infoDue &&
+        _infoBurstLeft > 0 &&
+        _infoBoostUntil != null &&
+        now.isBefore(_infoBoostUntil!);
+    // [4]DCDC 仅电池页「概览」标签需要；[3]电芯仅「电芯」标签需要。
+    // 首页不再混发这些子命令，避免模块总览在不同数据源间切换而返回旧缓存。
+    if (_batteryVisible &&
+        _batteryTab == 0 &&
+        (_nextDcdcAt == null || now.isAfter(_nextDcdcAt!))) {
       sub = const [4];
       _nextDcdcAt = now.add(const Duration(seconds: 4));
-    } else if (_nextCellAt == null || now.isAfter(_nextCellAt!)) {
+    } else if (_batteryVisible &&
+        _batteryTab == 1 &&
+        (_nextCellAt == null || now.isAfter(_nextCellAt!))) {
       sub = const [3];
       _nextCellAt = now.add(const Duration(seconds: 2));
-    } else if (_nextBmsAt == null || now.isAfter(_nextBmsAt!)) {
+    } else if (d0Active &&
+        (_nextBmsAt == null || now.isAfter(_nextBmsAt!))) {
       sub = const [2];
-      _nextBmsAt = now.add(const Duration(milliseconds: 500));
+      final inBurst = _d0BurstUntil != null && now.isBefore(_d0BurstUntil!);
+      final gap = inBurst ? 500 : _d0IntervalMs;
+      _nextBmsAt = now.add(Duration(milliseconds: gap));
+    } else if (infoFast) {
+      // 冷启首显：有限次数的 A0 快速查询，排在 B0 之前（D0 分支仍更优先）。
+      _infoBurstLeft--;
+      _nextInfoAt = now.add(const Duration(milliseconds: 500));
+      _lastTeleTxAt = now;
+      diag('INFO_BURST', 'left=$_infoBurstLeft');
+      unawaited(send(Op.queryInfo, const []).catchError((Object _) {}));
+      return;
     } else if (_gaugeRefs > 0 &&
         !_gaugeSuspended &&
         (_nextGaugeAt == null || now.isAfter(_nextGaugeAt!))) {
@@ -1643,7 +1868,7 @@ class BleService {
       _lastTeleTxAt = now;
       unawaited(send(Op.gaugeSub, const [1]).catchError((Object _) {}));
       return;
-    } else if (_nextInfoAt == null || now.isAfter(_nextInfoAt!)) {
+    } else if (infoDue) {
       _nextInfoAt = now.add(const Duration(seconds: 2));
       _lastTeleTxAt = now;
       unawaited(send(Op.queryInfo, const []).catchError((Object _) {}));
@@ -1717,6 +1942,11 @@ class BleService {
     // 记下状态，首页断流时可以补一次 release 兜底。
     final isChanCtl = type == Op.custom && data.length == 1;
     if (isChanCtl && data[0] == 1) _debugChannelOpen = true;
+    // 3.0.4：[1] 或具体 CAN 帧（如 D933）都算「用过调试通道」；
+    // [0] 关闭在真正写成功后的回调里清标志，写失败保留以便 rescue 兜底。
+    if (type == Op.custom && data.isNotEmpty && data[0] != 0) {
+      _c0UsedThisConn = true;
+    }
     _countFrame('TX', type, data);
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
@@ -1737,7 +1967,18 @@ class BleService {
       if (my > _txDone) _txDone = my;
       _txFailStreak = 0;
       // 真正写成功后才认为调试通道已关闭；丢了就保持 true 等兜底补发。
-      if (isChanCtl && data[0] == 0) _debugChannelOpen = false;
+      if (isChanCtl && data[0] == 0) {
+        _debugChannelOpen = false;
+        _c0UsedThisConn = false;
+        _lastC0CloseAt = DateTime.now();
+        // 3.0.12：C0 关闭后模块 CAN 控制器要重新枚举（实测 raw 7→1/0→5→7，
+        // 中断 1~3.4s，车机侧表现为闪断/重启）。这里立刻打一轮 A0 短 burst，
+        // 主动把模块问起来加速枚举，缩短中断窗口。
+        _infoBoostUntil = DateTime.now().add(const Duration(seconds: 5));
+        _infoBurstLeft = 8;
+        _nextInfoAt = null;
+        diag('INFO_BURST_KICK', 'reason=c0-close');
+      }
     }, onError: (Object e, StackTrace st) {
       if (my > _txDone) _txDone = my;
       if (!otaBusy) {
@@ -2032,6 +2273,7 @@ class BleService {
 
   Future<void> acquireGauge() async {
     _gaugeRefs++;
+    diag('GAUGE_ACQ', 'refs=$_gaugeRefs');
     // 3.0.1：不在此处直发 0xB0——连接刚建立、握手未完成时它同样属于抢跑帧。
     // 只计数；arm 放行后由统一调度器按 1.5s 节拍发，已 arm 时这里立即催一拍。
     _maybeStartGauge();
@@ -2065,16 +2307,185 @@ class BleService {
 
   Future<void> releaseGauge() async {
     _gaugeRefs = _gaugeRefs > 0 ? _gaugeRefs - 1 : 0;
+    diag('GAUGE_REL', 'refs=$_gaugeRefs');
     if (_gaugeRefs > 0) return;
     _gaugeKeepAlive?.cancel();
     _gaugeKeepAlive = null;
-    if (!connected.value) return; // 未连接无需补发 [0]
+    if (!connected.value) {
+      diag('GAUGE_OFF_SKIP', 'delay前已断开');
+      return; // 未连接无需补发 [0]
+    }
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    if (_gaugeRefs > 0) return; // 期间又被 acquire 了
-    if (!connected.value) return;
+    if (_gaugeRefs > 0) {
+      diag('GAUGE_REL_CANCEL', '400ms内重新acquire refs=$_gaugeRefs');
+      return; // 期间又被 acquire 了
+    }
+    if (!connected.value) {
+      diag('GAUGE_OFF_SKIP', 'delay后已断开');
+      return;
+    }
     try {
       await _gaugeTx(0);
+      diag('GAUGE_OFF', 'refs=0 已发退订[0]');
     } catch (_) {}
+  }
+
+  // ------------------------------------------------- 0xD0 总览订阅选举（3.0.4）
+  // 对齐小王 batteryHub：首页 index 3s 一次 [2]；电池页 battery 500ms；
+  // 多 holder 取最小间隔。[3]/[4] 由泵按电池页当前标签附加，首页不发。
+
+  void _electD0Interval() {
+    var ms = 3000;
+    for (final v in _d0Holders.values) {
+      if (v < ms) ms = v;
+    }
+    _d0IntervalMs = ms;
+  }
+
+  /// 持有一路 0xD0 总览订阅。[intervalMs] 为该 holder 期望的 [2] 节拍。
+  Future<void> acquireD0(String key, {int intervalMs = 3000}) async {
+    final existed = _d0Holders.containsKey(key);
+    final prev = _d0IntervalMs;
+    _d0Holders[key] = intervalMs;
+    _electD0Interval();
+    diag('D0_ACQ',
+        '$key iv=${_d0IntervalMs}ms holders=${_d0Holders.length}');
+    if (!_telemetryArmed || !connected.value) return;
+    // 新 holder 进入或节拍变快（打开电池页）时，按官方 enter 语义补一次 [1]。
+    if (!existed || _d0IntervalMs < prev) {
+      _maybeStartD0('d0-acq-$key');
+    } else {
+      _nextBmsAt = null;
+      _telemetryPump();
+    }
+  }
+
+  /// 释放一路 0xD0 订阅。**不发 D0[0]**：首页/电池页频繁切换，[0] 会关掉
+  /// 模块侧快照，返回后只发 [2] 救不回来（3.0.1 已验证的教训）；断链由模块复位。
+  Future<void> releaseD0(String key) async {
+    _d0Holders.remove(key);
+    _electD0Interval();
+    diag('D0_REL',
+        '$key holders=${_d0Holders.length} iv=${_d0IntervalMs}ms');
+  }
+
+  /// 电池页可见性与当前标签：控制 [3]电芯 / [4]DCDC 的附加轮询。
+  void setBatteryPanel({required bool visible, int? tab}) {
+    _batteryVisible = visible;
+    if (tab != null) _batteryTab = tab;
+    diag('D0_PANEL', 'vis=$visible tab=$_batteryTab');
+    if (visible && _telemetryArmed && connected.value) {
+      if (_batteryTab == 1) _nextCellAt = null;
+      if (_batteryTab == 0) _nextDcdcAt = null;
+      _telemetryPump();
+    }
+  }
+
+  /// 从大帧独占（快捷指令/备份）或子页面返回首页后调用：立即安排一帧 [2]，
+  /// 并在节流允许时走一次 D0[1] 起始序列，避免模块总览停在旧快照。
+  void resumeOverviewAfterInterruption(String reason) {
+    if (!connected.value || !_telemetryArmed || _d0Holders.isEmpty) return;
+    diag('D0_RESUME', reason);
+    _nextBmsAt = null;
+    _maybeStartD0(reason);
+    _telemetryPump();
+  }
+
+  /// 订阅意图变化时的轻量起始序列（2s 节流，避免与 arm/rescue/音量重建叠加）。
+  void _maybeStartD0(String reason) {
+    if (!_telemetryArmed ||
+        !connected.value ||
+        otaBusy ||
+        _rebuilding ||
+        _exclusive ||
+        pageBusy) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastD0StartAt != null &&
+        now.difference(_lastD0StartAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastD0StartAt = now;
+    unawaited(rebuildGaugeSession(reason).catchError((Object _) {}));
+  }
+
+  /// 记录 D0 主值签名与变化时刻；若正处于 kick 观察窗，输出一次效果日志。
+  void _noteD0Core(BatteryOverview o, DateTime now) {
+    final sig = '${o.voltage}|${o.current}|${o.soc}|${o.rangeKm}';
+    _lastD0CoreChangeAt ??= now;
+    if (sig != _lastD0CoreSig) {
+      _lastD0CoreSig = sig;
+      _lastD0CoreChangeAt = now;
+      if (_d0KickPending && _d0KickAt != null) {
+        diag('D0_KICK_EFFECT',
+            'kick后${now.difference(_d0KickAt!).inMilliseconds}ms主值变化');
+        _d0KickPending = false;
+        _d0KickTimer?.cancel();
+        _d0KickTimer = null;
+      }
+    }
+  }
+
+  /// D0 冻结探针：帧正常在回（bmsAge<2s），但电压/电流/SOC/续航连续 12s
+  /// 不变，且处于行驶（B0 近 10s 速度>5）或充放电（|电流|>3A）工况——
+  /// 这些工况下主值理应缓变，不变即模块停在旧缓存。补发一次 D0[1] 并进入
+  /// 4s 的 500ms 高频 burst（单次唤醒后回到慢节拍仍会再次冻结）。20s 冷却。
+  bool _maybeKickFrozenD0(DateTime now) {
+    if (_d0KickPending) return false;
+    if (bmsAt == null ||
+        now.difference(bmsAt!) > const Duration(seconds: 2)) {
+      return false; // 不是「回旧值」，而是断流，交给 rescue。
+    }
+    final lastChg = _lastD0CoreChangeAt;
+    if (lastChg == null ||
+        now.difference(lastChg) < const Duration(seconds: 12)) {
+      return false;
+    }
+    final motion = _lastB0MotionAt;
+    final moving = motion != null &&
+        now.difference(motion) <= const Duration(seconds: 10);
+    // 充电/放电中（如实测 -25A）电压电流本应缓变；静置 0A 时不变是真实稳态，
+    // 不判冻结。BatteryOverview.current 是带符号字符串（A）。
+    final currentA = double.tryParse(bms?.current ?? '') ?? 0;
+    final flowing = currentA.abs() > 3;
+    if (!moving && !flowing) {
+      return false;
+    }
+    if (_lastD0KickAt != null &&
+        now.difference(_lastD0KickAt!) < const Duration(seconds: 20)) {
+      return false;
+    }
+    _lastD0KickAt = now;
+    _d0KickAt = now;
+    _d0KickPending = true;
+    _d0BurstUntil = now.add(const Duration(seconds: 4));
+    diag('D0_KICK1',
+        '主值${now.difference(lastChg).inSeconds}s未变 moving=$moving '
+        'I=${currentA.toStringAsFixed(1)}A，补发D0[1]并进入4s高频');
+    unawaited(send(Op.gaugeDisp, const [1]).catchError((Object _) {}));
+    _lastTeleTxAt = now;
+    _nextBmsAt = now.add(const Duration(milliseconds: 500));
+    _d0KickTimer?.cancel();
+    _d0KickTimer = Timer(const Duration(seconds: 3), () {
+      if (_d0KickPending) {
+        _d0KickPending = false;
+        diag('D0_KICK_EFFECT', '3s内主值仍未变化');
+      }
+    });
+    return true;
+  }
+
+  void _resetD0FreezeProbe() {
+    _lastD0CoreSig = null;
+    _lastD0CoreChangeAt = null;
+    _lastB0MotionAt = null;
+    _lastD0KickAt = null;
+    _d0KickAt = null;
+    _d0KickPending = false;
+    _d0KickTimer?.cancel();
+    _d0KickTimer = null;
+    _d0BurstUntil = null;
   }
 
   /// 断开时清干净本次连接的内存态：UID/配置帧/认证进度。
@@ -2104,6 +2515,8 @@ class BleService {
     // 断链后模块侧的调试通道随连接一起复位了，本地状态同步清掉，
 // 避免重连后误发一次无意义的 0xC0[0]
     _debugChannelOpen = false;
+    _c0UsedThisConn = false;
+    _resetD0FreezeProbe();
     // deviceInfoFrame 故意保留：这是「上次看到的设备信息」，
     // 断开/重开后仍要能显示（落盘缓存由 restoreCachedDeviceInfo 回填）。
     configBytes = null;
@@ -2121,6 +2534,7 @@ class BleService {
   /// 不主动调 device.disconnect（连接已断），只清应用层状态并通知所有页面。
   void _onRemoteDisconnected() {
     if (!connected.value) return;
+    diag('CONN_REMOTE');
     _stopTelemetry();
     _notifySub?.cancel();
     _notifySub = null;
@@ -2137,6 +2551,7 @@ class BleService {
   }
 
   Future<void> disconnect() async {
+    diag('CONN_LOCAL', _callerTag());
     try {
       await _device?.disconnect();
     } catch (_) {}
