@@ -51,9 +51,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   double _wheelTop = 240;
   double _wheelRight = 16;
 
-  /// 本次进入页面是否已经自动查过一次 D9。
-  /// 进入即认证通过 → initState 查；进入时未认证 → 认证回调补一次。
-  bool _autoQueried = false;
+  /// 本面板是否真的打开过 C0 调试接收态且尚未关闭。
+  /// 只有手动「读取开关状态」会开 C0；调音量走 A3 业务帧，不碰 C0。
+  /// 用本地标志保证关闭帧最多发一次，且不会去关 D933 主功能/其他会话的通道。
+  bool _c0Held = false;
 
   /// 拨动代次：每次用户改开关/滚轮都 +1。
   /// 查询发出时记录快照，回包到达时若代次已变，说明这是上一次操作的旧回包，
@@ -91,11 +92,11 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
     // 裸 D9 3B 可能拆在任意 BLE notify 边界，直接监听原始流并拼包。
     _rawSub = ble.ble.rawFrames.listen(_onRawFrame);
-    // 先用上次读到的状态渲染，避免每次进来开关都跳回全关；
-    // 随后 _readConfig/_queryD9 读回真实值，不一样才覆盖（一样不动）。
+    // 先用上次读到的音量值渲染；音量主值走 A3 配置（queryInfo），不经过 C0。
+    // D9 四个开关不再进入页面自动查询：该 C0/D93B 会话在实车上会引起 CAN
+    // 状态抖动甚至车机重启，改为用户点「读取」时才手动发起。
     unawaited(_restoreCachedState().then((_) {
       _readConfig();
-      _autoQueryOnce();
     }));
   }
 
@@ -103,18 +104,14 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void dispose() {
     ble.ble.authenticated.removeListener(_onAuthChanged);
     _writeTimer?.cancel();
+    // 仅当手动 D9 查询仍持有 C0 时发一次 C0[0]；没开过就不发。
     _invalidateD9Query();
     _wheelCtrl.dispose();
     _rxSub?.cancel();
     _rawSub?.cancel();
-    if (ble.ble.isConnected) {
-      // 3.0.1：统一走重建序列（0xC0[0]×2 → 0xD0[1] → [2]），
-      // 既把模块拉出「接收全部 CAN」态，又立刻重建电池快照订阅，
-      // 不再只发 release 后干等首页节拍。
-      unawaited(ble.ble
-          .rebuildGaugeSession('volume-close', forceCloseC0: true)
-          .catchError((Object _) {}));
-    }
+    // 不再在退出时强制 C0[0]×2 + D0 重建：实测 C0 关闭后的 CAN 切换窗口会
+    // 吞掉紧跟的 D0[1]/[2]，反而让首页总览长时间停在旧缓存。首页返回由
+    // HomePage.didPopNext 的纯 D0 恢复（不发 C0）负责，且已验证有效。
     super.dispose();
   }
 
@@ -155,19 +152,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   void _onAuthChanged() {
     if (!mounted) return;
     if (ble.ble.isConnected && ble.ble.authenticated.value) {
-      // 页面可能在连接/认证完成前就打开；认证通过后补读一次配置，
-      // D9 只在「本次进入还没查过」时补一次，避免重复下发查询。
+      // 认证通过后补读音量配置（A0/A3 业务帧，非 C0）。
+      // D9 开关仍需用户手动点读取，不在认证后自动开调试通道。
       _readConfig();
-      _autoQueryOnce();
     }
-  }
-
-  /// 本次进入页面的唯一一次自动状态查询。
-  void _autoQueryOnce() {
-    if (_autoQueried) return;
-    if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
-    _autoQueried = true;
-    _queryD9();
   }
 
   void _onFrame(({int type, Uint8List data}) f) {
@@ -287,7 +275,11 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       // 恢复 2.3.3 的 C0 [1] 接收态；一次查询会话只开一次通道。
       // 300ms 后首发，之后每 800ms 无有效 D9 3B 就补发，最多 3 条。
       await runAdvD9Query(
-        openChannel: () => ble.ble.custom(const [1]),
+        openChannel: () async {
+          await ble.ble.custom(const [1]);
+          // 仅在 C0[1] 真正写入成功后标记持有，失败则无需发 C0[0]。
+          _c0Held = true;
+        },
         sendQuery: () => ble.ble.sendDebugCan(advD9QueryId, advD9QueryData),
         shouldContinue: () => _canContinueD9Query(session),
       );
@@ -318,6 +310,14 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   }
 
   void _closeChannel([String why = '']) {
+    // 没真正开过 C0（例如只调了音量、或关闭帧已发过）就不再发 C0[0]。
+    // 多余的 C0 开关在该固件上会引起 CAN 位抖动，甚至诱发车机重启。
+    if (!_c0Held) {
+      DiagLog.instance
+          .log('VOL_C0_SKIP ${why.isEmpty ? 'manual' : why}');
+      return;
+    }
+    _c0Held = false;
     final connected = ble.ble.isConnected;
     DiagLog.instance
         .log('VOL_C0_CLOSE ${why.isEmpty ? 'manual' : why} conn=$connected');
@@ -530,6 +530,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   Widget _syncLine() {
     final connected = ble.ble.isConnected;
+    final bool idleOrFail =
+        connected && !_d9Ok && !_d9QueryActive; // 未读取 或 失败：可点
     final Color color = !connected
         ? R1Theme.sub
         : (_d9Ok
@@ -539,7 +541,9 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         ? '未连接'
         : _d9Ok
             ? '已获取开关状态'
-            : (_d9Failed ? '读取失败，点击重试' : '读取中…');
+            : _d9QueryActive
+                ? '读取中…'
+                : (_d9Failed ? '读取失败，点击重试' : '点击读取开关状态');
     final line = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -553,14 +557,20 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
           text,
           style: TextStyle(
             fontSize: 11,
-            color: _d9Failed && connected ? R1Theme.danger : R1Theme.sub,
+            color: !connected
+                ? R1Theme.sub
+                : (_d9Failed
+                    ? R1Theme.danger
+                    : (!_d9Ok && !_d9QueryActive
+                        ? R1Theme.pri
+                        : R1Theme.sub)),
             height: 1.2,
           ),
         ),
       ],
     );
-    // 失败时点整行即可重新获取；读取中/已获取不响应。
-    if (_d9Failed && connected) {
+    // 未读取 / 读取失败时点整行即可（重新）获取；读取中/已获取不响应。
+    if (idleOrFail) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _reread,

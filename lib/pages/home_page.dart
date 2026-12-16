@@ -83,7 +83,14 @@ class _HomePageState extends State<HomePage> with RouteAware {
   int? _lockCanBits;
   int _infoFrames = 0;
   DateTime? _connAt;
-  static const Duration _lockFallback = Duration(seconds: 6);
+  // 3.0.6：冷启 A0 的 CAN 字节会在 1/5/7 间抖动（首帧常是未就绪态），
+  // 首次锁定要求最近 3 个完整帧低 4 位一致且距首次连接满 [_lockSettle]；
+  // 一直不稳定则由 [_lockFallback] 兜底硬锁。锁定后仍保持不变，长按才刷。
+  final List<int> _canStable = <int>[];
+  static const Duration _lockSettle = Duration(milliseconds: 2500);
+  static const Duration _lockFallback = Duration(seconds: 8);
+  // 长按主动刷新期间阻止 tick 用旧帧抢锁，等 queryInfo 回包后强制锁定。
+  bool _manualLocking = false;
 
   /// 刷新提示（长按触发后短暂显示）
   bool _lockFlashing = false;
@@ -231,12 +238,20 @@ class _HomePageState extends State<HomePage> with RouteAware {
   /// 锁定后 `_lockModel`/`_lockCanBits` 不再被 0xA0 帧改写，
   /// 进任何页面再退出都不会变，只有长按车型才会重算。
   void _tryLockModel(DateTime now) {
+    if (_manualLocking) return; // 长按主动刷新进行中，等 queryInfo 回包后强制锁
     if (_lockModel != null && _lockCanBits != null) return;
     if (!ble.ble.isConnected) return;
     _connAt ??= now;
     final bits = ble.ble.canBits;
     final model = _parseModel(ble.ble.configBytes);
-    final enough = _infoFrames >= 2 && ble.ble.canBitsValid && bits != 0;
+    final settled = now.difference(_connAt!) >= _lockSettle;
+    final stable = _canStable.length >= 3 &&
+        _canStable.sublist(_canStable.length - 3).toSet().length == 1;
+    final enough = _infoFrames >= 3 &&
+        ble.ble.canBitsValid &&
+        bits != 0 &&
+        settled &&
+        stable;
     final timeout = ble.ble.configBytes != null &&
         now.difference(_connAt!) > _lockFallback;
     if (!enough && !timeout) return;
@@ -244,7 +259,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
     _lockCanBits = bits;
     DiagLog.instance.log('CAN_LOCK',
         'bits=$bits info=$_infoFrames valid=${ble.ble.canBitsValid} '
-        'enough=$enough timeout=$timeout model="$_lockModel"');
+        'settled=$settled stable=$stable enough=$enough timeout=$timeout '
+        'model="$_lockModel"');
     if (mounted) setState(() {});
   }
 
@@ -259,20 +275,47 @@ class _HomePageState extends State<HomePage> with RouteAware {
     DiagLog.instance.log('UI_LONGPRESS_MODEL',
         '长按刷新前 can=${ble.ble.canBits} valid=${ble.ble.canBitsValid} '
         'info=$_infoFrames');
-    final model = _parseModel(ble.ble.configBytes);
+    _canStable.clear();
+    _manualLocking = true;
     setState(() {
       _lockModel = null;
       _lockCanBits = null;
+      _lockFlashing = true;
     });
-    _lockModel = model.isEmpty ? '车型未识别' : model;
-    _lockCanBits = ble.ble.canBitsValid ? ble.ble.canBits : 0;
+    _toast('正在刷新车型 / CAN…');
+    unawaited(_doManualCanRefresh());
+  }
+
+  /// 长按后主动请求两次 A0，等模块把最新 CAN/车型帧回上来再强制锁定，
+  /// 避免只读本地缓存导致「长按了但值还是旧的」。
+  Future<void> _doManualCanRefresh() async {
+    try {
+      await ble.ble.queryInfo();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await ble.ble.queryInfo();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+    } catch (_) {
+      // 写失败也继续用已有缓存兜底锁定。
+    }
+    if (!mounted) {
+      _manualLocking = false;
+      return;
+    }
+    if (!ble.ble.isConnected) {
+      _manualLocking = false;
+      setState(() => _lockFlashing = false);
+      return;
+    }
+    final model = _parseModel(ble.ble.configBytes);
+    final bits = ble.ble.canBitsValid ? ble.ble.canBits : 0;
+    setState(() {
+      _lockModel = model.isEmpty ? '车型未识别' : model;
+      _lockCanBits = bits;
+      _lockFlashing = false;
+    });
+    _manualLocking = false;
     DiagLog.instance.log('CAN_REFRESH',
         '长按重算 bits=$_lockCanBits model="$_lockModel"');
-    setState(() => _lockFlashing = true);
-    _toast('车型 / CAN 状态已刷新');
-    Future<void>.delayed(const Duration(milliseconds: 700), () {
-      if (mounted) setState(() => _lockFlashing = false);
-    });
   }
 
   void _onInfoTick() {
@@ -282,6 +325,11 @@ class _HomePageState extends State<HomePage> with RouteAware {
   void _onFrame(({int type, Uint8List data}) f) {
     if (f.type == Op.queryInfo && f.data.length >= 19) {
       _infoFrames++; // 车型/CAN 锁定的判据之一
+      // 仅完整帧（含 byte23 CAN 位）进入稳定性采样，短帧不参与。
+      if (f.data.length >= 24) {
+        _canStable.add(f.data[23] & 0x0F);
+        if (_canStable.length > 4) _canStable.removeAt(0);
+      }
       // 设备帧到位：用设备位校准前 4 项乐观状态（设备为权威，
       // 避免模块已真实执行但乐观值不同，或模块未执行时假亮）
       for (final q in _quick.take(4)) {

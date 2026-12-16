@@ -1492,6 +1492,9 @@ class BleService {
   bool _d0KickPending = false;
   DateTime? _d0KickAt;
   Timer? _d0KickTimer;
+  // kick 后进入短时高频 burst（500ms [2]），模拟电池页连续请求，
+  // 因为实测单次 D0[1] 后若回到 1s/3s 慢节拍，模块仍可能停在旧缓存。
+  DateTime? _d0BurstUntil;
 
   // 本连接是否真的用过 0xC0 通道（发过 [1] 或具体 CAN 帧）。
   // 冷启动没开过就不再无脑发 C0[0]（小王 canHub 只在真有 holder 时才发）。
@@ -1784,7 +1787,9 @@ class BleService {
     } else if (d0Active &&
         (_nextBmsAt == null || now.isAfter(_nextBmsAt!))) {
       sub = const [2];
-      _nextBmsAt = now.add(Duration(milliseconds: _d0IntervalMs));
+      final inBurst = _d0BurstUntil != null && now.isBefore(_d0BurstUntil!);
+      final gap = inBurst ? 500 : _d0IntervalMs;
+      _nextBmsAt = now.add(Duration(milliseconds: gap));
     } else if (_gaugeRefs > 0 &&
         !_gaugeSuspended &&
         (_nextGaugeAt == null || now.isAfter(_nextGaugeAt!))) {
@@ -2345,10 +2350,10 @@ class BleService {
     }
   }
 
-  /// 行驶中 D0 冻结探针：帧正常在回（bmsAge<2s），但电压/电流/SOC/续航
-  /// 连续 12s 不变，而 B0 近 10s 内出现过速度>5，则补发一次 D0[1] 试探
-  /// 模块是否需要「重新开启快照」才刷新总览。20s 冷却，3s 观察窗。
-  /// 返回 true 表示本拍已发 kick 帧，pump 不再发其他帧。
+  /// D0 冻结探针：帧正常在回（bmsAge<2s），但电压/电流/SOC/续航连续 12s
+  /// 不变，且处于行驶（B0 近 10s 速度>5）或充放电（|电流|>3A）工况——
+  /// 这些工况下主值理应缓变，不变即模块停在旧缓存。补发一次 D0[1] 并进入
+  /// 4s 的 500ms 高频 burst（单次唤醒后回到慢节拍仍会再次冻结）。20s 冷却。
   bool _maybeKickFrozenD0(DateTime now) {
     if (_d0KickPending) return false;
     if (bmsAt == null ||
@@ -2361,9 +2366,14 @@ class BleService {
       return false;
     }
     final motion = _lastB0MotionAt;
-    if (motion == null ||
-        now.difference(motion) > const Duration(seconds: 10)) {
-      return false; // 停车/充电静止不判冻结。
+    final moving = motion != null &&
+        now.difference(motion) <= const Duration(seconds: 10);
+    // 充电/放电中（如实测 -25A）电压电流本应缓变；静置 0A 时不变是真实稳态，
+    // 不判冻结。BatteryOverview.current 是带符号字符串（A）。
+    final currentA = double.tryParse(bms?.current ?? '') ?? 0;
+    final flowing = currentA.abs() > 3;
+    if (!moving && !flowing) {
+      return false;
     }
     if (_lastD0KickAt != null &&
         now.difference(_lastD0KickAt!) < const Duration(seconds: 20)) {
@@ -2372,8 +2382,10 @@ class BleService {
     _lastD0KickAt = now;
     _d0KickAt = now;
     _d0KickPending = true;
+    _d0BurstUntil = now.add(const Duration(seconds: 4));
     diag('D0_KICK1',
-        '主值${now.difference(lastChg).inSeconds}s未变且B0在动，补发D0[1]');
+        '主值${now.difference(lastChg).inSeconds}s未变 moving=$moving '
+        'I=${currentA.toStringAsFixed(1)}A，补发D0[1]并进入4s高频');
     unawaited(send(Op.gaugeDisp, const [1]).catchError((Object _) {}));
     _lastTeleTxAt = now;
     _nextBmsAt = now.add(const Duration(milliseconds: 500));
@@ -2396,6 +2408,7 @@ class BleService {
     _d0KickPending = false;
     _d0KickTimer?.cancel();
     _d0KickTimer = null;
+    _d0BurstUntil = null;
   }
 
   /// 断开时清干净本次连接的内存态：UID/配置帧/认证进度。
