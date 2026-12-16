@@ -731,13 +731,17 @@ class _ParameterPageState extends State<ParameterPage> {
                         f.options.any((o) => o.$1 == cur)
                             ? f.options.firstWhere((o) => o.$1 == cur).$2
                             : (f.options.isEmpty ? '' : f.options.first.$2),
+                        // 未连接/无底帧时下拉值用灰色，和开关的禁用态一致，
+                        // 避免看起来像可点的彩色控件。
                         style: TextStyle(
                             fontSize: 12,
-                            color: R1Theme.pri,
+                            color: enabled ? R1Theme.pri : R1Theme.sub,
                             fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(width: 4),
-                      Icon(Icons.arrow_drop_down, size: 16, color: R1Theme.pri),
+                      Icon(Icons.arrow_drop_down,
+                          size: 16,
+                          color: enabled ? R1Theme.pri : R1Theme.sub),
                     ],
                   ),
                 ),

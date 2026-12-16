@@ -590,41 +590,13 @@ class _HomePageState extends State<HomePage> with RouteAware {
     );
   }
 
-  /// 未连接提示（替代原来整套 _disconnected 布局）
-  Widget _offlineBanner() {
-    return R1FadeIn(
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-          child: Row(
-            children: [
-              Icon(Icons.bluetooth_searching, size: 22, color: R1Theme.pri),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text('尚未连接 TSL 模块',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: R1Theme.main)),
-              ),
-              TextButton(
-                onPressed: () => rootTab.value = 1,
-                child: const Text('去连接'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _connected() {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       children: [
-        // 未连接提示卡：只在没连上时出现，数据卡片本身不会因此消失
-        if (!ble.ble.isConnected) _offlineBanner(),
+        // 未连接提示卡已移除：首页顶部已有「未连接」圆点+文字，
+        // 再挂一条「尚未连接 TSL 模块/去连接」属于重复提示。
         if (_harnessUnplugged) _harnessBanner(),
         _socCard(),
         const SizedBox(height: 10),
