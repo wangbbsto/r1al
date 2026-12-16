@@ -314,6 +314,10 @@ class BleService {
   /// [canBits] 是否已由有效帧写入过（区分「从未收到」和「收到但三位都是 0」）
   bool canBitsValid = false;
 
+  /// 迟滞输出 [canBits] 最近一次**实际变化**时刻（3.0.10 首页首锁判稳用）。
+  /// 原始 byte23 会周期抖动，但只要迟滞输出没变就不刷新该时间。
+  DateTime? canBitsChangedAt;
+
   /// CAN 位迟滞：变亮立即生效，变灭要连续 [kCanDownConfirm] 帧一致才认。
   ///
   /// 之前是整块覆盖，模块偶尔推一帧「部分位为 0」的未就绪配置帧，
@@ -329,22 +333,27 @@ class BleService {
       canBitsValid = true;
       _canBitsDownSeen = 0;
       _canBitsDownStreak = 0;
+      canBitsChangedAt = DateTime.now();
       return;
     }
+    final before = canBits;
     // 新亮的位立即并入：车一通电就该亮，不能等确认
     canBits |= bits;
     final down = canBits & ~bits;
     if (down == 0) {
       _canBitsDownSeen = 0;
       _canBitsDownStreak = 0;
-      return;
+    } else {
+      _canBitsDownSeen |= down;
+      if (++_canBitsDownStreak >= kCanDownConfirm) {
+        canBits &= ~_canBitsDownSeen;
+        _canBitsDownSeen = 0;
+        _canBitsDownStreak = 0;
+      }
     }
-    _canBitsDownSeen |= down;
-    if (++_canBitsDownStreak >= kCanDownConfirm) {
-      canBits &= ~_canBitsDownSeen;
-      _canBitsDownSeen = 0;
-      _canBitsDownStreak = 0;
-    }
+    // 仅在迟滞输出真正改变（新亮并入 / 灭确认清除）时打点；
+    // 偶发缺帧但未达灭确认时 canBits 不变，时间也不变。
+    if (canBits != before) canBitsChangedAt = DateTime.now();
   }
 
   /// 最近一次 0xB0 车辆状态帧解析结果（首页电量模块/仪表盘共用缓存）
@@ -1470,6 +1479,13 @@ class BleService {
   DateTime? _nextGaugeAt;
   DateTime? _lastTeleTxAt;
 
+  // 3.0.10 冷启首显 A0 短 burst：仅每次连接放行后的一小段窗口内把 A0 提到
+  // ~500ms 一拍（优先级介于 D0 与 B0 之间），快速凑齐完整帧 / CAN 灭确认；
+  // 窗口或帧数耗尽即恢复 2s 稳态周期。仅本连接首次 rebuild 启动，
+  // 进出页面触发的后续 rebuild 不再重复 burst，避免无谓增加写负载。
+  DateTime? _infoBoostUntil;
+  int _infoBurstLeft = 0;
+
   /// 连续多少拍 0xD0 没回来（自愈判据，唯一的一条）
   DateTime? _bmsRescueAt;
 
@@ -1516,6 +1532,10 @@ class BleService {
   /// 之后照样持续订阅，不会被认证永久卡住。
   bool _telemetryArmed = false;
   Timer? _armFallback;
+
+  /// 遥测让路放行（认证通过 / BOOT 免密 / 3s 兜底）的时刻；
+  /// 首页车型/CAN 首锁以它为业务就绪基准，避免把认证握手耗时算进稳定窗。
+  DateTime? telemetryArmedAt;
 
   /// 重建订阅序列进行中（0xC0[0]→等→[1]→等→[2]），期间 pump 不抢发。
   bool _rebuilding = false;
@@ -1591,6 +1611,9 @@ class BleService {
     _lastPumpBlock = null;
     _lastD0StartAt = null;
     _c0UsedThisConn = false;
+    telemetryArmedAt = null;
+    _infoBoostUntil = null;
+    _infoBurstLeft = 5;
     _resetD0FreezeProbe();
     _electD0Interval();
     _rebuildToken++;
@@ -1611,6 +1634,7 @@ class BleService {
     _telemetryArmed = true;
     _armFallback?.cancel();
     _armFallback = null;
+    telemetryArmedAt = DateTime.now();
     diag('TELE_ARM', reason);
     unawaited(rebuildGaugeSession(reason).catchError((Object _) {}));
   }
@@ -1708,8 +1732,20 @@ class BleService {
       _nextBmsAt = now.add(Duration(milliseconds: d0Iv));
       _nextCellAt = now.add(const Duration(milliseconds: 1200));
       _nextDcdcAt = now.add(const Duration(milliseconds: 2000));
-      _nextInfoAt = now.add(const Duration(milliseconds: 2000));
-      _nextGaugeAt = now.add(const Duration(milliseconds: 1500));
+      // 3.0.10：仅本连接首次重建启动一次性 A0 快速窗口（首拍 450ms），
+      // 让车型/CAN 完整帧与「灭 3 连」在 1~2s 内收敛；之后 pop/excl/rescue
+      // 触发的重建窗口已过期，回到 2s 稳态，不重复增加写负载。
+      if (_infoBurstLeft > 0 && _infoBoostUntil == null) {
+        _infoBoostUntil = now.add(const Duration(seconds: 5));
+        diag('INFO_BOOST_BEGIN', 'left=$_infoBurstLeft');
+      }
+      final inInfoBoost = _infoBurstLeft > 0 &&
+          _infoBoostUntil != null &&
+          now.isBefore(_infoBoostUntil!);
+      _nextInfoAt =
+          now.add(Duration(milliseconds: inInfoBoost ? 450 : 2000));
+      // B0 首拍 1500ms → 700ms，加快首页 SOC/速度首显；稳态 1500ms 周期不变。
+      _nextGaugeAt = now.add(const Duration(milliseconds: 700));
       _bmsRescueAt = now;
       _lastD0StartAt = now;
       diag('REBUILD_DONE', '$reason ok=$ok iv=${d0Iv}ms');
@@ -1790,6 +1826,13 @@ class BleService {
       return;
     }
     List<int>? sub;
+    // A0 是否到点 / 是否处于冷启首显快速窗口（3.0.10）。
+    final infoDue =
+        _nextInfoAt == null || now.isAfter(_nextInfoAt!);
+    final infoFast = infoDue &&
+        _infoBurstLeft > 0 &&
+        _infoBoostUntil != null &&
+        now.isBefore(_infoBoostUntil!);
     // [4]DCDC 仅电池页「概览」标签需要；[3]电芯仅「电芯」标签需要。
     // 首页不再混发这些子命令，避免模块总览在不同数据源间切换而返回旧缓存。
     if (_batteryVisible &&
@@ -1808,6 +1851,14 @@ class BleService {
       final inBurst = _d0BurstUntil != null && now.isBefore(_d0BurstUntil!);
       final gap = inBurst ? 500 : _d0IntervalMs;
       _nextBmsAt = now.add(Duration(milliseconds: gap));
+    } else if (infoFast) {
+      // 冷启首显：有限次数的 A0 快速查询，排在 B0 之前（D0 分支仍更优先）。
+      _infoBurstLeft--;
+      _nextInfoAt = now.add(const Duration(milliseconds: 500));
+      _lastTeleTxAt = now;
+      diag('INFO_BURST', 'left=$_infoBurstLeft');
+      unawaited(send(Op.queryInfo, const []).catchError((Object _) {}));
+      return;
     } else if (_gaugeRefs > 0 &&
         !_gaugeSuspended &&
         (_nextGaugeAt == null || now.isAfter(_nextGaugeAt!))) {
@@ -1817,7 +1868,7 @@ class BleService {
       _lastTeleTxAt = now;
       unawaited(send(Op.gaugeSub, const [1]).catchError((Object _) {}));
       return;
-    } else if (_nextInfoAt == null || now.isAfter(_nextInfoAt!)) {
+    } else if (infoDue) {
       _nextInfoAt = now.add(const Duration(seconds: 2));
       _lastTeleTxAt = now;
       unawaited(send(Op.queryInfo, const []).catchError((Object _) {}));

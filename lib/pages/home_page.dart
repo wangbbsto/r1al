@@ -74,21 +74,27 @@ class _HomePageState extends State<HomePage> with RouteAware {
   // 用户口径：冷启拿到一次之后就**锁住**，进任何页面再退出都不许改。
   // 需要刷新时由用户长按车型文字 1 秒主动触发。
   //
-  // 为什么不能「第一帧就锁」：冷启首帧 0xA0 常是 18~23B 的短帧，
-  // 根本没有 byte23，CAN 三位是 0；拿它锁就等于把三个点锁成灰的。
-  // 所以锁定条件 = 收到 ≥2 帧有效 0xA0 且 CAN 位非全 0，
-  // 或者连接后超过 [_lockFallback] 还没满足条件就按当时的值硬锁，
-  // 避免一直锁不上导致界面永远跳。
+  // 为什么不能「第一帧就锁」：冷启首帧 0xA0 可能是 18~23B 短帧（无 byte23），
+  // 也可能是未就绪态误报 CAN1；实车 byte23 还会在 1/5/7 间周期抖动。3.0.10 起
+  // CAN 以 BLE 迟滞输出为准并要求短稳定窗与足够完整帧，无车连续 0 经灭确认后
+  // 锁成全灰；设备始终不回 byte23 时车型优先锁；超过 [_lockFallback] 再兜底。
   String? _lockModel;
   int? _lockCanBits;
   int _infoFrames = 0;
   DateTime? _connAt;
-  // 3.0.6：冷启 A0 的 CAN 字节会在 1/5/7 间抖动（首帧常是未就绪态），
-  // 首次锁定要求最近 3 个完整帧低 4 位一致且距首次连接满 [_lockSettle]；
-  // 一直不稳定则由 [_lockFallback] 兜底硬锁。锁定后仍保持不变，长按才刷。
-  final List<int> _canStable = <int>[];
-  static const Duration _lockSettle = Duration(milliseconds: 2500);
-  static const Duration _lockFallback = Duration(seconds: 8);
+  // 3.0.10：CAN 首锁改信 BLE 层迟滞输出 canBits（亮立即/灭 3 连），首页只统计
+  // 完整帧数量与首帧时刻，不再要求原始低 4 位三连相等——实车 byte23 会在
+  // 1/5/7 间周期抖动，旧条件几乎只能等 8s 兜底，车型也被一起拖慢。
+  final List<int> _canStable = <int>[]; // 最近原始字节，仅诊断采样/长按清空用
+  int _canFrameCount = 0;
+  DateTime? _firstCanAt;
+  // 快速锁：≥3 个完整 CAN 帧、首帧后 ≥500ms、BLE 迟滞输出 ≥300ms 未变。
+  static const int _canMinFrames = 3;
+  static const Duration _canMinAge = Duration(milliseconds: 500);
+  static const Duration _canStableFor = Duration(milliseconds: 300);
+  // 设备不回 byte23（短帧）时，配置就绪 1.2s 先锁车型；异常总兜底 3.5s。
+  static const Duration _modelFirstDelay = Duration(milliseconds: 1200);
+  static const Duration _lockFallback = Duration(milliseconds: 3500);
   // 长按主动刷新期间阻止 tick 用旧帧抢锁，等 queryInfo 回包后强制锁定。
   bool _manualLocking = false;
 
@@ -232,9 +238,10 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
   /// 车型 / CAN 位首次锁定。
   ///
-  /// 锁定条件（二选一）：
-  /// 1. 已收到 ≥2 帧有效 0xA0 且 CAN 位非全 0 —— 正常路径；
-  /// 2. 连接后超过 [_lockFallback]（6s）—— 兜底，避免永远锁不上。
+  /// 锁定条件（满足其一）：
+  /// 1. CAN 快速锁：BLE 迟滞位有效、≥3 个完整帧且迟滞输出短暂稳定（无车 0 也可）；
+  /// 2. 车型优先：设备不提供 byte23 时，配置就绪 [_modelFirstDelay] 后先锁车型；
+  /// 3. 放行后超过 [_lockFallback]（3.5s）仍未收敛 —— 兜底硬锁。
   /// 锁定后 `_lockModel`/`_lockCanBits` 不再被 0xA0 帧改写，
   /// 进任何页面再退出都不会变，只有长按车型才会重算。
   void _tryLockModel(DateTime now) {
@@ -242,25 +249,53 @@ class _HomePageState extends State<HomePage> with RouteAware {
     if (_lockModel != null && _lockCanBits != null) return;
     if (!ble.ble.isConnected) return;
     _connAt ??= now;
+
     final bits = ble.ble.canBits;
-    final model = _parseModel(ble.ble.configBytes);
-    final settled = now.difference(_connAt!) >= _lockSettle;
-    final stable = _canStable.length >= 3 &&
-        _canStable.sublist(_canStable.length - 3).toSet().length == 1;
-    final enough = _infoFrames >= 3 &&
-        ble.ble.canBitsValid &&
-        bits != 0 &&
-        settled &&
-        stable;
-    final timeout = ble.ble.configBytes != null &&
-        now.difference(_connAt!) > _lockFallback;
-    if (!enough && !timeout) return;
+    final valid = ble.ble.canBitsValid;
+    final cfg = ble.ble.configBytes;
+    final hasCfg = cfg != null && cfg.length >= 18;
+    final model = _parseModel(cfg);
+
+    // 以遥测放行（认证通过 / 3s 兜底）为业务就绪基准；arm 时刻缺失再退回连接时刻。
+    final base = ble.ble.telemetryArmedAt ?? _connAt!;
+    final sinceReadyMs = now.difference(base).inMilliseconds;
+    final canAgeMs = _firstCanAt == null
+        ? null
+        : now.difference(_firstCanAt!).inMilliseconds;
+    final stableForMs = ble.ble.canBitsChangedAt == null
+        ? null
+        : now.difference(ble.ble.canBitsChangedAt!).inMilliseconds;
+
+    // CAN 可信：BLE 迟滞输出已稳定一小段且收到足够完整帧。不再要求原始帧三连
+    // 相同，也不再要求 bits!=0——无车时连续 0 帧经「灭 3 连」确认后应锁成全灰。
+    final canReady = valid &&
+        hasCfg &&
+        _canFrameCount >= _canMinFrames &&
+        canAgeMs != null &&
+        canAgeMs >= _canMinAge.inMilliseconds &&
+        (stableForMs == null ||
+            stableForMs >= _canStableFor.inMilliseconds);
+
+    // 车型优先：仅当设备始终不提供完整 byte23（valid=false）时，配置到位并稳定
+    // 一小段即先显示车型，CAN 按 0 处理。valid=true 时必须走 canReady/兜底，
+    // 避免在「灭 3 连」清掉冷启误报 CAN1 之前把错误位锁住。
+    final modelFirst = !valid &&
+        hasCfg &&
+        sinceReadyMs >= _modelFirstDelay.inMilliseconds;
+
+    // 总兜底：放行后超过 [_lockFallback] 仍未满足快速条件（异常抖动/短帧），
+    // 按当时已有值硬锁，避免一直锁不上导致车型/CAN 区域空白。
+    final timeout = sinceReadyMs >= _lockFallback.inMilliseconds &&
+        (hasCfg || valid);
+
+    if (!canReady && !modelFirst && !timeout) return;
     _lockModel = model.isEmpty ? '车型未识别' : model;
-    _lockCanBits = bits;
+    _lockCanBits = valid ? bits : 0;
     DiagLog.instance.log('CAN_LOCK',
-        'bits=$bits info=$_infoFrames valid=${ble.ble.canBitsValid} '
-        'settled=$settled stable=$stable enough=$enough timeout=$timeout '
-        'model="$_lockModel"');
+        'bits=$_lockCanBits info=$_infoFrames canFrames=$_canFrameCount '
+        'valid=$valid sinceReady=${sinceReadyMs}ms canAge=$canAgeMs '
+        'stableFor=$stableForMs canReady=$canReady modelFirst=$modelFirst '
+        'timeout=$timeout raw=$_canStable model="$_lockModel"');
     if (mounted) setState(() {});
   }
 
@@ -276,6 +311,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
         '长按刷新前 can=${ble.ble.canBits} valid=${ble.ble.canBitsValid} '
         'info=$_infoFrames');
     _canStable.clear();
+    _canFrameCount = 0;
+    _firstCanAt = null;
     _manualLocking = true;
     setState(() {
       _lockModel = null;
@@ -329,6 +366,8 @@ class _HomePageState extends State<HomePage> with RouteAware {
       if (f.data.length >= 24) {
         _canStable.add(f.data[23] & 0x0F);
         if (_canStable.length > 4) _canStable.removeAt(0);
+        _canFrameCount++;
+        _firstCanAt ??= DateTime.now();
       }
       // 设备帧到位：用设备位校准前 4 项乐观状态（设备为权威，
       // 避免模块已真实执行但乐观值不同，或模块未执行时假亮）
