@@ -193,7 +193,8 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _d9Failed = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
-    _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
+    _closeTimer = Timer(const Duration(milliseconds: 80),
+        () => _closeChannel('d9-ok'));
     if (!mounted) return;
     var changed = !_d9Ok;
     for (var i = 0; i < 4; i++) {
@@ -249,10 +250,9 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _d9QueryActive = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
-    // 用户开始写音量/开关或页面销毁：查询会话作废，必须立刻关闭 C0 调试
-    // 接收态。通道常开可能导致车机/CAN 侧异常重启；dispose 还会再走一次
-    // 带 D0 重建的强制关闭，多发的 C0[0] 幂等无害。
-    _closeChannel();
+    // 写操作接管/离开：立即关闭 C0 调试接收态。通道常开可能导致车机/CAN
+    // 侧异常重启；dispose 还会再走一次带 D0 重建的强制关闭，多发 C0[0] 幂等。
+    _closeChannel('invalidate');
   }
 
   bool _canContinueD9Query(int session) {
@@ -267,6 +267,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
   Future<void> _queryD9() async {
     if (!ble.ble.isConnected || !ble.ble.authenticated.value) return;
     final session = ++_querySession;
+    DiagLog.instance.log('VOL_D9_QUERY session=$session');
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
     _d9Stream.reset();
@@ -313,11 +314,14 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         _d9Failed = !ok;
       });
     }
-    _closeChannel();
+    _closeChannel(ok ? 'finish-ok' : 'finish-fail');
   }
 
-  void _closeChannel() {
-    if (!ble.ble.isConnected) return;
+  void _closeChannel([String why = '']) {
+    final connected = ble.ble.isConnected;
+    DiagLog.instance
+        .log('VOL_C0_CLOSE ${why.isEmpty ? 'manual' : why} conn=$connected');
+    if (!connected) return;
     unawaited(ble.ble.closeDebugChannel().catchError((Object _) {}));
   }
 
@@ -407,6 +411,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       _toast('认证未完成，稍后自动读取', err: true);
       return;
     }
+    DiagLog.instance.log('VOL_REREAD');
     if (mounted) {
       setState(() {
         _d9Ok = false;
