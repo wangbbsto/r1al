@@ -339,22 +339,37 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   Future<bool> _writeBeep(int percent) async {
     if (!ble.ble.isConnected) {
+      DiagLog.instance.log('VOL_WRITE_SKIP', 'pct=$percent reason=disconnected');
       _toast('先连接蓝牙', err: true);
       return false;
     }
     final base = ble.ble.configBytes;
     if (base == null || base.length <= 26) {
+      DiagLog.instance.log('VOL_WRITE_SKIP',
+          'pct=$percent reason=cfg len=${base?.length ?? -1}');
       _toast('正在等待模块同步设置');
       try {
         await ble.ble.queryInfo();
       } catch (_) {}
       return false;
     }
-    final out = A3Settings.merge(base, {'beep': advBeepRaw(percent)});
+    final raw = advBeepRaw(percent);
+    final out = A3Settings.merge(base, {'beep': raw});
+    final sw = Stopwatch()..start();
     try {
       await ble.ble.writeParams(out);
+      sw.stop();
+      // 3.0.11：写入埋点，对齐「调节音量时车机重启」悬案：记录映射值/表长/
+      // 耗时/当时是否仍持有 C0；BLE 不断连不代表车机 CAN 侧没重启，需靠时序比对。
+      DiagLog.instance.log('VOL_WRITE_OK',
+          'pct=$percent raw=$raw cfgLen=${base.length} outLen=${out.length} '
+          '${sw.elapsedMilliseconds}ms c0=${_c0Held ? 1 : 0}');
       return true;
     } catch (e) {
+      sw.stop();
+      DiagLog.instance.log('VOL_WRITE_FAIL',
+          'pct=$percent raw=$raw ${sw.elapsedMilliseconds}ms '
+          'c0=${_c0Held ? 1 : 0} err=$e');
       _toast('设置失败：$e', err: true);
       return false;
     }
@@ -485,9 +500,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
               ],
               _syncLine(),
               const SizedBox(height: 9),
-              // 3.0.9：仅「当前提示音量」滚轮区改为只读展示，不再手动拖音量；
-              // 下方四路开关保持可拨动，拨动仍按原逻辑写 beep(A3)，写后不查 D9。
-              AbsorbPointer(child: _volumeCard()),
+              // 3.0.11：取消 3.0.9 的「仅显示」只读，提示音量卡恢复可调节；
+              // 四路开关同样可拨动。任何写操作都只发 A3，不触发 D9 查询，
+              // C0 调试通道由进入/手动查询会话在成功/失败/离开时自行关闭。
+              _volumeCard(),
               const SizedBox(height: 12),
               _switchCard(),
               const SizedBox(height: 12),
@@ -610,15 +626,6 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
               color: R1Theme.main,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            '仅显示',
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-              color: R1Theme.sub,
             ),
           ),
           const Spacer(),
