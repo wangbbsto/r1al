@@ -485,12 +485,11 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
               ],
               _syncLine(),
               const SizedBox(height: 9),
-              // 3.0.8：提示音量/四路开关仅作状态展示，屏蔽一切写操作
-              //（滚轮展开、预设、CupertinoSwitch 都不再发 A3），避免调节时
-              // 写参数诱发车机/CAN 异常。读取与手动重试在下方按钮，不受影响。
+              // 3.0.9：仅「当前提示音量」滚轮区改为只读展示，不再手动拖音量；
+              // 下方四路开关保持可拨动，拨动仍按原逻辑写 beep(A3)，写后不查 D9。
               AbsorbPointer(child: _volumeCard()),
               const SizedBox(height: 12),
-              AbsorbPointer(child: _switchCard()),
+              _switchCard(),
               const SizedBox(height: 12),
               _rereadButton(),
             ],
@@ -526,16 +525,16 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         Container(
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
           decoration: BoxDecoration(
-            color: R1Theme.sub.withValues(alpha: 0.10),
+            color: R1Theme.pri.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(7),
-            border: Border.all(color: R1Theme.sub.withValues(alpha: 0.28)),
+            border: Border.all(color: R1Theme.pri.withValues(alpha: 0.28)),
           ),
           child: Text(
-            '4 路 · 只读',
+            '4 路',
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w600,
-              color: R1Theme.sub,
+              color: R1Theme.pri,
             ),
           ),
         ),
@@ -611,6 +610,15 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
               color: R1Theme.main,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '仅显示',
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w500,
+              color: R1Theme.sub,
             ),
           ),
           const Spacer(),
