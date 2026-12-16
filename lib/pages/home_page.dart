@@ -115,6 +115,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
     // 首页常驻订阅 0xB0：供顶部电量公里数模块实时显示
     unawaited(ble.ble.acquireGauge());
+    // 0xD0 总览（电压/电流/温度/续航）：对齐小王首页 3s 一次 [2]，
+    // 由 BleService 按 holder 选举调度，首页不发电芯/DCDC 子命令。
+    unawaited(ble.ble.acquireD0('index', intervalMs: 3000));
     // 顶部右侧 电压/电流/温度 来自 0xD0 BMS 总览帧（官方 3s 轮询）
     _startBms();
   }
@@ -135,6 +138,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
     // 表现就是「进别的页面再回来，电池信息卡住不动」。
     // 订阅保持开着，回首页立刻就有数据；真正关订阅只在断链时由模块自己复位。
     unawaited(ble.ble.releaseGauge());
+    unawaited(ble.ble.releaseD0('index'));
     super.dispose();
   }
 

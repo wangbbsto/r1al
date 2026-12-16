@@ -108,7 +108,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       // 既把模块拉出「接收全部 CAN」态，又立刻重建电池快照订阅，
       // 不再只发 release 后干等首页节拍。
       unawaited(ble.ble
-          .rebuildGaugeSession('volume-close')
+          .rebuildGaugeSession('volume-close', forceCloseC0: true)
           .catchError((Object _) {}));
     }
     super.dispose();

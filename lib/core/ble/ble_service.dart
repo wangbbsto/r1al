@@ -775,6 +775,13 @@ class BleService {
           final g = GaugeCodec.parse(f.data);
           lastGauge = g;
           lastGaugeAt = DateTime.now();
+          // g.speed 是带格式的字符串，提取数值用于「是否在行驶」判定。
+          final speedMatch =
+              RegExp(r'-?\d+(?:\.\d+)?').firstMatch(g.speed.toString());
+          final spd = double.tryParse(speedMatch?.group(0) ?? '') ?? 0;
+          if (spd > 5) {
+            _lastB0MotionAt = DateTime.now();
+          }
           _logB0Val(f.data.isNotEmpty ? f.data[0] : -1, g);
         }
       } else if (f.type == Op.gaugeDisp) {
@@ -784,6 +791,7 @@ class BleService {
           bms = ov;
           bmsAt = DateTime.now();
           bmsTick.value++;
+          _noteD0Core(ov, bmsAt!);
           _logD0Val(f.data.isNotEmpty ? f.data[0] : -1, ov);
         } else {
           final n = (frameCounters['PARSE_NULL_D0'] =
@@ -1465,6 +1473,30 @@ class BleService {
   /// 连续多少拍 0xD0 没回来（自愈判据，唯一的一条）
   DateTime? _bmsRescueAt;
 
+  // ---- 0xD0 订阅选举（3.0.4 诊断：对齐小王 batteryHub）----
+  // 首页 index=3000ms 一次 [2]；电池页 battery=500ms；多 holder 取最小间隔。
+  // 首页不再周期发 [3]/[4]，它们只在电池页对应标签可见时附加，避免子命令
+  // 来回切换让这版固件的总览一直返回缓存快照。
+  final Map<String, int> _d0Holders = {};
+  int _d0IntervalMs = 3000;
+  bool _batteryVisible = false;
+  int _batteryTab = 0;
+  DateTime? _lastD0StartAt;
+
+  // D0 冻结探针：电压/电流/SOC/续航主值签名与最近变化时刻。
+  String? _lastD0CoreSig;
+  DateTime? _lastD0CoreChangeAt;
+  // B0 近期是否在行驶（速度>5），用于区分「停车静止」与「行驶中 D0 被冻」。
+  DateTime? _lastB0MotionAt;
+  DateTime? _lastD0KickAt;
+  bool _d0KickPending = false;
+  DateTime? _d0KickAt;
+  Timer? _d0KickTimer;
+
+  // 本连接是否真的用过 0xC0 通道（发过 [1] 或具体 CAN 帧）。
+  // 冷启动没开过就不再无脑发 C0[0]（小王 canHub 只在真有 holder 时才发）。
+  bool _c0UsedThisConn = false;
+
   /// 握手让路闸门（3.0.1）。
   ///
   /// 3.0.0 在 connect 成功的同一拍就以 500ms 高频发 0xD0[1/2/3/4]+0xB0，
@@ -1544,6 +1576,10 @@ class BleService {
     _telemetryArmed = false;
     _rebuilding = false;
     _lastPumpBlock = null;
+    _lastD0StartAt = null;
+    _c0UsedThisConn = false;
+    _resetD0FreezeProbe();
+    _electD0Interval();
     _rebuildToken++;
     diag('TELE_START');
     _telemetry = Timer.periodic(
@@ -1586,7 +1622,8 @@ class BleService {
   /// 触发时机：握手放行（冷启/重连）、音量面板退出、连续 4s 收不到 0xD0
   /// 的自愈。用 [_rebuildToken] 让旧序列在断开/新连接后自动作废，
   /// [_rebuilding] 让周期 pump 在序列期间不抢写链。
-  Future<void> rebuildGaugeSession(String reason) async {
+  Future<void> rebuildGaugeSession(String reason,
+      {bool? forceCloseC0}) async {
     if (!connected.value || otaBusy) {
       diag('REBUILD_SKIP', '$reason（未连接/OTA）');
       return;
@@ -1598,19 +1635,27 @@ class BleService {
     }
     final token = ++_rebuildToken;
     _rebuilding = true;
-    diag('REBUILD_BEGIN', reason);
+    // 3.0.4：只有本连接真的用过 0xC0（或调用方强制：音量退出/rescue/手动）
+    // 才发 C0[0]。冷启动认证放行时没开过调试通道，小王 canHub 也不会发 [0]。
+    final closeC0 = forceCloseC0 ?? _c0UsedThisConn;
+    diag('REBUILD_BEGIN', '$reason c0=$closeC0');
     var ok = false;
     try {
-      for (var i = 0; i < 2; i++) {
-        try {
-          await send(Op.custom, const [0]);
-        } catch (e) {
-          diag('REBUILD_ERR', 'C0#$i $e');
+      if (closeC0) {
+        for (var i = 0; i < 2; i++) {
+          try {
+            await send(Op.custom, const [0]);
+          } catch (e) {
+            diag('REBUILD_ERR', 'C0#$i $e');
+          }
+          if (token != _rebuildToken || !connected.value) return;
+          await Future<void>.delayed(const Duration(milliseconds: 80));
         }
-        if (token != _rebuildToken || !connected.value) return;
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+      } else {
+        // 未进调试接收态：不发 C0[0]，仅给写链/模块一个短间隔再开 D0 快照。
+        await Future<void>.delayed(const Duration(milliseconds: 120));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 180));
       if (token != _rebuildToken || !connected.value) return;
 
       try {
@@ -1632,13 +1677,15 @@ class BleService {
 
       final now = DateTime.now();
       _lastTeleTxAt = now;
-      _nextBmsAt = now.add(const Duration(milliseconds: 500));
+      final d0Iv = _d0Holders.isEmpty ? 3000 : _d0IntervalMs;
+      _nextBmsAt = now.add(Duration(milliseconds: d0Iv));
       _nextCellAt = now.add(const Duration(milliseconds: 1200));
       _nextDcdcAt = now.add(const Duration(milliseconds: 2000));
       _nextInfoAt = now.add(const Duration(milliseconds: 2000));
       _nextGaugeAt = now.add(const Duration(milliseconds: 1500));
       _bmsRescueAt = now;
-      diag('REBUILD_DONE', '$reason ok=$ok');
+      _lastD0StartAt = now;
+      diag('REBUILD_DONE', '$reason ok=$ok iv=${d0Iv}ms');
     } finally {
       if (token == _rebuildToken) _rebuilding = false;
     }
@@ -1698,26 +1745,39 @@ class BleService {
             const Duration(milliseconds: 220)) {
       return;
     }
-    // 自愈：连续 4 秒没收到 0xD0 → 走完整重建（含 0xC0 退出残留接收态），
-    // 而不是只补发 [1]——模块停在调试态时单发 [1] 会被直接忽略。
-    if ((bmsAt == null ||
+    final d0Active = _d0Holders.isNotEmpty;
+    // 冻结探针：帧一直在回、但行驶中总览主值长期不变时，补发一次 D0[1]
+    // 验证「[1] 触发刷新」假设；本拍不再发其他帧。
+    if (d0Active && _maybeKickFrozenD0(now)) return;
+    // 自愈：有 D0 订阅者且连续 4 秒完全收不到 0xD0 → 完整重建。
+    // rescue 强制带 C0[0]：模块可能残留在音量/调试接收态，单发 [1] 会被忽略。
+    if (d0Active &&
+        (bmsAt == null ||
             now.difference(bmsAt!) > const Duration(seconds: 4)) &&
         (_bmsRescueAt == null ||
             now.difference(_bmsRescueAt!) > const Duration(seconds: 4))) {
       _bmsRescueAt = now;
-      unawaited(rebuildGaugeSession('rescue').catchError((Object _) {}));
+      unawaited(rebuildGaugeSession('rescue', forceCloseC0: true)
+          .catchError((Object _) {}));
       return;
     }
     List<int>? sub;
-    if (_nextDcdcAt == null || now.isAfter(_nextDcdcAt!)) {
+    // [4]DCDC 仅电池页「概览」标签需要；[3]电芯仅「电芯」标签需要。
+    // 首页不再混发这些子命令，避免模块总览在不同数据源间切换而返回旧缓存。
+    if (_batteryVisible &&
+        _batteryTab == 0 &&
+        (_nextDcdcAt == null || now.isAfter(_nextDcdcAt!))) {
       sub = const [4];
       _nextDcdcAt = now.add(const Duration(seconds: 4));
-    } else if (_nextCellAt == null || now.isAfter(_nextCellAt!)) {
+    } else if (_batteryVisible &&
+        _batteryTab == 1 &&
+        (_nextCellAt == null || now.isAfter(_nextCellAt!))) {
       sub = const [3];
       _nextCellAt = now.add(const Duration(seconds: 2));
-    } else if (_nextBmsAt == null || now.isAfter(_nextBmsAt!)) {
+    } else if (d0Active &&
+        (_nextBmsAt == null || now.isAfter(_nextBmsAt!))) {
       sub = const [2];
-      _nextBmsAt = now.add(const Duration(milliseconds: 500));
+      _nextBmsAt = now.add(Duration(milliseconds: _d0IntervalMs));
     } else if (_gaugeRefs > 0 &&
         !_gaugeSuspended &&
         (_nextGaugeAt == null || now.isAfter(_nextGaugeAt!))) {
@@ -1801,6 +1861,11 @@ class BleService {
     // 记下状态，首页断流时可以补一次 release 兜底。
     final isChanCtl = type == Op.custom && data.length == 1;
     if (isChanCtl && data[0] == 1) _debugChannelOpen = true;
+    // 3.0.4：[1] 或具体 CAN 帧（如 D933）都算「用过调试通道」；
+    // [0] 关闭在真正写成功后的回调里清标志，写失败保留以便 rescue 兜底。
+    if (type == Op.custom && data.isNotEmpty && data[0] != 0) {
+      _c0UsedThisConn = true;
+    }
     _countFrame('TX', type, data);
     final frame = TslFrame.encode(type, data);
     _logTx(frame);
@@ -1821,7 +1886,10 @@ class BleService {
       if (my > _txDone) _txDone = my;
       _txFailStreak = 0;
       // 真正写成功后才认为调试通道已关闭；丢了就保持 true 等兜底补发。
-      if (isChanCtl && data[0] == 0) _debugChannelOpen = false;
+      if (isChanCtl && data[0] == 0) {
+        _debugChannelOpen = false;
+        _c0UsedThisConn = false;
+      }
     }, onError: (Object e, StackTrace st) {
       if (my > _txDone) _txDone = my;
       if (!otaBusy) {
@@ -2173,6 +2241,146 @@ class BleService {
     } catch (_) {}
   }
 
+  // ------------------------------------------------- 0xD0 总览订阅选举（3.0.4）
+  // 对齐小王 batteryHub：首页 index 3s 一次 [2]；电池页 battery 500ms；
+  // 多 holder 取最小间隔。[3]/[4] 由泵按电池页当前标签附加，首页不发。
+
+  void _electD0Interval() {
+    var ms = 3000;
+    for (final v in _d0Holders.values) {
+      if (v < ms) ms = v;
+    }
+    _d0IntervalMs = ms;
+  }
+
+  /// 持有一路 0xD0 总览订阅。[intervalMs] 为该 holder 期望的 [2] 节拍。
+  Future<void> acquireD0(String key, {int intervalMs = 3000}) async {
+    final existed = _d0Holders.containsKey(key);
+    final prev = _d0IntervalMs;
+    _d0Holders[key] = intervalMs;
+    _electD0Interval();
+    diag('D0_ACQ',
+        '$key iv=${_d0IntervalMs}ms holders=${_d0Holders.length}');
+    if (!_telemetryArmed || !connected.value) return;
+    // 新 holder 进入或节拍变快（打开电池页）时，按官方 enter 语义补一次 [1]。
+    if (!existed || _d0IntervalMs < prev) {
+      _maybeStartD0('d0-acq-$key');
+    } else {
+      _nextBmsAt = null;
+      _telemetryPump();
+    }
+  }
+
+  /// 释放一路 0xD0 订阅。**不发 D0[0]**：首页/电池页频繁切换，[0] 会关掉
+  /// 模块侧快照，返回后只发 [2] 救不回来（3.0.1 已验证的教训）；断链由模块复位。
+  Future<void> releaseD0(String key) async {
+    _d0Holders.remove(key);
+    _electD0Interval();
+    diag('D0_REL',
+        '$key holders=${_d0Holders.length} iv=${_d0IntervalMs}ms');
+  }
+
+  /// 电池页可见性与当前标签：控制 [3]电芯 / [4]DCDC 的附加轮询。
+  void setBatteryPanel({required bool visible, int? tab}) {
+    _batteryVisible = visible;
+    if (tab != null) _batteryTab = tab;
+    diag('D0_PANEL', 'vis=$visible tab=$_batteryTab');
+    if (visible && _telemetryArmed && connected.value) {
+      if (_batteryTab == 1) _nextCellAt = null;
+      if (_batteryTab == 0) _nextDcdcAt = null;
+      _telemetryPump();
+    }
+  }
+
+  /// 订阅意图变化时的轻量起始序列（2s 节流，避免与 arm/rescue/音量重建叠加）。
+  void _maybeStartD0(String reason) {
+    if (!_telemetryArmed ||
+        !connected.value ||
+        otaBusy ||
+        _rebuilding ||
+        _exclusive ||
+        pageBusy) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastD0StartAt != null &&
+        now.difference(_lastD0StartAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastD0StartAt = now;
+    unawaited(rebuildGaugeSession(reason).catchError((Object _) {}));
+  }
+
+  /// 记录 D0 主值签名与变化时刻；若正处于 kick 观察窗，输出一次效果日志。
+  void _noteD0Core(BatteryOverview o, DateTime now) {
+    final sig = '${o.voltage}|${o.current}|${o.soc}|${o.rangeKm}';
+    _lastD0CoreChangeAt ??= now;
+    if (sig != _lastD0CoreSig) {
+      _lastD0CoreSig = sig;
+      _lastD0CoreChangeAt = now;
+      if (_d0KickPending && _d0KickAt != null) {
+        diag('D0_KICK_EFFECT',
+            'kick后${now.difference(_d0KickAt!).inMilliseconds}ms主值变化');
+        _d0KickPending = false;
+        _d0KickTimer?.cancel();
+        _d0KickTimer = null;
+      }
+    }
+  }
+
+  /// 行驶中 D0 冻结探针：帧正常在回（bmsAge<2s），但电压/电流/SOC/续航
+  /// 连续 12s 不变，而 B0 近 10s 内出现过速度>5，则补发一次 D0[1] 试探
+  /// 模块是否需要「重新开启快照」才刷新总览。20s 冷却，3s 观察窗。
+  /// 返回 true 表示本拍已发 kick 帧，pump 不再发其他帧。
+  bool _maybeKickFrozenD0(DateTime now) {
+    if (_d0KickPending) return false;
+    if (bmsAt == null ||
+        now.difference(bmsAt!) > const Duration(seconds: 2)) {
+      return false; // 不是「回旧值」，而是断流，交给 rescue。
+    }
+    final lastChg = _lastD0CoreChangeAt;
+    if (lastChg == null ||
+        now.difference(lastChg) < const Duration(seconds: 12)) {
+      return false;
+    }
+    final motion = _lastB0MotionAt;
+    if (motion == null ||
+        now.difference(motion) > const Duration(seconds: 10)) {
+      return false; // 停车/充电静止不判冻结。
+    }
+    if (_lastD0KickAt != null &&
+        now.difference(_lastD0KickAt!) < const Duration(seconds: 20)) {
+      return false;
+    }
+    _lastD0KickAt = now;
+    _d0KickAt = now;
+    _d0KickPending = true;
+    diag('D0_KICK1',
+        '主值${now.difference(lastChg).inSeconds}s未变且B0在动，补发D0[1]');
+    unawaited(send(Op.gaugeDisp, const [1]).catchError((Object _) {}));
+    _lastTeleTxAt = now;
+    _nextBmsAt = now.add(const Duration(milliseconds: 500));
+    _d0KickTimer?.cancel();
+    _d0KickTimer = Timer(const Duration(seconds: 3), () {
+      if (_d0KickPending) {
+        _d0KickPending = false;
+        diag('D0_KICK_EFFECT', '3s内主值仍未变化');
+      }
+    });
+    return true;
+  }
+
+  void _resetD0FreezeProbe() {
+    _lastD0CoreSig = null;
+    _lastD0CoreChangeAt = null;
+    _lastB0MotionAt = null;
+    _lastD0KickAt = null;
+    _d0KickAt = null;
+    _d0KickPending = false;
+    _d0KickTimer?.cancel();
+    _d0KickTimer = null;
+  }
+
   /// 断开时清干净本次连接的内存态：UID/配置帧/认证进度。
   /// 只清运行时，不动 SharedPreferences（缓存设备与密码由调用方决定）。
   void _clearSessionState() {
@@ -2200,6 +2408,8 @@ class BleService {
     // 断链后模块侧的调试通道随连接一起复位了，本地状态同步清掉，
 // 避免重连后误发一次无意义的 0xC0[0]
     _debugChannelOpen = false;
+    _c0UsedThisConn = false;
+    _resetD0FreezeProbe();
     // deviceInfoFrame 故意保留：这是「上次看到的设备信息」，
     // 断开/重开后仍要能显示（落盘缓存由 restoreCachedDeviceInfo 回填）。
     configBytes = null;

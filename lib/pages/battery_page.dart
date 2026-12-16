@@ -58,11 +58,17 @@ class _BatteryPageState extends State<BatteryPage> {
   void initState() {
     super.initState();
     _rxSub = ble.ble.rxFrames.listen(_onFrame);
+    // 电池页总览 500ms 一次 [2]（小王 battery-page 节拍），并允许附加
+    // 当前标签所需的 [3]电芯 / [4]DCDC；离开页面释放，交回首页 3s 节拍。
+    unawaited(ble.ble.acquireD0('battery', intervalMs: 500));
+    ble.ble.setBatteryPanel(visible: true, tab: _tab);
     _loadFactory();
   }
 
   @override
   void dispose() {
+    ble.ble.setBatteryPanel(visible: false);
+    unawaited(ble.ble.releaseD0('battery'));
     _rxSub?.cancel();
     super.dispose();
   }
@@ -184,7 +190,8 @@ class _BatteryPageState extends State<BatteryPage> {
         _cellState.reset();
       }
     });
-    // 三个页签的数据都由全局调度器持续拉（0xD1 2s / 0xD2 4s），切页签不用发帧
+    // 切换标签后通知调度器：电芯标签附加 [3]、概览标签附加 [4]。
+    ble.ble.setBatteryPanel(visible: true, tab: index);
   }
 
   // ---- 概览取值 ----

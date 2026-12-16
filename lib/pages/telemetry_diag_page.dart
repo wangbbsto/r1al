@@ -133,7 +133,8 @@ class _TelemetryDiagPageState extends State<TelemetryDiagPage> {
   }
 
   Future<void> _manualRebuild() async {
-    await ble.ble.rebuildGaugeSession('diag-manual');
+    await ble.ble
+        .rebuildGaugeSession('diag-manual', forceCloseC0: true);
     if (mounted) setState(() {});
   }
 
