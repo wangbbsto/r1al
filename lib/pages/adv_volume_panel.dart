@@ -485,9 +485,12 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
               ],
               _syncLine(),
               const SizedBox(height: 9),
-              _volumeCard(),
+              // 3.0.8：提示音量/四路开关仅作状态展示，屏蔽一切写操作
+              //（滚轮展开、预设、CupertinoSwitch 都不再发 A3），避免调节时
+              // 写参数诱发车机/CAN 异常。读取与手动重试在下方按钮，不受影响。
+              AbsorbPointer(child: _volumeCard()),
               const SizedBox(height: 12),
-              _switchCard(),
+              AbsorbPointer(child: _switchCard()),
               const SizedBox(height: 12),
               _rereadButton(),
             ],
@@ -523,16 +526,16 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         Container(
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
           decoration: BoxDecoration(
-            color: R1Theme.pri.withValues(alpha: 0.10),
+            color: R1Theme.sub.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(7),
-            border: Border.all(color: R1Theme.pri.withValues(alpha: 0.28)),
+            border: Border.all(color: R1Theme.sub.withValues(alpha: 0.28)),
           ),
           child: Text(
-            '4 路',
+            '4 路 · 只读',
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w600,
-              color: R1Theme.pri,
+              color: R1Theme.sub,
             ),
           ),
         ),
