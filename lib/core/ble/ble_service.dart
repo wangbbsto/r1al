@@ -1559,6 +1559,12 @@ class BleService {
     _debugLog.add('独占结束');
     diag('EXCL_END');
     releasePage();
+    // 快捷指令/备份等大帧独占结束：把 D0 节拍拉回，并在节流允许时补一次
+    // D0[1] 起始，避免返回首页后模块总览仍停在独占前的旧缓存。
+    if (_d0Holders.isNotEmpty && _telemetryArmed && connected.value) {
+      _nextBmsAt = null;
+      _maybeStartD0('excl-end');
+    }
     // 立刻补一拍，页面退出后不用等满 250ms
     _telemetryPump();
   }
@@ -1757,8 +1763,9 @@ class BleService {
         (_bmsRescueAt == null ||
             now.difference(_bmsRescueAt!) > const Duration(seconds: 4))) {
       _bmsRescueAt = now;
-      unawaited(rebuildGaugeSession('rescue', forceCloseC0: true)
-          .catchError((Object _) {}));
+      // 是否发 C0[0] 由本连接是否真用过调试通道决定（_c0UsedThisConn）：
+      // 快捷指令等大帧独占并不会打开 C0，不应误发调试关闭帧。
+      unawaited(rebuildGaugeSession('rescue').catchError((Object _) {}));
       return;
     }
     List<int>? sub;
@@ -2290,6 +2297,16 @@ class BleService {
       if (_batteryTab == 0) _nextDcdcAt = null;
       _telemetryPump();
     }
+  }
+
+  /// 从大帧独占（快捷指令/备份）或子页面返回首页后调用：立即安排一帧 [2]，
+  /// 并在节流允许时走一次 D0[1] 起始序列，避免模块总览停在旧快照。
+  void resumeOverviewAfterInterruption(String reason) {
+    if (!connected.value || !_telemetryArmed || _d0Holders.isEmpty) return;
+    diag('D0_RESUME', reason);
+    _nextBmsAt = null;
+    _maybeStartD0(reason);
+    _telemetryPump();
   }
 
   /// 订阅意图变化时的轻量起始序列（2s 节流，避免与 arm/rescue/音量重建叠加）。

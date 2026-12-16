@@ -115,9 +115,9 @@ class _HomePageState extends State<HomePage> with RouteAware {
 
     // 首页常驻订阅 0xB0：供顶部电量公里数模块实时显示
     unawaited(ble.ble.acquireGauge());
-    // 0xD0 总览（电压/电流/温度/续航）：对齐小王首页 3s 一次 [2]，
-    // 由 BleService 按 holder 选举调度，首页不发电芯/DCDC 子命令。
-    unawaited(ble.ble.acquireD0('index', intervalMs: 3000));
+    // 0xD0 总览（电压/电流/温度/续航）：诊断版用 1s 节拍验证「高频请求才能让
+    // 该固件持续刷新总览」（电池页 500ms 实测连续，3s 易停在缓存）。
+    unawaited(ble.ble.acquireD0('index', intervalMs: 1000));
     // 顶部右侧 电压/电流/温度 来自 0xD0 BMS 总览帧（官方 3s 轮询）
     _startBms();
   }
@@ -173,11 +173,16 @@ class _HomePageState extends State<HomePage> with RouteAware {
   void didPopNext() {
     DiagLog.instance.log('HOME_POP_NEXT');
     unawaited(_silentRefresh());
+    // 从快捷指令/音量等子页返回：后台补一次 D0 起始，避免总览停在旧缓存。
+    ble.ble.resumeOverviewAfterInterruption('pop-next');
   }
 
   /// 底部 tab 切回首页同样补拉一次
   void _onTabChanged() {
-    if (rootTab.value == 0 && mounted) unawaited(_silentRefresh());
+    if (rootTab.value == 0 && mounted) {
+      unawaited(_silentRefresh());
+      ble.ble.resumeOverviewAfterInterruption('tab-home');
+    }
   }
 
   /// 首页只留一个 UI 心跳（500ms）。**不再发任何帧**。

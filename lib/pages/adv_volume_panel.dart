@@ -42,6 +42,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   int _volume = 25;
   bool _d9Ok = false;
+
+  /// 最近一次 D9 查询是否已明确失败（超时/无应答/异常）。
+  /// 与「读取中」区分：失败时展示「点击重试」，而不是一直转圈文案。
+  bool _d9Failed = false;
   final AdvD9StreamParser _d9Stream = AdvD9StreamParser();
   bool _wheelOpen = false;
   double _wheelTop = 240;
@@ -186,6 +190,7 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (_opGen != _queryGen) return;
     // 任一有效回包立即结束本次会话，后续补发不再执行。
     _d9QueryActive = false;
+    _d9Failed = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
     _closeTimer = Timer(const Duration(milliseconds: 80), _closeChannel);
@@ -244,6 +249,10 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _d9QueryActive = false;
     _d9Timeout?.cancel();
     _closeTimer?.cancel();
+    // 用户开始写音量/开关或页面销毁：查询会话作废，必须立刻关闭 C0 调试
+    // 接收态。通道常开可能导致车机/CAN 侧异常重启；dispose 还会再走一次
+    // 带 D0 重建的强制关闭，多发的 C0[0] 幂等无害。
+    _closeChannel();
   }
 
   bool _canContinueD9Query(int session) {
@@ -263,11 +272,15 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     _d9Stream.reset();
     _queryGen = _opGen;
     _d9QueryActive = true;
+    if (mounted) {
+      setState(() {
+        _d9Ok = false;
+        _d9Failed = false;
+      });
+    }
     _d9Timeout = Timer(const Duration(milliseconds: 3000), () {
       if (session != _querySession) return;
-      _d9QueryActive = false;
-      if (mounted) setState(() => _d9Ok = false);
-      _closeChannel();
+      _finishD9Query(false);
     });
     try {
       // 恢复 2.3.3 的 C0 [1] 接收态；一次查询会话只开一次通道。
@@ -279,10 +292,28 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
       );
     } catch (_) {
       if (session != _querySession) return;
-      _d9QueryActive = false;
-      _d9Timeout?.cancel();
-      _closeChannel();
+      _finishD9Query(false);
+      return;
     }
+    if (session != _querySession) return;
+    // 查询帧已全部发完仍无有效回包：成功回调会把 _d9QueryActive 置 false；
+    // 仍为 true 即视为失败，立即展示「点击重试」并关闭 C0，不必等满 3s。
+    if (_d9QueryActive) _finishD9Query(false);
+  }
+
+  /// 统一收尾一次 D9 查询。失败立即关闭 C0 调试接收态；成功由
+  /// [_applyD9Status] 延迟 80ms 关闭（等最后一帧取走），不走这里。
+  void _finishD9Query(bool ok) {
+    _d9QueryActive = false;
+    _d9Timeout?.cancel();
+    _closeTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _d9Ok = ok;
+        _d9Failed = !ok;
+      });
+    }
+    _closeChannel();
   }
 
   void _closeChannel() {
@@ -371,6 +402,16 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
     if (!ble.ble.isConnected) {
       _toast('先连接蓝牙', err: true);
       return;
+    }
+    if (!ble.ble.authenticated.value) {
+      _toast('认证未完成，稍后自动读取', err: true);
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _d9Ok = false;
+        _d9Failed = false;
+      });
     }
     await _readConfig();
     await _queryD9();
@@ -484,8 +525,18 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
 
   Widget _syncLine() {
     final connected = ble.ble.isConnected;
-    final color = _d9Ok ? R1Theme.green : R1Theme.sub;
-    return Row(
+    final Color color = !connected
+        ? R1Theme.sub
+        : (_d9Ok
+            ? R1Theme.green
+            : (_d9Failed ? R1Theme.danger : R1Theme.sub));
+    final String text = !connected
+        ? '未连接'
+        : _d9Ok
+            ? '已获取开关状态'
+            : (_d9Failed ? '读取失败，点击重试' : '读取中…');
+    final line = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 7,
@@ -494,11 +545,24 @@ class _AdvVolumePanelState extends State<AdvVolumePanel> {
         ),
         const SizedBox(width: 7),
         Text(
-          !connected ? '未连接' : (_d9Ok ? '已获取开关状态' : '读取中…'),
-          style: TextStyle(fontSize: 11, color: R1Theme.sub, height: 1.2),
+          text,
+          style: TextStyle(
+            fontSize: 11,
+            color: _d9Failed && connected ? R1Theme.danger : R1Theme.sub,
+            height: 1.2,
+          ),
         ),
       ],
     );
+    // 失败时点整行即可重新获取；读取中/已获取不响应。
+    if (_d9Failed && connected) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _reread,
+        child: line,
+      );
+    }
+    return line;
   }
 
   Widget _volumeCard() {
